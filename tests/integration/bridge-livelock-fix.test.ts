@@ -243,6 +243,7 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejected: 0,
+      enqueuedPublications: [],
     });
 
     // All five stay `ready` (human review), their stored reports
@@ -364,6 +365,7 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejected: 0,
+      enqueuedPublications: [],
     });
     expect(await draftStatus(executor, entry.draftId)).toBe('ready');
     // Nothing was written: the stored bytes are identical, no audit row.
@@ -407,6 +409,7 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejected: 0,
+      enqueuedPublications: [],
     });
     for (const entry of [missing, mismatched]) {
       expect(await draftStatus(executor, entry.draftId)).toBe('ready');
@@ -536,6 +539,7 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejected: 0,
+      enqueuedPublications: [],
     });
     expect(await draftStatus(executor, passableId)).toBe('ready');
 

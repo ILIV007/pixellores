@@ -85,11 +85,21 @@ function buttonLabels(buttons: Buttons): string[] {
 function expectReply(
   result:
     | { readonly kind: 'reply'; readonly text: string; readonly buttons?: Buttons }
-    | { readonly kind: 'edit'; readonly text: string; readonly buttons?: Buttons }
-    | { readonly kind: 'answer'; readonly callbackText: string },
+    | { readonly kind: 'edit_message'; readonly text: string; readonly buttons?: Buttons }
+    | { readonly kind: 'answer'; readonly callbackText: string }
+    | {
+        readonly kind: 'ready_post';
+        readonly publicationId: string;
+        readonly draftId: string;
+        readonly mode: 'auto' | 'approval';
+        readonly dryRun?: boolean;
+      },
 ) {
   if (result.kind === 'answer') {
     throw new Error(`expected a rendered screen, got an answer toast: ${result.callbackText}`);
+  }
+  if (result.kind === 'ready_post') {
+    throw new Error(`expected a rendered screen, got a ready_post for ${result.publicationId}`);
   }
   return result;
 }
@@ -145,20 +155,21 @@ describe('slice 6 — the admin panel posts screen over REAL D1', () => {
       uiLanguage: 'en',
       screen: 'posts',
     });
-    expect(screen.text).toContain('Channel posts');
+    expect(screen.text).toContain('📝 Posts');
     expect(screen.text).toContain('3001');
-    expect(buttonLabels(screen.buttons)).toContain('Auto-pin P0: OFF');
+    expect(screen.text).toContain('Auto-pin P0: OFF');
+    expect(buttonLabels(screen.buttons)).toContain('📌 Auto-pin P0: OFF');
   });
 
-  it('the main screen carries the Posts button and the pin line', async () => {
+  it('the main screen carries the Posts button (no pin line — pins live on the posts screen)', async () => {
     const panel = buildPanel(true);
     const main = await panel.main({
       telegramUserId: OWNER_ID,
       role: 'owner',
       uiLanguage: 'en',
     });
-    expect(main.text).toContain('Pinned: none');
-    expect(buttonLabels(main.buttons)).toContain('Posts');
+    expect(main.text).not.toContain('Pinned:');
+    expect(buttonLabels(main.buttons)).toContain('📝 Posts');
   });
 
   it('pin + unpin callbacks work through the opaque tokens', async () => {
@@ -193,10 +204,12 @@ describe('slice 6 — the admin panel posts screen over REAL D1', () => {
       uiLanguage: 'en',
       token: pinToken,
     });
-    expect(pinned).toEqual({
-      kind: 'answer',
-      callbackText: ADMIN_PANEL_STRINGS.en.callbackPinned,
-    });
+    // v2: a mutation re-renders the detail in place with the toast.
+    expect(pinned.kind).toBe('reply');
+    if (pinned.kind === 'reply') {
+      expect(pinned.toast).toBe(ADMIN_PANEL_STRINGS.en.callbackPinned);
+      expect(pinned.text).toContain('3002');
+    }
     expect(calls).toEqual(['pin:3002']);
 
     // The detail screen now offers Unpin instead of Pin. The open token
@@ -222,10 +235,11 @@ describe('slice 6 — the admin panel posts screen over REAL D1', () => {
       uiLanguage: 'en',
       token: unpinToken,
     });
-    expect(unpinned).toEqual({
-      kind: 'answer',
-      callbackText: ADMIN_PANEL_STRINGS.en.callbackUnpinned,
-    });
+    expect(unpinned.kind).toBe('reply');
+    if (unpinned.kind === 'reply') {
+      expect(unpinned.toast).toBe(ADMIN_PANEL_STRINGS.en.callbackUnpinned);
+      expect(unpinned.text).toContain('3002');
+    }
     expect(calls).toEqual(['pin:3002', 'unpin:3002']);
   });
 
@@ -292,10 +306,12 @@ describe('slice 6 — the admin panel posts screen over REAL D1', () => {
       uiLanguage: 'en',
       token: toggleToken,
     });
-    expect(toggled).toEqual({
-      kind: 'answer',
-      callbackText: ADMIN_PANEL_STRINGS.en.callbackAutoPinOn,
-    });
+    // v2: the toggle re-renders the posts list with the ✅ Saved toast.
+    expect(toggled.kind).toBe('reply');
+    if (toggled.kind === 'reply') {
+      expect(toggled.toast).toBe(ADMIN_PANEL_STRINGS.en.callbackSaved);
+      expect(toggled.text).toContain('Auto-pin P0: ON');
+    }
   });
 
   it('without the post-management service the pin callback answers honestly', async () => {
@@ -313,7 +329,7 @@ describe('slice 6 — the admin panel posts screen over REAL D1', () => {
       uiLanguage: 'en',
       screen: 'posts',
     });
-    expect(list.text).toContain('not available');
+    expect(list.text).toContain('⚠️ Unavailable');
     // The list still renders from the panel side? Without the service the
     // posts screen reports unavailability and offers no pin buttons.
     expect(calls).toEqual([]);

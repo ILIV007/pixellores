@@ -279,6 +279,12 @@ export interface ParsedCallbackFields {
   /** Chat/message the callback button was attached to, when present. */
   readonly callbackChatId?: number;
   readonly callbackMessageId?: number;
+  /**
+   * Panel v2: the callback message's server-assigned `date` (Unix
+   * seconds, bounded like a message date) — the ordering key for a
+   * button-driven language change (ADR-0035 fence, same as /language).
+   */
+  readonly callbackMessageDate?: number;
 }
 
 export type ParsedUpdate =
@@ -633,6 +639,12 @@ function parseCallbackQuery(updateId: number, payload: unknown): ParsedUpdate {
     callbackChatId: isRecord(chat) ? toSafeInteger(chat['id']) : undefined,
     callbackMessageId: isRecord(message)
       ? toSafeInteger(message['message_id'], { min: 1 })
+      : undefined,
+    // Panel v2 (ADR-0085): the attached message's server-assigned date —
+    // the language-change ordering key. Same bounds as a message date
+    // (Unix seconds, 0..4102444800); garbage reads as absent, never guessed.
+    callbackMessageDate: isRecord(message)
+      ? toSafeInteger(message['date'], { min: 0, max: 4102444800 })
       : undefined,
   };
 }

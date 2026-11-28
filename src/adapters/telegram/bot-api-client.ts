@@ -138,6 +138,16 @@ export interface TelegramEditMessageInput {
   readonly chatId: number | string;
   readonly messageId: number;
   readonly text: TelegramSafeHtml;
+  /**
+   * Panel v2 in-place navigation: the edited message keeps its inline
+   * keyboard (a screen change replaces text + buttons together).
+   * Absent = identical payload as before (text only).
+   */
+  readonly replyMarkup?: {
+    readonly inline_keyboard: ReadonlyArray<
+      ReadonlyArray<{ readonly text: string; readonly callbackData: string }>
+    >;
+  };
 }
 
 export interface TelegramAnswerCallbackInput {
@@ -185,6 +195,16 @@ export interface TelegramSendRichInput {
   readonly content: RichTextEnvelope;
   /** Existing documented policy: link previews disabled by default. */
   readonly disableLinkPreview?: boolean;
+  /**
+   * Panel v2 READY posts: the optional inline keyboard for a rich send
+   * (Cancel / Send Now on the READY post). Absent = identical payload as
+   * before. Callback data strings are the opaque `a:<token>` contract only.
+   */
+  readonly replyMarkup?: {
+    readonly inline_keyboard: ReadonlyArray<
+      ReadonlyArray<{ readonly text: string; readonly callbackData: string }>
+    >;
+  };
   /**
    * Explicit trusted capability authorizing custom_emoji OUTPUT for this
    * send. Default/absent = restricted: any custom_emoji entity fails typed
@@ -779,6 +799,18 @@ export function createBotApiClient(
           message_id: input.messageId,
           text: requireSafeHtml(input.text),
           parse_mode: 'HTML',
+          ...(input.replyMarkup !== undefined
+            ? {
+                reply_markup: {
+                  inline_keyboard: input.replyMarkup.inline_keyboard.map((row) =>
+                    row.map((button) => ({
+                      text: button.text,
+                      callback_data: button.callbackData,
+                    })),
+                  ),
+                },
+              }
+            : {}),
         },
         (result) => {
           // Telegram answers `true` or the edited Message.
@@ -846,6 +878,18 @@ export function createBotApiClient(
           text: content.text,
           entities: richTextEntitiesWire(content.entities),
           disable_web_page_preview: input.disableLinkPreview ?? true,
+          ...(input.replyMarkup !== undefined
+            ? {
+                reply_markup: {
+                  inline_keyboard: input.replyMarkup.inline_keyboard.map((row) =>
+                    row.map((button) => ({
+                      text: button.text,
+                      callback_data: button.callbackData,
+                    })),
+                  ),
+                },
+              }
+            : {}),
         },
         parseSentMessage,
       );

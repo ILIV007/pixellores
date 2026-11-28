@@ -1223,6 +1223,48 @@ export async function listRecentPublishedHistory(
   );
 }
 
+export interface TodayPublishedRow {
+  readonly publicationId: string;
+  readonly draftId: string;
+  readonly publishedAtMs: number;
+  readonly documentJson: string;
+}
+
+/**
+ * ADR-0085 — the panel v2 Schedule screen's "today's published" list:
+ * the newest published rows of one Tehran day (bounded), with the draft
+ * document for the headline. The window is [fromMs, toMs] — the caller
+ * passes the day bounds from `tehranDayStartMs`.
+ */
+export async function listTodayPublished(
+  executor: DbExecutor,
+  input: { readonly fromMs: number; readonly toMs: number; readonly limit: number },
+): Promise<readonly TodayPublishedRow[]> {
+  const limit = Math.max(1, Math.min(16, Math.floor(input.limit)));
+  const rows = await executor.query<{
+    readonly id: string;
+    readonly draft_id: string;
+    readonly published_at: number;
+    readonly document_json: string;
+  }>({
+    sql: `SELECT p.id, p.draft_id, p.published_at, d.document_json
+            FROM publications p
+            JOIN drafts d ON d.id = p.draft_id
+           WHERE p.status = 'published'
+             AND p.published_at IS NOT NULL
+             AND p.published_at >= ? AND p.published_at <= ?
+           ORDER BY p.published_at DESC, p.id DESC
+           LIMIT ?`,
+    params: [input.fromMs, input.toMs, limit],
+  });
+  return rows.rows.map((row) => ({
+    publicationId: row.id,
+    draftId: row.draft_id,
+    publishedAtMs: row.published_at,
+    documentJson: row.document_json,
+  }));
+}
+
 // ---------------------------------------------------------------------------
 // Phase 9 read-only queue views (the /queue admin surface — ADR-0046 shape)
 // ---------------------------------------------------------------------------

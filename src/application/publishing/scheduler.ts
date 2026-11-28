@@ -60,6 +60,7 @@ import type { Logger } from '../../observability/logger';
 import {
   claimPublication,
   countDuePublications,
+  findPublicationById,
   listDuePublications,
   listFailedPublications,
   listPublicationMediaUsages,
@@ -118,6 +119,7 @@ import {
   type AlbumSendPlanV1,
 } from '../../domain/media/album-send-plan';
 import type { MediaAssetStore, MediaGroupSendInputV1 } from '../../domain/media/media-ports';
+import type { TelegramMediaGroupItemInput } from '../../adapters/telegram/bot-api-client';
 import { isPublishableRightsStatus } from '../../domain/media/media-usage';
 import { POST_ALBUM_MAX_ITEMS } from '../../domain/media/post-album';
 import { extractImagePromptInput } from '../../domain/ai/image-prompt';
@@ -361,6 +363,89 @@ function storyLayerOf(
   nowMs: number,
 ) {
   return provider.buildContext({ storyId: row.story_id, nowMs });
+}
+
+/**
+ * ADR-0085 — the Bot API client shape the shared publication transport
+ * needs: the rich send methods only (structural, so the cron and webhook
+ * entrypoints can pass the same client without a concrete import). The
+ * media-group items are the CLIENT's own shape (`url` vs `fileId`) —
+ * the adapter maps the scheduler's bare `media` string into it.
+ */
+export interface BotApiRichPublicationClient {
+  readonly sendMessageRich: (input: {
+    readonly chatId: number | string;
+    readonly content: RichTextEnvelope;
+  }) => Promise<{ readonly messageId: number }>;
+  readonly sendPhotoRich: (input: {
+    readonly chatId: number | string;
+    readonly photo: string;
+    readonly caption?: RichTextEnvelope;
+  }) => Promise<{ readonly messageId: number; readonly photoFileId?: string }>;
+  readonly sendMediaGroupRich: (input: {
+    readonly chatId: number | string;
+    readonly items: readonly TelegramMediaGroupItemInput[];
+  }) => Promise<readonly PublicationSentMediaGroupMessage[]>;
+  readonly sendPhotoBytesRich: (input: {
+    readonly chatId: number | string;
+    readonly photo: { readonly bytes: Uint8Array; readonly contentType: string };
+    readonly caption?: RichTextEnvelope;
+  }) => Promise<{ readonly messageId: number; readonly photoFileId?: string }>;
+}
+
+/**
+ * ADR-0085 — ONE Bot API → publication-transport adapter, shared by the
+ * cron tick and the webhook's panel (the READY Send Now path). The cron
+ * previously inlined the same ~50 lines; the webhook needs the identical
+ * mapping for `publishOne`. The media split (https URL vs bare file_id)
+ * is the client's own contract, carried over verbatim from the cron's
+ * inline adapter.
+ */
+export function createBotApiPublicationTransport(
+  botApi: BotApiRichPublicationClient,
+): PublicationChannelTransport {
+  return {
+    async sendMessageRich(input) {
+      return botApi.sendMessageRich({
+        chatId: input.chatId,
+        content: input.content as RichTextEnvelope,
+      });
+    },
+    async sendPhotoRich(input) {
+      return botApi.sendPhotoRich({
+        chatId: input.chatId,
+        photo: input.photo,
+        caption: input.caption as RichTextEnvelope | undefined,
+      });
+    },
+    async sendMediaGroupRich(input) {
+      // The media reference splits the same way the client splits it
+      // for sendPhoto (https:// → URL, else file_id); the caption rides
+      // the FIRST item only (the client's house invariant — a caption
+      // anywhere else fails typed with zero fetch calls).
+      const items = input.items.map((item, ordinal) => ({
+        type: 'photo' as const,
+        ...(item.media.startsWith('https://') ? { url: item.media } : { fileId: item.media }),
+        ...(ordinal === 0 && item.caption !== undefined
+          ? { caption: item.caption as RichTextEnvelope | undefined }
+          : {}),
+      }));
+      return botApi.sendMediaGroupRich({ chatId: input.chatId, items });
+    },
+    async sendPhotoBytesRich(input) {
+      return botApi.sendPhotoBytesRich({
+        chatId: input.chatId,
+        photo: input.photo,
+        caption: input.caption as RichTextEnvelope | undefined,
+      });
+    },
+  };
+}
+
+/** ADR-0085 — the `publishOne` result: the scan detail plus the channel message id. */
+export interface PublishOneResult {
+  readonly detail: ScanDetail;
+  readonly channelMessageId?: number;
 }
 
 export function createPublicationScheduler(deps: {
@@ -2650,6 +2735,146 @@ export function createPublicationScheduler(deps: {
       : { kind: 'not_claimable' };
   }
 
+  /**
+   * ADR-0085 — the send-time freshness gate, shared by the tick scan and
+   * `publishOne`: a stale row goes `dead_letter` with the stale reason
+   * code (the existing terminal path, no new status) + a
+   * quality_rejections row for the draft. The dead-letter writes FIRST
+   * (the terminal disposition); the rejection row is best-effort after
+   * it — a rejection-write failure is logged and never resurrects the
+   * row. A story with no mapped source skips the check (no evidence to
+   * judge). Returns the detail when the row was dead-lettered, null
+   * when it is fresh (or has no source).
+   */
+  async function deadLetterIfStale(input: {
+    readonly row: PublicationRow;
+    readonly generation: number;
+    readonly draft: DraftRead;
+    readonly storySource: DueStorySource | undefined;
+    readonly nowMs: number;
+  }): Promise<ScanDetail | null> {
+    const { row, generation, draft, storySource, nowMs } = input;
+    if (storySource === undefined) return null;
+    const freshness = isDraftStale({
+      sourcePublishedAtMs: storySource.publishedAtMs,
+      claimDatePhrases: readDraftClaimDatePhrases(draft.document_json),
+      nowMs,
+      maxAgeMs: FRESHNESS_MAX_AGE_MS,
+    });
+    if (!freshness.stale) return null;
+    const written = await markClaimedDeadLetter(deps.executor, {
+      publicationId: row.id,
+      generation,
+      errorCode: 'stale',
+      nowMs,
+    });
+    if (written.kind === 'written') {
+      try {
+        await recordQualityRejection(deps.executor, {
+          id: `qr:stale:${row.draft_id}`,
+          fingerprint: `stale:${storySource.contentHash}`,
+          reason: freshness.reason,
+          sourceItemId: storySource.sourceItemId,
+          nowMs,
+        });
+      } catch {
+        deps.logger.warn('publication.scheduler.stale_rejection_unrecorded', {
+          publicationId: row.id,
+        });
+      }
+      return {
+        publicationId: row.id,
+        draftId: row.draft_id,
+        outcome: 'dead_lettered',
+        code: 'stale',
+      };
+    }
+    return { publicationId: row.id, draftId: row.draft_id, outcome: 'fence_rejected' };
+  }
+
+  /**
+   * ADR-0085 — the owner-ordered immediate send (panel READY Send Now,
+   * Manual Post, draft Publish in approval mode). It reuses the tick's
+   * own path: claim → eligibility → freshness → `sendClaimed` (cap
+   * check + evidence heal inside). It SKIPS the policy timing decision
+   * — the owner ordered it NOW — but keeps claim + cap + evidence
+   * heal, so a double-tap or a racing tick cannot double-send (the
+   * claim fence is the guard either way). Only a waiting row
+   * (pending/retry_wait) may be claimed here; anything else is a
+   * no-op `not_claimable`.
+   */
+  async function publishOne(input: { readonly publicationId: string }): Promise<PublishOneResult> {
+    // The scheduler's injected clock is the single time source (the scan
+    // uses it too) — a direct Date.now() would break the fixed-clock
+    // tests and drift from the claim/send timestamps.
+    const nowMs = deps.clock.now();
+    const row = await findPublicationById(deps.executor, input.publicationId);
+    if (row === null) {
+      return {
+        detail: {
+          publicationId: input.publicationId,
+          draftId: '',
+          outcome: 'not_claimable',
+        },
+      };
+    }
+    if (row.status !== 'pending' && row.status !== 'retry_wait') {
+      return {
+        detail: { publicationId: row.id, draftId: row.draft_id, outcome: 'not_claimable' },
+      };
+    }
+    const claim = await claimPublicationSafe(row, nowMs);
+    if (claim.kind !== 'claimed') {
+      return {
+        detail: {
+          publicationId: row.id,
+          draftId: row.draft_id,
+          outcome: claim.kind === 'dead_lettered' ? 'dead_lettered' : 'not_claimable',
+          code: claim.kind === 'dead_lettered' ? 'attempt_budget_spent' : undefined,
+        },
+      };
+    }
+    const generation = claim.generation;
+    const draft = await deps.executor.first<DraftRead>({
+      sql: `SELECT id, status, layout, document_json FROM drafts WHERE id = ?`,
+      params: [row.draft_id],
+    });
+    if (!draft || (draft.status !== 'approved' && draft.status !== 'auto_approved')) {
+      const written = await markClaimedDeadLetter(deps.executor, {
+        publicationId: row.id,
+        generation,
+        errorCode: 'eligibility_lost',
+        nowMs,
+      });
+      return {
+        detail:
+          written.kind === 'written'
+            ? {
+                publicationId: row.id,
+                draftId: row.draft_id,
+                outcome: 'dead_lettered',
+                code: 'eligibility_lost',
+              }
+            : { publicationId: row.id, draftId: row.draft_id, outcome: 'fence_rejected' },
+      };
+    }
+    const storySources = await resolveDueStorySources([row]);
+    const stale = await deadLetterIfStale({
+      row,
+      generation,
+      draft,
+      storySource: storySources.get(row.story_id),
+      nowMs,
+    });
+    if (stale !== null) return { detail: stale };
+    const detail = await sendClaimed(row, generation, draft, nowMs);
+    const channelMessageId =
+      detail.outcome === 'sent' || detail.outcome === 'healed_from_evidence'
+        ? (await listPublicationMessages(deps.executor, row.id))[0]?.message_id
+        : undefined;
+    return { detail, channelMessageId };
+  }
+
   return {
     /** One bounded scan round: reconcile, reclaim, decide, (maybe) send. */
     async scanDuePublications(): Promise<SchedulerScanReport> {
@@ -2914,57 +3139,17 @@ export function createPublicationScheduler(deps: {
           continue;
         }
         // ADR-0079 §3.3 — the send-time freshness gate, for rows ALREADY
-        // enqueued: a stale row goes `dead_letter` with the stale reason
-        // code (the existing terminal path, no new status) + a
-        // quality_rejections row for the draft. The dead-letter writes
-        // FIRST (the terminal disposition); the rejection row is
-        // best-effort after it — a rejection-write failure is logged and
-        // never resurrects the row. A story with no mapped source skips
-        // the check (no evidence to judge).
-        const storySource = storySources.get(row.story_id);
-        if (storySource !== undefined) {
-          const freshness = isDraftStale({
-            sourcePublishedAtMs: storySource.publishedAtMs,
-            claimDatePhrases: readDraftClaimDatePhrases(draft.document_json),
-            nowMs,
-            maxAgeMs: FRESHNESS_MAX_AGE_MS,
-          });
-          if (freshness.stale) {
-            const written = await markClaimedDeadLetter(deps.executor, {
-              publicationId: row.id,
-              generation,
-              errorCode: 'stale',
-              nowMs,
-            });
-            if (written.kind === 'written') {
-              try {
-                await recordQualityRejection(deps.executor, {
-                  id: `qr:stale:${row.draft_id}`,
-                  fingerprint: `stale:${storySource.contentHash}`,
-                  reason: freshness.reason,
-                  sourceItemId: storySource.sourceItemId,
-                  nowMs,
-                });
-              } catch {
-                deps.logger.warn('publication.scheduler.stale_rejection_unrecorded', {
-                  publicationId: row.id,
-                });
-              }
-              details.push({
-                publicationId: row.id,
-                draftId: row.draft_id,
-                outcome: 'dead_lettered',
-                code: 'stale',
-              });
-            } else {
-              details.push({
-                publicationId: row.id,
-                draftId: row.draft_id,
-                outcome: 'fence_rejected',
-              });
-            }
-            continue;
-          }
+        // enqueued (shared with `publishOne` — see `deadLetterIfStale`).
+        const stale = await deadLetterIfStale({
+          row,
+          generation,
+          draft,
+          storySource: storySources.get(row.story_id),
+          nowMs,
+        });
+        if (stale !== null) {
+          details.push(stale);
+          continue;
         }
         const decision = await buildPolicyDecision(row, draft, nowMs, poolCategories, poolLayouts);
         if (!decision.ok) {
@@ -3068,5 +3253,11 @@ export function createPublicationScheduler(deps: {
         details,
       };
     },
+
+    /** ADR-0085 — the owner-ordered immediate send (see `publishOne`). */
+    publishOne,
   };
 }
+
+/** ADR-0085 — the scheduler handle the panel and cron entrypoints share. */
+export type PublicationScheduler = ReturnType<typeof createPublicationScheduler>;

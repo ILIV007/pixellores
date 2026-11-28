@@ -32,3 +32,22 @@ export function msUntilNextTehranMidnight(nowMs: number): number {
   const remaining = dayMs - intoDayMs;
   return remaining > 0 ? remaining : dayMs;
 }
+
+/** Epoch ms of the start of the Tehran calendar day containing nowMs. */
+export function tehranDayStartMs(nowMs: number): number {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const shiftedMs = nowMs + TEHRAN_OFFSET_MINUTES * 60 * 1000;
+  const intoDayMs = ((shiftedMs % dayMs) + dayMs) % dayMs;
+  return nowMs - intoDayMs;
+}
+
+/**
+ * ADR-0085 — the Asia/Tehran wall-clock time, HH:MM (24h). Arithmetic
+ * like the rest of this module (no Intl dependency).
+ */
+export function tehranTimeHHMM(nowMs: number): string {
+  const shifted = new Date(nowMs + TEHRAN_OFFSET_MINUTES * 60 * 1000);
+  const hours = String(shifted.getUTCHours()).padStart(2, '0');
+  const minutes = String(shifted.getUTCMinutes()).padStart(2, '0');
+  return `${hours}:${minutes}`;
+}

@@ -175,6 +175,9 @@ export interface AdminUiStrings {
   readonly helpStatus: string;
   readonly helpVersion: string;
   readonly helpLanguage: string;
+  /** Panel v2 /help role line (design §2): `🎫 Your role: …`. */
+  readonly helpYourRolePrefix: string;
+  readonly helpNotAdmin: string;
   readonly statusTitle: string;
   readonly statusActive: string;
   readonly statusVersionLabel: string;
@@ -197,6 +200,8 @@ export const ADMIN_UI_STRINGS: Readonly<Record<AdminUiLanguage, AdminUiStrings>>
     helpStatus: '/status — System status',
     helpVersion: '/version — Application version',
     helpLanguage: '/language — Admin UI language',
+    helpYourRolePrefix: '🎫 Your role:',
+    helpNotAdmin: '🎫 You are not an admin.',
     statusTitle: 'Status',
     statusActive: 'System: active',
     statusVersionLabel: 'Application version:',
@@ -216,6 +221,8 @@ export const ADMIN_UI_STRINGS: Readonly<Record<AdminUiLanguage, AdminUiStrings>>
     helpStatus: '/status — وضعیت سیستم',
     helpVersion: '/version — نسخه برنامه',
     helpLanguage: '/language — زبان رابط مدیریت',
+    helpYourRolePrefix: '🎫 نقش شما:',
+    helpNotAdmin: '🎫 شما ادمین نیستید.',
     statusTitle: 'وضعیت',
     statusActive: 'سیستم: فعال',
     statusVersionLabel: 'نسخه برنامه:',

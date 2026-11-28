@@ -57,6 +57,11 @@ const CONTENT_TYPE_TO_MIX: Readonly<Record<string, MixCategory>> = {
   esports: 'esports',
 };
 
+/** The closed 24-label `stories.content_type` vocabulary (migration 0001). */
+export const STORY_CONTENT_TYPES: readonly string[] = Object.freeze(
+  Object.keys(CONTENT_TYPE_TO_MIX).sort(),
+);
+
 export type MixCategoryMapResult =
   | { readonly ok: true; readonly category: MixCategory }
   | { readonly ok: false; readonly reason: 'unknown_content_type' };

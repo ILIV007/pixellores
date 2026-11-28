@@ -1,60 +1,77 @@
 /**
- * Combined admin panel (ADR-0075) — the Telegram admin panel service
+ * Admin panel v2 (ADR-0085) — the Telegram admin panel service
  * (`/menu`): the composition the ingress executes for the `panel_main` /
- * `panel_screen` router actions and for the `panel.*` token callbacks
- * (the Phase 9C shape: the router NEVER queries D1; the injected service
- * does).
+ * `panel_screen` / `panel_start` router actions and for the `panel.*`
+ * token callbacks (the Phase 9C shape: the router NEVER queries D1;
+ * the injected service does).
  *
- * SCREENS (design `pixel-panel-combined-design.md` — the AI-admin +
- * Fredy combination, owner order 2026-11-28):
- * - main: Fredy dashboard (mode, today X of Y, event, pin, Soul, AI,
- *   worker) + the AI-admin rows + Fredy nav grid + the Approval toggle
- *   (mode approval ↔ auto) + Admins (owner only).
- * - mode / cap / event: kept from the old panel, unchanged behavior.
- * - schedule: posting on/off (mode auto ↔ paused), cap picker, window,
- *   next bridge tick, Clear queue (confirm → fenced per-row cancel).
- * - drafts: counts + top 5 ready drafts; per draft Preview (the
- *   read-only review render) / Approve (human approve + outbox enqueue)
- *   / Reject (terminal, audited) / Re-evaluate (honestly unavailable —
- *   the bridge fix owns that path).
- * - posts: slice 6 housekeeping, kept + extended (pin/unpin/edit/
- *   delete/auto-pin/retention).
- * - manual: how to send a post + pending inbound approvals (the
- *   inbound service's own approve/reject tokens) + recent owner posts.
- * - ai: AI & Soul — Soul version/persona, providers, failover, Test AI
- *   (honestly unavailable — no engine probe exists).
- * - settings / stats / admins (read-only while ADMIN_MANAGE_ENABLED is
- *   off) / debug / help.
+ * SCREENS (design `pixel-panel-v2-design.md` §§2–17 — exact terse copy,
+ * no screen text longer than 6 lines, no `Send /menu…` anywhere: the
+ * `← Back` button IS the navigation):
+ * - start: Fredy single-message welcome + Language + Open Dashboard.
+ * - main: 4-line status block (mode/today, Soul+AI, worker, channel
+ *   edit) + Bot toggle row 1 + nav grid + Approval toggle row 6 +
+ *   Admins (owner only). NO Web Admin button (no public worker URL
+ *   exists in env) and NO Channel Edit toggle (no such setting exists
+ *   — the status line is the honest string, §20.4).
+ * - mode / cap / event: labels only, current marked ● / ✅.
+ * - schedule: posting toggle, cap picker, window, next tick, today's
+ *   published (latest 5), Force tick (honestly disabled), Clear queue.
+ * - drafts: counts + top 5 ready drafts; detail IS the preview (the
+ *   review render); Approve / Publish (approval mode) / Reject /
+ *   Re-evaluate (REAL — the ADR-0074 path).
+ * - posts: slice 6 housekeeping (pin/unpin/edit/delete/auto-pin/
+ *   retention) + the 48h delete honesty on the confirm screen.
+ * - manual: By Provider (enabled only, lane-label rows) + By Category
+ *   (the closed 24-label vocabulary, live ready counts) + Dry run.
+ *   STOCK-BASED by design (§19.4 deviation, ADR-0085): the trigger
+ *   takes the OLDEST ready draft of the provider/category — the
+ *   editorial pipeline is async queue work and cannot complete inside
+ *   a webhook callback; a fresh fetch is follow-up work.
+ * - providers: joined health (source_state + source_items counts) +
+ *   live toggles (panel may write `sources.enabled`, §20.5) +
+ *   display-only AI section + Health Check All.
+ * - ai / settings / stats / admins (read-only while
+ *   ADMIN_MANAGE_ENABLED is off) / debug / help.
  *
  * VIEWING is open to every authorized admin (all roles hold
- * `dashboard.view`); CHANGING mode/cap/event/queue is owner +
- * chief_editor ONLY (enforced here at callback time, defense in depth
- * behind the router); draft approve/reject check their own permissions
- * (`draft.approve` / `draft.reject` — the reviewer holds them too).
- * Other roles get the clear denial toast and NOTHING is written.
+ * `dashboard.view`); CHANGING mode/cap/event/queue/providers is owner
+ * + chief_editor ONLY (enforced here at callback time, defense in
+ * depth behind the router); draft approve/reject check their own
+ * permissions (`draft.approve` / `draft.reject`); manual posting
+ * checks `publication.publish`. Other roles get the clear denial
+ * toast and NOTHING is written.
+ *
+ * NAVIGATION is IN-PLACE (ADR-0085): mutation callbacks return the
+ * re-rendered screen (a `reply` result the ingress delivers with
+ * `editMessageText`, toast attached); show callbacks re-render too.
+ * The ingress swallows edit errors (the common failure is the no-op
+ * "not modified" on a Refresh with no changes) and still answers the
+ * callback. `asNewMessage` results (start, language picker, edit
+ * prompt, soul full text, manual report, add-admin pointer) go out as
+ * fresh messages instead.
  *
  * CALLBACKS: every button carries a single-use, user-bound, expiring
  * token (10 min) through the Phase 2A machinery; the intent lives in
  * the token's server-side payload (never trusted from the callback).
- * Show buttons answer with a FRESH screen message (new tokens); set
- * buttons apply immediately and answer with a toast — the same shape as
- * the admin-manage confirm flow, minus the confirm step (a mode/cap/
- * event change is a reversible setting, and every change is audited).
+ * Token minting lives in `./panel-tokens` so the READY-post sender
+ * (cron + webhook) can mint the same owner-bound buttons without
+ * constructing this service.
  *
- * CHANNEL EDIT: Pixel has NO channel-edit toggle (no such setting
- * exists — the edit path is always on). The main screen shows it as a
- * status line ("always on"), never as a toggle. The Source toggle is
- * deliberately absent (PR #26).
+ * The service NEVER sends anything itself: it only returns typed
+ * reply/answer/edit/ready_post results for the ingress to deliver.
+ * The one exception to "the panel never publishes" is the owner's
+ * EXPLICIT tap: draft Publish (approval mode), Manual trigger (auto
+ * mode) and READY Send Now call the scheduler's `publishOne` — the
+ * tick's own claim-protected path (claim + cap + evidence heal), so a
+ * tap can never double-publish against the tick. Without the
+ * `publisher` dep those ops answer honestly that publishing is
+ * unavailable.
  *
  * EVENT LAZY EXPIRY: there is no cron that owns event auto-off. Every
  * panel read (and every callback) settles the event first: a stored-
  * active event past either deadline is persisted as off WITH its
  * `settings.event_auto_off` audit event, and renders as off.
- *
- * The service NEVER sends anything itself: it only returns typed
- * reply/answer results for the ingress to deliver. Draft Approve
- * enqueues an outbox row (the existing engine path); the worker's
- * sender publishes it. No posts are sent by this slice.
  */
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import type { Clock } from '../../shared/time/clock';
@@ -70,8 +87,7 @@ import {
   type PublishGateCheck,
   type TodayCounts,
 } from '../../adapters/db/publishing-settings-store';
-import { consumeActionToken, issueActionToken } from '../../adapters/telegram/action-tokens';
-import { ensureOwnerRow } from '../../adapters/db/admin-manage-store';
+import { consumeActionToken } from '../../adapters/telegram/action-tokens';
 import { listAdmins } from '../../adapters/db/admin-manage-store';
 import { formatCallbackData } from '../../admin/callback-tokens';
 import {
@@ -98,81 +114,51 @@ import {
   type PublishMode,
 } from '../../domain/publishing/publishing-settings';
 import { roleHasPermission, type AdminRole } from '../../admin/roles';
-import type { AdminUiLanguage } from '../../admin/ui-language';
-import { randomToken } from '../../domain/admin-post/fingerprint';
-import type { ChannelPinRow, ChannelPostListRow } from '../../adapters/db/post-management-store';
-import type { PostManagementService } from '../publishing/post-management-service';
-import type { ChannelPostRefType } from '../../domain/publishing/post-management';
+import type { AdminUiLanguage, AdminUiLanguageSaveOutcome } from '../../admin/ui-language';
+import { tehranDayStartMs, tehranTimeHHMM } from '../../shared/time/tehran-day';
 import {
   countDraftsByStatus,
   countEditorialTotals,
+  countReadyDraftsByContentType,
   findDraftById,
+  findOldestReadyDraftByContentType,
+  findOldestReadyDraftBySource,
+  findStorySourceForManual,
   listReadyDrafts,
+  type ReadyDraftRow,
 } from '../../adapters/db/editorial-store';
 import {
   approveDraftForHumanPublication,
   rejectDraftForHumanPublication,
 } from '../../adapters/db/human-approval-store';
-import {
-  listPendingInboundApprovals,
-  listRecentPublishedPosts,
-} from '../../adapters/db/inbound-store';
 import { getCurrentSoulVersion, getSoulText } from '../../adapters/db/soul-store';
 import {
   cancelPublicationById,
   countDuePublications,
+  countPublicationsByStatus,
   enqueuePublication,
+  findPublicationById,
   listCancellablePublications,
+  listTodayPublished,
 } from '../../adapters/db/publication-outbox-store';
+import {
+  listProvidersWithHealth,
+  setSourceEnabled,
+  type ProviderHealthRow,
+} from '../../adapters/db/source-registry-store';
 import { AI_IMAGE_BUDGET_KEY, readAiBudget } from '../../adapters/db/ai-budget-store';
 import { readFactGuardReport } from '../../domain/editorial/fact-guard';
-import { INBOUND_APPROVE_ACTION, INBOUND_REJECT_ACTION } from '../inbound/inbound-pipeline-service';
+import { reevaluateDraftFactGuard } from '../editorial/fact-guard-reevaluation';
 import type { EditorialReviewService } from '../editorial/draft-review-view';
+import type { PostManagementService } from '../publishing/post-management-service';
+import type { ChannelPinRow, ChannelPostListRow } from '../../adapters/db/post-management-store';
+import type { ChannelPostRefType } from '../../domain/publishing/post-management';
+import { STORY_CONTENT_TYPES } from '../publishing/scheduler-policy';
+import type { PublicationScheduler } from '../publishing/scheduler';
+import { ADMIN_PANEL_TOKEN_ACTIONS, mintPanelToken } from './panel-tokens';
+import { isAdminUiLanguage } from '../../admin/ui-language';
 
-/** The permission every panel token carries (held by every admin role). */
-export const ADMIN_PANEL_TOKEN_PERMISSION = 'dashboard.view';
-
-/** Stable action descriptors stored in admin_action_tokens rows. */
-export const ADMIN_PANEL_TOKEN_ACTIONS = {
-  showMain: 'panel.show_main',
-  showMode: 'panel.show_mode',
-  showCap: 'panel.show_cap',
-  showEvent: 'panel.show_event',
-  showSchedule: 'panel.show_schedule',
-  showDrafts: 'panel.show_drafts',
-  showPosts: 'panel.show_posts',
-  showManual: 'panel.show_manual',
-  showAi: 'panel.show_ai',
-  showSettings: 'panel.show_settings',
-  showStats: 'panel.show_stats',
-  showAdmins: 'panel.show_admins',
-  showDebug: 'panel.show_debug',
-  showHelp: 'panel.show_help',
-  showDraft: 'panel.show_draft',
-  showPost: 'panel.show_post',
-  setMode: 'panel.set_mode',
-  setCap: 'panel.set_cap',
-  setEvent: 'panel.set_event',
-  toggleApproval: 'panel.toggle_approval',
-  clearQueueRequest: 'panel.clear_queue_request',
-  clearQueueConfirm: 'panel.clear_queue_confirm',
-  draftApprove: 'panel.draft_approve',
-  draftReject: 'panel.draft_reject',
-  draftReevaluate: 'panel.draft_reevaluate',
-  testAi: 'panel.test_ai',
-  pinPost: 'panel.pin_post',
-  unpinPost: 'panel.unpin_post',
-  deleteRequest: 'panel.delete_request',
-  deleteConfirm: 'panel.delete_confirm',
-  setAutoPin: 'panel.set_auto_pin',
-  setRetention: 'panel.set_retention',
-  startEdit: 'panel.start_edit',
-} as const;
-
-/** The bounded token TTL of the panel buttons. */
-export const ADMIN_PANEL_TOKEN_TTL_MS = 10 * 60 * 1000;
-
-/** The cap presets on the cap screen — 6 first (ADR-0084: the live cap is 6 and the old [12, 15, 18] could not express it). */
+/** The cap presets on the cap screen — 6 first (ADR-0084: the live cap is 6). */
 export const ADMIN_PANEL_CAP_PRESETS: readonly number[] = [6, 12, 15, 18];
 
 /**
@@ -186,21 +172,27 @@ export const HUMAN_PUBLISH_PRIORITY_SCORE = 80;
 /** The most ready drafts the Drafts screen lists (oldest first). */
 export const ADMIN_PANEL_DRAFTS_LIST_LIMIT = 5;
 
-/** The most pending inbound approvals the Manual screen lists. */
-export const ADMIN_PANEL_MANUAL_PENDING_LIMIT = 5;
-
-/** The most recent owner posts the Manual screen lists. */
-export const ADMIN_PANEL_MANUAL_RECENT_LIMIT = 3;
+/** The most cancellable rows the Clear-queue confirm counts (bounded). */
+export const ADMIN_PANEL_CLEAR_QUEUE_LIMIT = 64;
 
 export type AdminPanelButtons = readonly (readonly {
   readonly text: string;
   readonly callbackData: string;
 }[])[];
 
+/**
+ * A screen (re-)render. `asNewMessage` = send as a FRESH message
+ * instead of editing the panel message in place (start, language
+ * picker, edit prompt, soul full text, manual report, add-admin
+ * pointer). `toast` = the 1–3-word callback answer delivered with
+ * the edit (mutation re-renders still carry their toast).
+ */
 export interface AdminPanelReplyResult {
   readonly kind: 'reply';
   readonly text: TelegramSafeHtml;
   readonly buttons?: AdminPanelButtons;
+  readonly asNewMessage?: boolean;
+  readonly toast?: string;
 }
 
 export interface AdminPanelCallbackResult {
@@ -208,7 +200,59 @@ export interface AdminPanelCallbackResult {
   readonly callbackText: string;
 }
 
+/**
+ * An in-place edit of a NON-panel message (the READY post): the
+ * ingress edits `messageId` in the callback's chat. `toast` is the
+ * callback answer delivered with the edit.
+ */
+export interface AdminPanelEditMessageResult {
+  readonly kind: 'edit_message';
+  readonly messageId: number;
+  readonly text: TelegramSafeHtml;
+  readonly buttons?: AdminPanelButtons;
+  readonly toast?: string;
+}
+
+/**
+ * Hand the publication to the ingress's READY-post sender: the
+ * rendered draft goes to the owner's PV with the Send Now / Cancel
+ * (auto) or Publish / Reject (approval) keyboard. `dryRun` = the
+ * Manual dry-run preview (no publication, no keyboard, no publish).
+ */
+export interface AdminPanelReadyPostResult {
+  readonly kind: 'ready_post';
+  readonly publicationId: string;
+  readonly draftId: string;
+  readonly mode: 'auto' | 'approval';
+  readonly dryRun?: boolean;
+}
+
+export type AdminPanelHandleResult =
+  | AdminPanelCallbackResult
+  | AdminPanelReplyResult
+  | AdminPanelEditMessageResult
+  | AdminPanelReadyPostResult;
+
+/**
+ * The callback's own message metadata (ADR-0035 fence for
+ * `set_language`; the READY message id for `edit_message` results).
+ * Threaded by the ingress from the Telegram update; absent = the
+ * ingress could not read it (defensive fallback paths apply).
+ */
+export interface AdminPanelCallbackMeta {
+  readonly updateId?: number;
+  readonly messageDateMs?: number;
+  readonly messageId?: number;
+}
+
 export interface AdminPanelService {
+  /** The /start welcome (Fredy single-message shape). */
+  start(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly uiLanguage: AdminUiLanguage;
+  }): Promise<AdminPanelReplyResult>;
+
   main(input: {
     readonly telegramUserId: number;
     readonly role: AdminRole;
@@ -227,7 +271,8 @@ export interface AdminPanelService {
     readonly role: AdminRole;
     readonly uiLanguage: AdminUiLanguage;
     readonly token: string;
-  }): Promise<AdminPanelCallbackResult | AdminPanelReplyResult>;
+    readonly callbackMeta?: AdminPanelCallbackMeta;
+  }): Promise<AdminPanelHandleResult>;
 
   /**
    * The auto-trigger seam for a REAL P0 (a game reveal, a surprise
@@ -302,12 +347,29 @@ type AdminPanelPayload =
   | { readonly op: 'set_cap'; readonly cap: number }
   | { readonly op: 'set_event'; readonly active: boolean }
   | { readonly op: 'toggle_approval' }
+  | { readonly op: 'toggle_bot' }
+  | { readonly op: 'toggle_provider'; readonly sourceId: string; readonly enabled: boolean }
   | { readonly op: 'clear_queue_request' }
   | { readonly op: 'clear_queue_confirm' }
   | { readonly op: 'draft_approve'; readonly draftId: string }
   | { readonly op: 'draft_reject'; readonly draftId: string }
   | { readonly op: 'draft_reevaluate'; readonly draftId: string }
-  | { readonly op: 'test_ai' };
+  | { readonly op: 'draft_publish'; readonly draftId: string }
+  | { readonly op: 'manual_provider'; readonly sourceId: string }
+  | { readonly op: 'manual_category'; readonly category: string }
+  | { readonly op: 'manual_dry_run' }
+  | { readonly op: 'ready_send_now'; readonly publicationId: string }
+  | { readonly op: 'ready_cancel'; readonly publicationId: string }
+  | { readonly op: 'ready_noop'; readonly publicationId: string }
+  | { readonly op: 'force_tick' }
+  | { readonly op: 'test_ai' }
+  | { readonly op: 'test_all_sources' }
+  | { readonly op: 'health_check_all' }
+  | { readonly op: 'set_language'; readonly language: AdminUiLanguage }
+  | { readonly op: 'show_language' }
+  | { readonly op: 'reload_ai' }
+  | { readonly op: 'view_soul_full' }
+  | { readonly op: 'add_admin_pointer' };
 
 interface PanelState {
   readonly mode: PublishMode;
@@ -346,6 +408,20 @@ function parseDraftId(value: unknown): string | null {
   return value;
 }
 
+function parseSourceId(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 128) {
+    return null;
+  }
+  return value;
+}
+
+function parsePublicationId(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 128) {
+    return null;
+  }
+  return value;
+}
+
 const PANEL_SCREENS: readonly PanelScreen[] = [
   'main',
   'mode',
@@ -355,6 +431,7 @@ const PANEL_SCREENS: readonly PanelScreen[] = [
   'drafts',
   'posts',
   'manual',
+  'providers',
   'ai',
   'settings',
   'stats',
@@ -393,7 +470,8 @@ function parsePayload(payloadJson: string): AdminPanelPayload | null {
     record.op === 'show_draft' ||
     record.op === 'draft_approve' ||
     record.op === 'draft_reject' ||
-    record.op === 'draft_reevaluate'
+    record.op === 'draft_reevaluate' ||
+    record.op === 'draft_publish'
   ) {
     const draftId = parseDraftId(record['draftId']);
     return draftId === null ? null : { op: record.op, draftId };
@@ -430,11 +508,49 @@ function parsePayload(payloadJson: string): AdminPanelPayload | null {
   if (record.op === 'set_event' && typeof record.active === 'boolean') {
     return { op: 'set_event', active: record.active };
   }
+  if (record.op === 'toggle_provider' && typeof record['enabled'] === 'boolean') {
+    const sourceId = parseSourceId(record['sourceId']);
+    return sourceId === null
+      ? null
+      : { op: 'toggle_provider', sourceId, enabled: record['enabled'] };
+  }
+  if (record.op === 'manual_provider') {
+    const sourceId = parseSourceId(record['sourceId']);
+    return sourceId === null ? null : { op: 'manual_provider', sourceId };
+  }
+  if (record.op === 'manual_category' && typeof record['category'] === 'string') {
+    const category = record['category'];
+    return (STORY_CONTENT_TYPES as readonly string[]).includes(category)
+      ? { op: 'manual_category', category }
+      : null;
+  }
+  if (
+    record.op === 'ready_send_now' ||
+    record.op === 'ready_cancel' ||
+    record.op === 'ready_noop'
+  ) {
+    const publicationId = parsePublicationId(record['publicationId']);
+    return publicationId === null ? null : { op: record.op, publicationId };
+  }
+  if (record.op === 'set_language' && typeof record['language'] === 'string') {
+    return isAdminUiLanguage(record['language'])
+      ? { op: 'set_language', language: record['language'] }
+      : null;
+  }
   if (
     record.op === 'toggle_approval' ||
+    record.op === 'toggle_bot' ||
     record.op === 'clear_queue_request' ||
     record.op === 'clear_queue_confirm' ||
-    record.op === 'test_ai'
+    record.op === 'manual_dry_run' ||
+    record.op === 'force_tick' ||
+    record.op === 'test_ai' ||
+    record.op === 'test_all_sources' ||
+    record.op === 'health_check_all' ||
+    record.op === 'show_language' ||
+    record.op === 'reload_ai' ||
+    record.op === 'view_soul_full' ||
+    record.op === 'add_admin_pointer'
   ) {
     return { op: record.op };
   }
@@ -492,29 +608,6 @@ function readDraftFindings(documentJson: string): number | null {
   return read.kind === 'fact_guard_v1' ? read.report.counts.numberFindings : null;
 }
 
-/** The first text part of a stored inbound approval, or null. */
-function readInboundPreviewText(contentJson: string): string | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(contentJson) as unknown;
-  } catch {
-    return null;
-  }
-  if (typeof parsed !== 'object' || parsed === null) {
-    return null;
-  }
-  const parts = (parsed as Record<string, unknown>)['parts'];
-  if (!Array.isArray(parts) || parts.length === 0) {
-    return null;
-  }
-  const first = parts[0];
-  if (typeof first !== 'object' || first === null) {
-    return null;
-  }
-  const text = (first as Record<string, unknown>)['text'];
-  return typeof text === 'string' && text.length > 0 ? text : null;
-}
-
 /** The first non-empty line of the Soul text, truncated — the persona line. */
 function readSoulPersonaLine(text: string): string | null {
   for (const line of text.split('\n')) {
@@ -524,6 +617,33 @@ function readSoulPersonaLine(text: string): string | null {
     }
   }
   return null;
+}
+
+/** `snake_case` content type → Title Case display label. */
+function displayContentType(contentType: string): string {
+  return contentType
+    .split('_')
+    .map((word) => (word.length === 0 ? word : word[0]!.toUpperCase() + word.slice(1)))
+    .join(' ');
+}
+
+/** Relative age for the "Last poll / Last published" lines (`2h ago`). */
+function relativeTimeAgo(nowMs: number, atMs: number | null): string {
+  if (atMs === null || atMs > nowMs) return 'never';
+  const seconds = Math.floor((nowMs - atMs) / 1000);
+  if (seconds < 60) return 'just now';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+/** A provider is healthy when it has items or a past success, and no open failures. */
+function isProviderHealthy(row: ProviderHealthRow): boolean {
+  if (!row.enabled) return false;
+  if (row.consecutiveFailures > 0) return false;
+  return row.itemsTotal > 0 || row.lastSuccessAt !== null;
 }
 
 export function createAdminPanelService(deps: {
@@ -565,6 +685,25 @@ export function createAdminPanelService(deps: {
    * that no destination is configured and writes nothing.
    */
   readonly publishDestination?: string;
+  /**
+   * ADR-0085 — the scheduler handle for the owner's explicit taps
+   * (draft Publish, Manual trigger, READY Send Now). OPTIONAL: absent
+   * = those ops answer honestly that publishing is unavailable and
+   * write nothing (the tick path is unaffected).
+   */
+  readonly publisher?: PublicationScheduler;
+  /**
+   * ADR-0085 — the fenced UI-language save (the ADR-0035 closure the
+   * wiring site builds over the language store). OPTIONAL: absent =
+   * `set_language` answers honestly that saving is unavailable.
+   */
+  readonly setUiLanguage?: (input: {
+    readonly telegramUserId: number;
+    readonly language: AdminUiLanguage;
+    readonly updateId: number;
+    readonly changedAtMs: number;
+    readonly messageId?: number;
+  }) => Promise<AdminUiLanguageSaveOutcome>;
 }): AdminPanelService {
   const {
     executor,
@@ -576,6 +715,8 @@ export function createAdminPanelService(deps: {
     workerInfo,
     featureFlags,
     publishDestination,
+    publisher,
+    setUiLanguage,
   } = deps;
 
   /**
@@ -624,59 +765,13 @@ export function createAdminPanelService(deps: {
     readonly payload: AdminPanelPayload;
     readonly nowMs: number;
   }): Promise<string> {
-    // The owner row must exist BEFORE any token bound to the owner is
-    // issued (the admin_action_tokens foreign key). Idempotent — the
-    // admin-manage-service discipline.
-    if (ownerTelegramId !== undefined) {
-      await ensureOwnerRow(executor, { ownerTelegramId, nowMs: input.nowMs });
-    }
-    const token = randomToken();
-    await issueActionToken(executor, {
-      token,
+    return mintPanelToken(executor, ownerTelegramId, {
       telegramUserId: input.telegramUserId,
-      permission: ADMIN_PANEL_TOKEN_PERMISSION,
       action: input.action,
-      targetType: 'panel',
+      payload: input.payload as unknown as Record<string, unknown>,
       targetId: input.payload.op === 'show' ? input.payload.screen : input.payload.op,
-      payloadJson: JSON.stringify(input.payload),
-      expiresAtMs: input.nowMs + ADMIN_PANEL_TOKEN_TTL_MS,
       nowMs: input.nowMs,
     });
-    return token;
-  }
-
-  /**
-   * Mint an INBOUND approve/reject token for a pending approval (the
-   * Manual screen's buttons). The token carries the inbound service's
-   * OWN action/permission/target — the ingress's action-aware dispatcher
-   * hands it to the inbound service, never to this panel. The expiry is
-   * the approval's own expiry (never longer than the 24h TTL the
-   * inbound service minted at creation).
-   */
-  async function mintInboundToken(input: {
-    readonly telegramUserId: number;
-    readonly approvalId: string;
-    readonly action: string;
-    readonly permission: string;
-    readonly expiresAtMs: number;
-    readonly nowMs: number;
-  }): Promise<string> {
-    if (ownerTelegramId !== undefined) {
-      await ensureOwnerRow(executor, { ownerTelegramId, nowMs: input.nowMs });
-    }
-    const token = randomToken();
-    await issueActionToken(executor, {
-      token,
-      telegramUserId: input.telegramUserId,
-      permission: input.permission,
-      action: input.action,
-      targetType: 'inbound_approval',
-      targetId: input.approvalId,
-      payloadJson: JSON.stringify({ approvalId: input.approvalId }),
-      expiresAtMs: input.expiresAtMs,
-      nowMs: input.nowMs,
-    });
-    return token;
   }
 
   const SHOW_ACTIONS: Readonly<Record<PanelScreen, string>> = {
@@ -688,6 +783,7 @@ export function createAdminPanelService(deps: {
     drafts: ADMIN_PANEL_TOKEN_ACTIONS.showDrafts,
     posts: ADMIN_PANEL_TOKEN_ACTIONS.showPosts,
     manual: ADMIN_PANEL_TOKEN_ACTIONS.showManual,
+    providers: ADMIN_PANEL_TOKEN_ACTIONS.showProviders,
     ai: ADMIN_PANEL_TOKEN_ACTIONS.showAi,
     settings: ADMIN_PANEL_TOKEN_ACTIONS.showSettings,
     stats: ADMIN_PANEL_TOKEN_ACTIONS.showStats,
@@ -717,15 +813,115 @@ export function createAdminPanelService(deps: {
   }
 
   function modeEmoji(mode: PublishMode): string {
-    if (mode === 'paused') {
-      return '🔴';
+    switch (mode) {
+      case 'auto':
+        return '🟢';
+      case 'safe-auto':
+        return '🛡️';
+      case 'approval':
+        return '✋';
+      case 'paused':
+        return '⏸️';
     }
-    if (mode === 'approval') {
-      return '🟡';
-    }
-    return '🟢';
   }
 
+  /** /start (design §2): Fredy single-message welcome, everyone. */
+  async function renderStart(input: {
+    readonly telegramUserId: number;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly nowMs: number;
+  }): Promise<AdminPanelReplyResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    const state = await loadState(input.nowMs);
+    const providers = await listProvidersWithHealth(executor);
+    const enabled = providers.filter((row) => row.enabled).length;
+    const languageName = input.uiLanguage === 'fa' ? '🇮🇷 فارسی' : '🇬🇧 English';
+    const parts: TelegramSafeHtml[] = [
+      telegramBold(s.startTitle),
+      escapeTelegramHtml(
+        s.startVersionLine(workerInfo === undefined ? '—' : workerInfo.applicationVersion),
+      ),
+      escapeTelegramHtml(s.startProvidersLine(enabled, providers.length)),
+      escapeTelegramHtml(s.startAiLine),
+      escapeTelegramHtml(s.startScheduleLine(state.capInForce)),
+      escapeTelegramHtml(s.startCommandsTitle),
+      ...s.startCommandLines.map((line) => escapeTelegramHtml(`  • ${line}`)),
+    ];
+    const [languageToken, dashboardToken] = await Promise.all([
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.showLanguage,
+        payload: { op: 'show_language' },
+        nowMs: input.nowMs,
+      }),
+      showButtons({
+        telegramUserId: input.telegramUserId,
+        screen: 'main',
+        nowMs: input.nowMs,
+      }),
+    ]);
+    return {
+      kind: 'reply',
+      text: composeTelegramHtml(parts),
+      buttons: [
+        [button(languageToken, s.languageButton(languageName))],
+        [button(dashboardToken, s.openDashboardButton)],
+      ],
+      asNewMessage: true,
+    };
+  }
+
+  /** Language picker (design §2): a NEW message, current marked ✅. */
+  async function renderLanguage(input: {
+    readonly telegramUserId: number;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly nowMs: number;
+  }): Promise<AdminPanelReplyResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    const languageName = input.uiLanguage === 'fa' ? '🇮🇷 فارسی' : '🇬🇧 English';
+    const [englishToken, persianToken, backToken] = await Promise.all([
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.setLanguage,
+        payload: { op: 'set_language', language: 'en' },
+        nowMs: input.nowMs,
+      }),
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.setLanguage,
+        payload: { op: 'set_language', language: 'fa' },
+        nowMs: input.nowMs,
+      }),
+      showButtons({
+        telegramUserId: input.telegramUserId,
+        screen: 'main',
+        nowMs: input.nowMs,
+      }),
+    ]);
+    return {
+      kind: 'reply',
+      text: composeTelegramHtml([
+        telegramBold(s.languageTitle),
+        escapeTelegramHtml(s.languageCurrentLine(languageName)),
+      ]),
+      buttons: [
+        [
+          button(
+            englishToken,
+            input.uiLanguage === 'en' ? `${s.languageEnglishButton} ✅` : s.languageEnglishButton,
+          ),
+          button(
+            persianToken,
+            input.uiLanguage === 'fa' ? `${s.languagePersianButton} ✅` : s.languagePersianButton,
+          ),
+        ],
+        [button(backToken, s.backButton)],
+      ],
+      asNewMessage: true,
+    };
+  }
+
+  /** Main dashboard (design §3): 4-line status block + the grid. */
   async function renderMain(input: {
     readonly telegramUserId: number;
     readonly role: AdminRole;
@@ -735,63 +931,35 @@ export function createAdminPanelService(deps: {
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const state = input.state;
-    // The "of cap" line counts CAP-CONSUMING publications only: owner-sent
-    // inbound posts are visible in `published` but exempt from the cap
-    // (slice 4), so they must never inflate the cap-usage display.
-    const todayLine = state.eventActive
-      ? `${s.mainTodayLabel} ${state.counts.published} published (cap lifted)`
-      : `${s.mainTodayLabel} ${state.counts.counted} of ${state.capInForce} published`;
-    const soulLine =
-      state.soulVersion === null
-        ? `${s.mainSoulLabel} ${s.soulUnavailable}`
-        : `${s.mainSoulLabel} v${state.soulVersion} (${s.soulCurrent})`;
-    const rewritePart =
-      featureFlags === undefined
-        ? null
-        : featureFlags.aiGeminiRewriteEnabled
-          ? 'Gemini rewrite ON'
-          : 'Gemini rewrite OFF';
-    const workersPart =
-      aiPresence === undefined
-        ? null
-        : aiPresence.workersAiBindingPresent
-          ? 'Workers AI ON'
-          : 'Workers AI OFF';
-    const aiValue =
-      [rewritePart, workersPart].filter((part): part is string => part !== null).join(' · ') ||
-      s.debugUnavailable;
-    const workerLine =
-      workerInfo === undefined
-        ? `${s.mainWorkerLabel} ${s.debugUnavailable}`
-        : `${s.mainWorkerLabel} ${workerInfo.applicationVersion} · schema ${workerInfo.schemaVersion}`;
     const parts: TelegramSafeHtml[] = [
       telegramBold(s.mainTitle),
-      escapeTelegramHtml(`${s.mainModeLabel} ${state.mode}`),
-      escapeTelegramHtml(`${s.mainCapLabel} ${state.capInForce}`),
-      escapeTelegramHtml(todayLine),
+      escapeTelegramHtml(s.mainModeTodayLine(state.mode, state.counts.counted, state.capInForce)),
       escapeTelegramHtml(
-        `${s.mainEventLabel} ${state.eventActive ? s.mainEventOn : s.mainEventOff}`,
+        s.mainSoulAiLine(
+          state.soulVersion,
+          featureFlags === undefined ? null : featureFlags.aiGeminiRewriteEnabled,
+          aiPresence === undefined ? null : aiPresence.workersAiBindingPresent,
+        ),
       ),
       escapeTelegramHtml(
-        `${s.mainPinLabel} ${state.activePin === null ? s.mainPinNone : `#${state.activePin.channelMessageId}`}`,
+        s.mainWorkerLine(
+          workerInfo === undefined ? null : workerInfo.applicationVersion,
+          workerInfo === undefined ? null : workerInfo.schemaVersion,
+        ),
       ),
-      escapeTelegramHtml(soulLine),
-      escapeTelegramHtml(`${s.mainAiLabel} ${aiValue}`),
-      escapeTelegramHtml(workerLine),
-      escapeTelegramHtml(`${s.mainChannelEditLabel} ${s.mainChannelEditAlwaysOn}`),
+      escapeTelegramHtml(s.mainChannelEditLine),
     ];
     if (state.eventActive) {
-      parts.push(escapeTelegramHtml(s.eventActiveLine));
+      parts.push(escapeTelegramHtml(s.mainEventLine));
     }
     if (state.pendingCap !== null && state.pendingEffectiveFrom !== null) {
       parts.push(
-        escapeTelegramHtml(
-          `${s.capPendingLabel} ${state.pendingCap} (${state.pendingEffectiveFrom})`,
-        ),
+        escapeTelegramHtml(s.mainCapPendingLine(state.pendingCap, state.pendingEffectiveFrom)),
       );
     }
+    const botOn = state.mode !== 'paused';
     const [
-      modeToken,
+      botToken,
       scheduleToken,
       draftsToken,
       postsToken,
@@ -799,26 +967,31 @@ export function createAdminPanelService(deps: {
       settingsToken,
       statsToken,
       manualToken,
+      providersToken,
+      debugToken,
       refreshToken,
       helpToken,
       approvalToken,
     ] = await Promise.all([
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'mode', nowMs: input.nowMs }),
-      showButtons({
+      mintToken({
         telegramUserId: input.telegramUserId,
-        screen: 'schedule',
+        action: ADMIN_PANEL_TOKEN_ACTIONS.toggleBot,
+        payload: { op: 'toggle_bot' },
         nowMs: input.nowMs,
       }),
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'schedule', nowMs: input.nowMs }),
       showButtons({ telegramUserId: input.telegramUserId, screen: 'drafts', nowMs: input.nowMs }),
       showButtons({ telegramUserId: input.telegramUserId, screen: 'posts', nowMs: input.nowMs }),
       showButtons({ telegramUserId: input.telegramUserId, screen: 'ai', nowMs: input.nowMs }),
-      showButtons({
-        telegramUserId: input.telegramUserId,
-        screen: 'settings',
-        nowMs: input.nowMs,
-      }),
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'settings', nowMs: input.nowMs }),
       showButtons({ telegramUserId: input.telegramUserId, screen: 'stats', nowMs: input.nowMs }),
       showButtons({ telegramUserId: input.telegramUserId, screen: 'manual', nowMs: input.nowMs }),
+      showButtons({
+        telegramUserId: input.telegramUserId,
+        screen: 'providers',
+        nowMs: input.nowMs,
+      }),
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'debug', nowMs: input.nowMs }),
       showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
       showButtons({ telegramUserId: input.telegramUserId, screen: 'help', nowMs: input.nowMs }),
       mintToken({
@@ -828,41 +1001,41 @@ export function createAdminPanelService(deps: {
         nowMs: input.nowMs,
       }),
     ]);
-    const adminsToken =
-      input.role === 'owner'
-        ? await showButtons({
-            telegramUserId: input.telegramUserId,
-            screen: 'admins',
-            nowMs: input.nowMs,
-          })
-        : null;
-    const buttons: AdminPanelButtons = [
-      [button(modeToken, `${modeEmoji(state.mode)} ${s.modeButton}: ${state.mode}`)],
+    const buttons: (readonly {
+      readonly text: string;
+      readonly callbackData: string;
+    }[])[] = [
+      [button(botToken, botOn ? s.botOnButton : s.botOffButton)],
       [
         button(scheduleToken, s.scheduleButton),
         button(draftsToken, s.draftsButton),
         button(postsToken, s.postsButton),
       ],
       [
-        button(aiToken, `🤖 ${s.aiSoulTitle}`),
+        button(aiToken, s.aiButton),
         button(settingsToken, s.settingsButton),
         button(statsToken, s.statsButton),
       ],
       [
         button(manualToken, s.manualButton),
-        button(refreshToken, s.refreshButton),
-        button(helpToken, s.helpButton),
+        button(providersToken, s.providersButton),
+        button(debugToken, s.debugButton),
       ],
+      [button(refreshToken, s.refreshButton), button(helpToken, s.helpButton)],
       [button(approvalToken, state.mode === 'approval' ? s.approvalOnButton : s.approvalOffButton)],
-      ...(adminsToken !== null ? [[button(adminsToken, s.adminsButton)]] : []),
     ];
-    return {
-      kind: 'reply',
-      text: composeTelegramHtml(parts),
-      buttons,
-    };
+    if (input.role === 'owner') {
+      const adminsToken = await showButtons({
+        telegramUserId: input.telegramUserId,
+        screen: 'admins',
+        nowMs: input.nowMs,
+      });
+      buttons.push([button(adminsToken, s.adminsButton)]);
+    }
+    return { kind: 'reply', text: composeTelegramHtml(parts), buttons };
   }
 
+  /** Mode screen (design §4): labels only, current marked ●. */
   async function renderMode(input: {
     readonly telegramUserId: number;
     readonly uiLanguage: AdminUiLanguage;
@@ -871,18 +1044,11 @@ export function createAdminPanelService(deps: {
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const state = input.state;
-    const descriptions: Readonly<Record<PublishMode, string>> = {
-      auto: s.modeAutoDesc,
-      'safe-auto': s.modeSafeAutoDesc,
-      approval: s.modeApprovalDesc,
-      paused: s.modePausedDesc,
-    };
     const parts: TelegramSafeHtml[] = [telegramBold(s.modeTitle)];
     for (const mode of PUBLISH_MODES) {
       const marker = mode === state.mode ? ` ${s.modeCurrentMarker}` : '';
-      parts.push(escapeTelegramHtml(`${descriptions[mode]}${marker}`));
+      parts.push(escapeTelegramHtml(`${modeEmoji(mode)} ${mode}${marker}`));
     }
-    parts.push(escapeTelegramHtml(s.modeHint));
     const tokens = await Promise.all(
       PUBLISH_MODES.map((mode) =>
         mintToken({
@@ -893,22 +1059,23 @@ export function createAdminPanelService(deps: {
         }),
       ),
     );
-    const labels: Readonly<Record<PublishMode, string>> = {
-      auto: 'auto',
-      'safe-auto': 'safe-auto',
-      approval: 'approval',
-      paused: 'paused',
-    };
+    const backToken = await showButtons({
+      telegramUserId: input.telegramUserId,
+      screen: 'main',
+      nowMs: input.nowMs,
+    });
     return {
       kind: 'reply',
       text: composeTelegramHtml(parts),
       buttons: [
-        [button(tokens[0]!, labels.auto), button(tokens[1]!, labels['safe-auto'])],
-        [button(tokens[2]!, labels.approval), button(tokens[3]!, labels.paused)],
+        [button(tokens[0]!, 'auto'), button(tokens[1]!, 'safe-auto')],
+        [button(tokens[2]!, 'approval'), button(tokens[3]!, 'paused')],
+        [button(backToken, s.backButton)],
       ],
     };
   }
 
+  /** Cap screen: live cap, today, pending, presets (current ✅). */
   async function renderCap(input: {
     readonly telegramUserId: number;
     readonly uiLanguage: AdminUiLanguage;
@@ -929,7 +1096,6 @@ export function createAdminPanelService(deps: {
         ),
       );
     }
-    parts.push(escapeTelegramHtml(s.capHint));
     const presetTokens = await Promise.all(
       ADMIN_PANEL_CAP_PRESETS.map((cap) =>
         mintToken({
@@ -949,14 +1115,16 @@ export function createAdminPanelService(deps: {
       kind: 'reply',
       text: composeTelegramHtml(parts),
       buttons: [
-        presetTokens.map((token, index) =>
-          button(token, String(ADMIN_PANEL_CAP_PRESETS[index] ?? DEFAULT_DAILY_CAP)),
-        ),
+        presetTokens.map((token, index) => {
+          const cap = ADMIN_PANEL_CAP_PRESETS[index] ?? DEFAULT_DAILY_CAP;
+          return button(token, cap === state.capInForce ? `${cap} ✅` : String(cap));
+        }),
         [button(backToken, s.backButton)],
       ],
     };
   }
 
+  /** Event screen: kept from v1, copy trimmed (no hint line). */
   async function renderEvent(input: {
     readonly telegramUserId: number;
     readonly uiLanguage: AdminUiLanguage;
@@ -969,7 +1137,6 @@ export function createAdminPanelService(deps: {
       telegramBold(s.eventTitle),
       escapeTelegramHtml(state.eventActive ? s.eventActiveLine : s.eventInactiveLine),
       escapeTelegramHtml(s.eventEndsLine),
-      escapeTelegramHtml(s.eventHint),
     ];
     const toggleToken = await mintToken({
       telegramUserId: input.telegramUserId,
@@ -992,13 +1159,7 @@ export function createAdminPanelService(deps: {
     };
   }
 
-  /**
-   * Schedule screen (design §4): the posting toggle (mode auto ↔
-   * paused, the same store path as the Mode screen), the cap picker
-   * link, the read-only window + next-tick lines, and Clear queue.
-   * "Resume" always targets `auto` — the previous mode is not stored
-   * anywhere, and auto is the documented default.
-   */
+  /** Schedule screen (design §5): toggle, cap, window, tick, today, counts, latest 5. */
   async function renderSchedule(input: {
     readonly telegramUserId: number;
     readonly uiLanguage: AdminUiLanguage;
@@ -1014,56 +1175,83 @@ export function createAdminPanelService(deps: {
         : state.mode === 'auto'
           ? s.schedulePostingOn
           : `on (${state.mode})`;
+    const [statusCounts, due, today] = await Promise.all([
+      countPublicationsByStatus(executor),
+      countDuePublications(executor, { nowMs: input.nowMs }),
+      listTodayPublished(executor, {
+        fromMs: tehranDayStartMs(input.nowMs),
+        toMs: input.nowMs,
+        limit: 5,
+      }),
+    ]);
+    const queued = statusCounts.pending + statusCounts.retry_wait;
     const parts: TelegramSafeHtml[] = [
       telegramBold(s.scheduleTitle),
       escapeTelegramHtml(`${s.schedulePostingLabel} ${postingValue}`),
       escapeTelegramHtml(`${s.scheduleCapLabel} ${state.capInForce}`),
       escapeTelegramHtml(`${s.scheduleWindowLabel} ${s.scheduleWindowValue}`),
       escapeTelegramHtml(`${s.scheduleNextTickLabel} ${s.scheduleNextTickValue}`),
-      escapeTelegramHtml(s.scheduleHint),
+      escapeTelegramHtml(s.scheduleTodayLine(state.counts.counted, state.capInForce)),
+      escapeTelegramHtml(
+        s.scheduleCountsLine(state.counts.counted, queued, due, statusCounts.failed),
+      ),
     ];
-    const postingToken = await mintToken({
-      telegramUserId: input.telegramUserId,
-      action: ADMIN_PANEL_TOKEN_ACTIONS.setMode,
-      payload: { op: 'set_mode', mode: postingOn ? 'paused' : 'auto' },
-      nowMs: input.nowMs,
-    });
-    const capToken = await showButtons({
-      telegramUserId: input.telegramUserId,
-      screen: 'cap',
-      nowMs: input.nowMs,
-    });
-    const clearToken = await mintToken({
-      telegramUserId: input.telegramUserId,
-      action: ADMIN_PANEL_TOKEN_ACTIONS.clearQueueRequest,
-      payload: { op: 'clear_queue_request' },
-      nowMs: input.nowMs,
-    });
-    const backToken = await showButtons({
-      telegramUserId: input.telegramUserId,
-      screen: 'main',
-      nowMs: input.nowMs,
-    });
+    for (const row of today) {
+      const headline = readDraftHeadline(row.documentJson);
+      parts.push(
+        escapeTelegramHtml(
+          s.schedulePublishedLine(
+            tehranTimeHHMM(row.publishedAtMs),
+            headline === null ? row.draftId : truncateText(headline, 40),
+          ),
+        ),
+      );
+    }
+    const [postingToken, capToken, forceToken, clearToken, backToken] = await Promise.all([
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.setMode,
+        payload: { op: 'set_mode', mode: postingOn ? 'paused' : 'auto' },
+        nowMs: input.nowMs,
+      }),
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'cap', nowMs: input.nowMs }),
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.forceTick,
+        payload: { op: 'force_tick' },
+        nowMs: input.nowMs,
+      }),
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.clearQueueRequest,
+        payload: { op: 'clear_queue_request' },
+        nowMs: input.nowMs,
+      }),
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
+    ]);
     return {
       kind: 'reply',
       text: composeTelegramHtml(parts),
       buttons: [
         [button(postingToken, postingOn ? s.schedulePauseButton : s.scheduleResumeButton)],
-        [button(capToken, `${s.capButton}: ${state.capInForce}`)],
+        [button(capToken, s.scheduleCapButton(state.capInForce))],
+        [button(forceToken, s.scheduleForceTickButton)],
         [button(clearToken, s.scheduleClearQueueButton)],
         [button(backToken, s.backButton)],
       ],
     };
   }
 
-  /** Clear-queue confirm (design §4): the count is read live. */
+  /** Clear-queue confirm (design §5.1): the count is read live. */
   async function renderClearQueueConfirm(input: {
     readonly telegramUserId: number;
     readonly uiLanguage: AdminUiLanguage;
     readonly nowMs: number;
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
-    const rows = await listCancellablePublications(executor, { limit: 64 });
+    const rows = await listCancellablePublications(executor, {
+      limit: ADMIN_PANEL_CLEAR_QUEUE_LIMIT,
+    });
     if (rows.length === 0) {
       return {
         kind: 'reply',
@@ -1098,7 +1286,7 @@ export function createAdminPanelService(deps: {
   }
 
   /**
-   * Drafts & Queue screen (design §5): the counts line + the top 5
+   * Drafts & Queue screen (design §6): the counts line + the top 5
    * ready drafts, oldest first. One open-button per draft (the headline,
    * truncated to 24 chars for Telegram's 64-byte button-text limit).
    */
@@ -1137,11 +1325,10 @@ export function createAdminPanelService(deps: {
           : `${s.draftDetailGateLabel} ${findings} ${s.draftDetailFindingsLabel}`;
       parts.push(
         escapeTelegramHtml(
-          `${headline === null ? draft.id : truncateText(headline, 40)} · ${date} · ${gate}`,
+          `${headline === null ? draft.id : truncateText(headline, 60)} · ${date} · ${gate}`,
         ),
       );
     }
-    parts.push(escapeTelegramHtml(s.draftsHint));
     const draftTokens = await Promise.all(
       drafts.map((draft) =>
         mintToken({
@@ -1169,12 +1356,13 @@ export function createAdminPanelService(deps: {
   }
 
   /**
-   * Draft detail (design §5): the read-only review render IS the
+   * Draft detail (design §6): the read-only review render IS the
    * preview (when the review service is wired); otherwise the compact
-   * line + the honest note. Approve/Reject/Re-evaluate are offered
-   * only while the draft is `ready` — any other state gets Back only
-   * (the toast would say not_ready anyway; hiding the buttons is
-   * cleaner than a dead tap).
+   * line + the honest note. In approval mode the first button is
+   * Publish (enqueue + publish immediately — the scheduler send gate
+   * is off there, so an approved row would otherwise sit); elsewhere
+   * it is Approve (enqueue, the tick publishes). Buttons are offered
+   * only while the draft is `ready` — any other state gets Back only.
    */
   async function renderDraftDetail(input: {
     readonly telegramUserId: number;
@@ -1223,11 +1411,17 @@ export function createAdminPanelService(deps: {
     if (draft.status !== 'ready') {
       return { kind: 'reply', text, buttons: [[button(backToken, s.backButton)]] };
     }
-    const [approveToken, rejectToken, reevaluateToken] = await Promise.all([
+    const state = await loadState(input.nowMs);
+    const firstAction =
+      state.mode === 'approval'
+        ? ADMIN_PANEL_TOKEN_ACTIONS.draftPublish
+        : ADMIN_PANEL_TOKEN_ACTIONS.draftApprove;
+    const firstOp = state.mode === 'approval' ? 'draft_publish' : 'draft_approve';
+    const [firstToken, rejectToken, reevaluateToken] = await Promise.all([
       mintToken({
         telegramUserId: input.telegramUserId,
-        action: ADMIN_PANEL_TOKEN_ACTIONS.draftApprove,
-        payload: { op: 'draft_approve', draftId: input.draftId },
+        action: firstAction,
+        payload: { op: firstOp, draftId: input.draftId },
         nowMs: input.nowMs,
       }),
       mintToken({
@@ -1248,7 +1442,10 @@ export function createAdminPanelService(deps: {
       text,
       buttons: [
         [
-          button(approveToken, s.draftDetailApproveButton),
+          button(
+            firstToken,
+            state.mode === 'approval' ? s.draftDetailPublishButton : s.draftDetailApproveButton,
+          ),
           button(rejectToken, s.draftDetailRejectButton),
         ],
         [button(reevaluateToken, s.draftDetailReevaluateButton)],
@@ -1258,11 +1455,10 @@ export function createAdminPanelService(deps: {
   }
 
   /**
-   * Slice 6 — the housekeeping list screen. A LIST screen by nature: one
+   * Slice 6 — the housekeeping list screen (design §11): one
    * open-button per listed post (capped at 5), one filter toggle, the
-   * auto-pin toggle, the retention toggle, and Back. The toggles live
-   * here because they ARE the housekeeping screen's job — the mode/cap/
-   * event screens keep their own 3–4-button shape untouched.
+   * auto-pin toggle, the retention toggle, and Back. The auto-pin
+   * state line is in the TEXT (so a toggle re-render changes it).
    */
   async function renderPosts(input: {
     readonly telegramUserId: number;
@@ -1289,6 +1485,7 @@ export function createAdminPanelService(deps: {
     ]);
     const parts: TelegramSafeHtml[] = [
       telegramBold(s.postsTitle),
+      escapeTelegramHtml(s.postsAutoPinLine(autoPinEnabled)),
       escapeTelegramHtml(s.postsRetentionLine(retention)),
     ];
     if (posts.length === 0) {
@@ -1297,7 +1494,6 @@ export function createAdminPanelService(deps: {
     for (const post of posts) {
       parts.push(escapeTelegramHtml(formatPostLine(post)));
     }
-    parts.push(escapeTelegramHtml(s.postsHint));
     const postTokens = await Promise.all(
       posts.map((post) =>
         mintToken({
@@ -1409,7 +1605,7 @@ export function createAdminPanelService(deps: {
     }
     const pinToken = await mintToken({
       telegramUserId: input.telegramUserId,
-      action: post.pinned ? ADMIN_PANEL_TOKEN_ACTIONS.unpinPost : ADMIN_PANEL_TOKEN_ACTIONS.pinPost,
+      action: post.pinned ? ADMIN_PANEL_TOKEN_ACTIONS.postUnpin : ADMIN_PANEL_TOKEN_ACTIONS.postPin,
       payload: post.pinned
         ? { op: 'unpin_post', channelMessageId: post.channelMessageId }
         : {
@@ -1422,7 +1618,7 @@ export function createAdminPanelService(deps: {
     });
     const editToken = await mintToken({
       telegramUserId: input.telegramUserId,
-      action: ADMIN_PANEL_TOKEN_ACTIONS.startEdit,
+      action: ADMIN_PANEL_TOKEN_ACTIONS.postEdit,
       payload: {
         op: 'start_edit',
         refType: post.refType,
@@ -1433,7 +1629,7 @@ export function createAdminPanelService(deps: {
     });
     const deleteToken = await mintToken({
       telegramUserId: input.telegramUserId,
-      action: ADMIN_PANEL_TOKEN_ACTIONS.deleteRequest,
+      action: ADMIN_PANEL_TOKEN_ACTIONS.postDeleteRequest,
       payload: {
         op: 'delete_request',
         refType: post.refType,
@@ -1461,29 +1657,58 @@ export function createAdminPanelService(deps: {
     };
   }
 
+  /**
+   * Delete confirm (design §11): the 48-hour Bot API delete window
+   * is shown honestly — a post older than 48h gets the too-old line
+   * and Cancel only, never a confirm button that cannot work.
+   */
   async function renderDeleteConfirm(input: {
     readonly telegramUserId: number;
+    readonly role: AdminRole;
     readonly uiLanguage: AdminUiLanguage;
     readonly ref: PanelPostRef;
     readonly nowMs: number;
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
-    const confirmToken = await mintToken({
+    let tooOld = false;
+    if (postManagement !== undefined) {
+      const posts = await postManagement.listPosts({
+        telegramUserId: input.telegramUserId,
+        role: input.role,
+        filters: { status: 'all', limit: 50 },
+      });
+      const post = posts.find((row) => row.channelMessageId === input.ref.channelMessageId);
+      if (post !== undefined && input.nowMs - post.publishedAtMs > 48 * 60 * 60 * 1000) {
+        tooOld = true;
+      }
+    }
+    const cancelToken = await mintToken({
       telegramUserId: input.telegramUserId,
-      action: ADMIN_PANEL_TOKEN_ACTIONS.deleteConfirm,
+      action: ADMIN_PANEL_TOKEN_ACTIONS.showPost,
       payload: {
-        op: 'delete_confirm',
+        op: 'show_post',
         refType: input.ref.refType,
         refId: input.ref.refId,
         channelMessageId: input.ref.channelMessageId,
       },
       nowMs: input.nowMs,
     });
-    const cancelToken = await mintToken({
+    if (tooOld) {
+      return {
+        kind: 'reply',
+        text: composeTelegramHtml([
+          telegramBold(s.deleteConfirmTitle),
+          escapeTelegramHtml(`#${input.ref.channelMessageId}`),
+          escapeTelegramHtml(s.deleteTooOldLine),
+        ]),
+        buttons: [[button(cancelToken, s.deleteCancelButton)]],
+      };
+    }
+    const confirmToken = await mintToken({
       telegramUserId: input.telegramUserId,
-      action: ADMIN_PANEL_TOKEN_ACTIONS.showPost,
+      action: ADMIN_PANEL_TOKEN_ACTIONS.postDeleteConfirm,
       payload: {
-        op: 'show_post',
+        op: 'delete_confirm',
         refType: input.ref.refType,
         refId: input.ref.refId,
         channelMessageId: input.ref.channelMessageId,
@@ -1504,133 +1729,148 @@ export function createAdminPanelService(deps: {
   }
 
   /**
-   * Manual Post screen (design §7): the how-to + the pending inbound
-   * approvals with the inbound service's OWN approve/reject buttons +
-   * the recent owner posts (each opens the post detail). The Approve /
-   * Reject buttons mint INBOUND tokens — the ingress's action-aware
-   * dispatcher hands them to the inbound service, never to this panel.
+   * Manual Post screen (design §8, stock-based per ADR-0085): By
+   * Provider (enabled only, grouped under lane-label rows — the label
+   * rows are show-screen buttons, never dead buttons) + By Category
+   * (the closed vocabulary, live ready counts, 0-count types listed
+   * too) + Dry run + the or-send line. No pending-inbound list, no
+   * recent owner posts — the design replaces that screen wholesale.
    */
   async function renderManual(input: {
     readonly telegramUserId: number;
-    readonly role: AdminRole;
     readonly uiLanguage: AdminUiLanguage;
     readonly nowMs: number;
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    const [providers, categoryCounts] = await Promise.all([
+      listProvidersWithHealth(executor),
+      countReadyDraftsByContentType(executor),
+    ]);
+    const enabled = providers.filter((row) => row.enabled);
+    const readyByType = new Map(categoryCounts.map((row) => [row.contentType, row.count]));
     const parts: TelegramSafeHtml[] = [
       telegramBold(s.manualTitle),
-      escapeTelegramHtml(s.manualInstructions),
+      escapeTelegramHtml(s.manualSubtitle),
+      escapeTelegramHtml(s.manualByProviderLabel),
+      escapeTelegramHtml(s.manualByCategoryLabel),
+      escapeTelegramHtml(s.manualOrSendLine),
     ];
     // Mutable while building (AdminPanelButtons is readonly — the rows
     // are assembled here, then returned as the readonly type).
-    const buttons: Array<Array<{ readonly text: string; readonly callbackData: string }>> = [];
-    if (featureFlags === undefined || !featureFlags.inboundEnabled) {
-      parts.push(escapeTelegramHtml(s.callbackInboundUnavailable));
-    } else {
-      const pending = await listPendingInboundApprovals(executor, {
-        nowMs: input.nowMs,
-        limit: ADMIN_PANEL_MANUAL_PENDING_LIMIT,
-      });
-      parts.push(escapeTelegramHtml(s.manualPendingLabel));
-      if (pending.length === 0) {
-        parts.push(escapeTelegramHtml(s.manualPendingEmpty));
-      }
-      for (const approval of pending) {
-        const preview = readInboundPreviewText(approval.contentJson);
-        const hoursLeft = Math.max(0, Math.ceil((approval.expiresAtMs - input.nowMs) / 3_600_000));
-        parts.push(
-          escapeTelegramHtml(
-            `#${approval.id.slice(-6)} · ${approval.category} · ${approval.presentation} · ${s.manualExpiresLine(hoursLeft)}` +
-              (preview === null ? '' : ` — ${truncateText(preview, 60)}`),
-          ),
-        );
-      }
-      for (const approval of pending) {
-        const [approveToken, rejectToken] = await Promise.all([
-          mintInboundToken({
-            telegramUserId: input.telegramUserId,
-            approvalId: approval.id,
-            action: INBOUND_APPROVE_ACTION,
-            permission: 'publication.publish',
-            expiresAtMs: approval.expiresAtMs,
-            nowMs: input.nowMs,
-          }),
-          mintInboundToken({
-            telegramUserId: input.telegramUserId,
-            approvalId: approval.id,
-            action: INBOUND_REJECT_ACTION,
-            permission: 'draft.approve',
-            expiresAtMs: approval.expiresAtMs,
-            nowMs: input.nowMs,
-          }),
-        ]);
-        buttons.push([
-          button(approveToken, `✅ #${approval.id.slice(-6)}`),
-          button(rejectToken, `❌ #${approval.id.slice(-6)}`),
-        ]);
-      }
-    }
-    const recent = await listRecentPublishedPosts(executor, {
-      limit: ADMIN_PANEL_MANUAL_RECENT_LIMIT,
-    });
-    parts.push(escapeTelegramHtml(s.manualRecentLabel));
-    if (recent.length === 0) {
-      parts.push(escapeTelegramHtml(s.manualRecentEmpty));
-    }
-    for (const post of recent) {
-      const date = new Date(post.createdAtMs).toISOString().slice(0, 10);
-      parts.push(escapeTelegramHtml(`#${post.channelMessageIds[0]} · ${post.category} · ${date}`));
-    }
-    for (const post of recent) {
-      const openToken = await mintToken({
+    const rows: (readonly {
+      readonly text: string;
+      readonly callbackData: string;
+    }[])[] = [];
+    const lanes = [...new Set(enabled.map((row) => row.lane))].sort();
+    for (const lane of lanes) {
+      const laneToken = await showButtons({
         telegramUserId: input.telegramUserId,
-        action: ADMIN_PANEL_TOKEN_ACTIONS.showPost,
-        payload: {
-          op: 'show_post',
-          refType: 'inbound',
-          refId: post.id,
-          channelMessageId: post.channelMessageIds[0]!,
-        },
+        screen: 'manual',
         nowMs: input.nowMs,
       });
-      buttons.push([button(openToken, `#${post.channelMessageIds[0]}`)]);
+      rows.push([button(laneToken, `─── ${displayContentType(lane)} ───`)]);
+      for (const row of enabled.filter((candidate) => candidate.lane === lane)) {
+        const token = await mintToken({
+          telegramUserId: input.telegramUserId,
+          action: ADMIN_PANEL_TOKEN_ACTIONS.manualProvider,
+          payload: { op: 'manual_provider', sourceId: row.id },
+          nowMs: input.nowMs,
+        });
+        rows.push([
+          button(token, s.manualProviderButton(row.name, row.itemsTotal, row.readyCount)),
+        ]);
+      }
     }
-    parts.push(escapeTelegramHtml(s.manualHint));
+    for (const contentType of STORY_CONTENT_TYPES) {
+      const token = await mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.manualCategory,
+        payload: { op: 'manual_category', category: contentType },
+        nowMs: input.nowMs,
+      });
+      rows.push([
+        button(
+          token,
+          s.manualCategoryButton(
+            displayContentType(contentType),
+            readyByType.get(contentType) ?? 0,
+          ),
+        ),
+      ]);
+    }
+    const dryRunToken = await mintToken({
+      telegramUserId: input.telegramUserId,
+      action: ADMIN_PANEL_TOKEN_ACTIONS.manualDryRun,
+      payload: { op: 'manual_dry_run' },
+      nowMs: input.nowMs,
+    });
     const backToken = await showButtons({
       telegramUserId: input.telegramUserId,
       screen: 'main',
       nowMs: input.nowMs,
     });
-    buttons.push([button(backToken, s.backButton)]);
-    return { kind: 'reply', text: composeTelegramHtml(parts), buttons };
+    rows.push([button(dryRunToken, s.manualDryRunButton)]);
+    rows.push([button(backToken, s.backButton)]);
+    return { kind: 'reply', text: composeTelegramHtml(parts), buttons: rows };
   }
 
-  /**
-   * AI & Soul screen (design §8): the Soul version + persona line
-   * (read-only), the providers (flags + presence, never values), the
-   * failover display, and Test AI — honestly unavailable while no
-   * engine probe exists (design §15 decision 1).
-   */
-  async function renderAi(input: {
+  /** Providers screen (design §10): joined health + live toggles + tests. */
+  async function renderProviders(input: {
     readonly telegramUserId: number;
     readonly uiLanguage: AdminUiLanguage;
-    readonly state: PanelState;
     readonly nowMs: number;
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
-    const state = input.state;
-    const parts: TelegramSafeHtml[] = [telegramBold(s.aiSoulTitle)];
-    if (state.soulVersion === null) {
-      parts.push(escapeTelegramHtml(`${s.soulVersionLabel} ${s.soulUnavailable}`));
-    } else {
+    const providers = await listProvidersWithHealth(executor);
+    const parts: TelegramSafeHtml[] = [telegramBold(s.providersTitle)];
+    if (providers.length === 0) {
+      parts.push(escapeTelegramHtml(s.providersEmpty));
+    }
+    for (const row of providers) {
+      if (!row.enabled) {
+        parts.push(escapeTelegramHtml(s.providersDisabledLine(row.name)));
+        continue;
+      }
+      const healthy = isProviderHealthy(row);
+      parts.push(escapeTelegramHtml(`${row.name} (${row.id}) ${healthy ? '✅' : '❌'}`));
+      parts.push(escapeTelegramHtml(s.providersLaneLine(row.lane, row.enabled, row.priority)));
+      if (row.itemsTotal === 0) {
+        parts.push(
+          escapeTelegramHtml(
+            s.providersNoItemsLine(
+              row.lastError === null
+                ? null
+                : row.lastError.length > 80
+                  ? `${row.lastError.slice(0, 80)}…`
+                  : row.lastError,
+            ),
+          ),
+        );
+      } else {
+        parts.push(
+          escapeTelegramHtml(
+            s.providersItemsLine(row.itemsTotal, row.readyCount, row.publishedCount),
+          ),
+        );
+      }
       parts.push(
-        escapeTelegramHtml(`${s.soulVersionLabel} v${state.soulVersion} · ${s.soulCurrent}`),
+        escapeTelegramHtml(
+          row.lastPolledAt === null
+            ? s.providersLastPollNever
+            : s.providersLastPollLine(relativeTimeAgo(input.nowMs, row.lastPolledAt)),
+        ),
       );
-      if (state.soulPersonaLine !== null) {
-        parts.push(escapeTelegramHtml(`${s.soulPersonaLabel} ${state.soulPersonaLine}`));
+      if (row.lastError !== null) {
+        parts.push(
+          escapeTelegramHtml(
+            s.providersLastErrorLine(
+              row.lastError.length > 80 ? `${row.lastError.slice(0, 80)}…` : row.lastError,
+            ),
+          ),
+        );
       }
     }
-    parts.push(escapeTelegramHtml(s.aiProvidersLabel));
+    parts.push(escapeTelegramHtml(s.providersAiLabel));
     parts.push(
       escapeTelegramHtml(
         `${s.aiGeminiRewriteLabel} ${
@@ -1675,9 +1915,117 @@ export function createAdminPanelService(deps: {
         }`,
       ),
     );
+    const rows: (readonly {
+      readonly text: string;
+      readonly callbackData: string;
+    }[])[] = [];
+    const labelToken = await showButtons({
+      telegramUserId: input.telegramUserId,
+      screen: 'providers',
+      nowMs: input.nowMs,
+    });
+    rows.push([button(labelToken, s.providersSourceLabel)]);
+    for (const row of providers) {
+      const token = await mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.toggleProvider,
+        payload: { op: 'toggle_provider', sourceId: row.id, enabled: !row.enabled },
+        nowMs: input.nowMs,
+      });
+      rows.push([
+        button(
+          token,
+          row.enabled ? s.providersToggleOnButton(row.name) : s.providersToggleOffButton(row.name),
+        ),
+      ]);
+    }
+    const [testAllToken, healthToken, backToken] = await Promise.all([
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.testAllSources,
+        payload: { op: 'test_all_sources' },
+        nowMs: input.nowMs,
+      }),
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.healthCheckAll,
+        payload: { op: 'health_check_all' },
+        nowMs: input.nowMs,
+      }),
+      showButtons({
+        telegramUserId: input.telegramUserId,
+        screen: 'main',
+        nowMs: input.nowMs,
+      }),
+    ]);
+    rows.push([button(testAllToken, s.providersTestAllButton)]);
+    rows.push([button(healthToken, s.providersHealthCheckButton)]);
+    rows.push([button(backToken, s.backButton)]);
+    return { kind: 'reply', text: composeTelegramHtml(parts), buttons: rows };
+  }
+
+  /** AI & Soul screen (design §12): Soul + providers + Reload/View Full/Test AI. */
+  async function renderAi(input: {
+    readonly telegramUserId: number;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly state: PanelState;
+    readonly nowMs: number;
+  }): Promise<AdminPanelReplyResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    const state = input.state;
+    const parts: TelegramSafeHtml[] = [telegramBold(s.aiSoulTitle)];
+    if (state.soulVersion === null) {
+      parts.push(escapeTelegramHtml(`${s.soulVersionLabel} ${s.soulUnavailable}`));
+    } else {
+      parts.push(
+        escapeTelegramHtml(`${s.soulVersionLabel} v${state.soulVersion} · ${s.soulCurrent}`),
+      );
+      if (state.soulPersonaLine !== null) {
+        parts.push(escapeTelegramHtml(`${s.soulPersonaLabel} ${state.soulPersonaLine}`));
+      }
+    }
     parts.push(
       escapeTelegramHtml(
-        `${s.aiBackupTokenLabel} ${
+        `${s.aiGeminiRewriteLabel} ${
+          featureFlags === undefined
+            ? s.debugUnavailable
+            : featureFlags.aiGeminiRewriteEnabled
+              ? s.aiFlagOn
+              : s.aiFlagOff
+        }`,
+      ),
+    );
+    parts.push(
+      escapeTelegramHtml(
+        `${s.aiWorkersAiLabel} ${
+          aiPresence === undefined
+            ? s.debugUnavailable
+            : aiPresence.workersAiBindingPresent
+              ? s.aiPresent
+              : s.aiAbsent
+        }`,
+      ),
+    );
+    parts.push(
+      escapeTelegramHtml(
+        `${s.aiImageLabel} ${
+          featureFlags === undefined
+            ? s.debugUnavailable
+            : featureFlags.aiImageEnabled
+              ? s.aiFlagOn
+              : s.aiFlagOff
+        }`,
+      ),
+    );
+    parts.push(
+      escapeTelegramHtml(
+        `${s.aiFailoverLabel} ${
+          featureFlags === undefined
+            ? s.debugUnavailable
+            : featureFlags.aiFailoverEnabled
+              ? s.aiFlagOn
+              : s.aiFlagOff
+        } · ${s.aiBackupTokenLabel} ${
           featureFlags === undefined
             ? s.debugUnavailable
             : featureFlags.backupTokenConfigured
@@ -1686,26 +2034,43 @@ export function createAdminPanelService(deps: {
         }`,
       ),
     );
-    parts.push(escapeTelegramHtml(s.aiHint));
-    const testToken = await mintToken({
-      telegramUserId: input.telegramUserId,
-      action: ADMIN_PANEL_TOKEN_ACTIONS.testAi,
-      payload: { op: 'test_ai' },
-      nowMs: input.nowMs,
-    });
-    const backToken = await showButtons({
-      telegramUserId: input.telegramUserId,
-      screen: 'main',
-      nowMs: input.nowMs,
-    });
+    const [reloadToken, viewFullToken, testToken, backToken] = await Promise.all([
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.reloadAi,
+        payload: { op: 'reload_ai' },
+        nowMs: input.nowMs,
+      }),
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.viewSoulFull,
+        payload: { op: 'view_soul_full' },
+        nowMs: input.nowMs,
+      }),
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.testAi,
+        payload: { op: 'test_ai' },
+        nowMs: input.nowMs,
+      }),
+      showButtons({
+        telegramUserId: input.telegramUserId,
+        screen: 'main',
+        nowMs: input.nowMs,
+      }),
+    ]);
     return {
       kind: 'reply',
       text: composeTelegramHtml(parts),
-      buttons: [[button(testToken, s.testAiButton)], [button(backToken, s.backButton)]],
+      buttons: [
+        [button(reloadToken, s.aiReloadButton), button(viewFullToken, s.aiViewFullButton)],
+        [button(testToken, s.testAiButton)],
+        [button(backToken, s.backButton)],
+      ],
     };
   }
 
-  /** Settings screen (design §9): grouped, every line backed by a store. */
+  /** Settings screen (design §13): grouped, every line backed by a store. */
   async function renderSettings(input: {
     readonly telegramUserId: number;
     readonly uiLanguage: AdminUiLanguage;
@@ -1714,39 +2079,25 @@ export function createAdminPanelService(deps: {
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const state = input.state;
+    const languageName = input.uiLanguage === 'fa' ? 'فارسی' : 'English';
     const parts: TelegramSafeHtml[] = [
       telegramBold(s.settingsTitle),
       escapeTelegramHtml(s.settingsGeneralHeader),
-      escapeTelegramHtml(`${s.mainModeLabel} ${state.mode}`),
-      escapeTelegramHtml(`${s.mainCapLabel} ${state.capInForce}`),
       escapeTelegramHtml(
-        `${s.mainEventLabel} ${state.eventActive ? s.mainEventOn : s.mainEventOff}`,
+        s.settingsModeCapEventLine(state.mode, state.capInForce, state.eventActive),
       ),
-      escapeTelegramHtml(`${s.settingsLanguageLabel} ${input.uiLanguage}`),
-      escapeTelegramHtml(s.settingsLanguageHint),
+      escapeTelegramHtml(s.settingsLanguageLine(languageName)),
       escapeTelegramHtml(s.settingsContentHeader),
-      escapeTelegramHtml(`${s.settingsFormLabel} ${s.settingsFormValue}`),
+      escapeTelegramHtml(s.settingsFormLine),
       escapeTelegramHtml(s.settingsAiHeader),
       escapeTelegramHtml(
-        `${s.settingsRewriteLabel} ${
-          featureFlags === undefined
-            ? s.debugUnavailable
-            : featureFlags.aiGeminiRewriteEnabled
-              ? s.aiFlagOn
-              : s.aiFlagOff
-        }`,
-      ),
-      escapeTelegramHtml(
-        `${s.settingsImageLabel} ${
-          featureFlags === undefined
-            ? s.debugUnavailable
-            : featureFlags.aiImageEnabled
-              ? s.aiFlagOn
-              : s.aiFlagOff
-        }`,
+        s.settingsAiLine(
+          featureFlags === undefined ? null : featureFlags.aiGeminiRewriteEnabled,
+          featureFlags === undefined ? null : featureFlags.aiImageEnabled,
+        ),
       ),
       escapeTelegramHtml(s.settingsQualityHeader),
-      escapeTelegramHtml(`${s.settingsFactGuardLabel} ${s.settingsFactGuardValue}`),
+      escapeTelegramHtml(s.settingsQualityLine),
     ];
     const [modeToken, capToken, eventToken, backToken] = await Promise.all([
       showButtons({ telegramUserId: input.telegramUserId, screen: 'mode', nowMs: input.nowMs }),
@@ -1768,7 +2119,7 @@ export function createAdminPanelService(deps: {
     };
   }
 
-  /** Stats screen (design §10): today, totals, AI calls, worker. */
+  /** Stats screen (design §14): today, totals, AI calls, worker. */
   async function renderStats(input: {
     readonly telegramUserId: number;
     readonly role: AdminRole;
@@ -1800,38 +2151,38 @@ export function createAdminPanelService(deps: {
         filters: { status: 'all', limit: 1 },
       });
       if (latest.length > 0) {
-        const post = latest[0]!;
-        lastPublished = `#${post.channelMessageId} · ${new Date(post.publishedAtMs).toISOString().slice(0, 16).replace('T', ' ')}`;
+        lastPublished = s.statsLastPublishedLine(
+          relativeTimeAgo(input.nowMs, latest[0]!.publishedAtMs),
+        );
       }
     }
     const parts: TelegramSafeHtml[] = [
       telegramBold(s.statsTitle),
       escapeTelegramHtml(s.statsTodayHeader),
-      escapeTelegramHtml(`${s.statsPublishedLabel} ${state.counts.counted} of ${state.capInForce}`),
-      escapeTelegramHtml(`${s.statsOwnerLabel} ${state.counts.owner}`),
-      escapeTelegramHtml(`${s.statsQueuedLabel} ${due}`),
-      escapeTelegramHtml(`${s.statsRejectedLabel} ${counts.rejected}`),
-      escapeTelegramHtml(`${s.statsLastPublishedLabel} ${lastPublished}`),
+      escapeTelegramHtml(
+        s.statsTodayLine(
+          state.counts.counted,
+          state.capInForce,
+          state.counts.owner,
+          due,
+          counts.rejected,
+        ),
+      ),
+      escapeTelegramHtml(lastPublished),
       escapeTelegramHtml(s.statsTotalsHeader),
-      escapeTelegramHtml(`${s.statsStoriesLabel} ${totals.stories}`),
-      escapeTelegramHtml(`${s.statsDraftsLabel} ${totals.drafts}`),
-      escapeTelegramHtml(`${s.statsClaimsLabel} ${totals.claims}`),
-      escapeTelegramHtml(`${s.statsSourceItemsLabel} ${totals.sourceItems}`),
+      escapeTelegramHtml(
+        s.statsTotalsLine(totals.stories, totals.drafts, totals.claims, totals.sourceItems),
+      ),
       escapeTelegramHtml(s.statsAiHeader),
-      escapeTelegramHtml(`${s.statsGeminiCallsLabel} ${geminiCalls}`),
-      escapeTelegramHtml(`${s.statsWorkersAiCallsLabel} ${workersCalls + backupCalls}`),
-      escapeTelegramHtml(`${s.statsImageCallsLabel} ${imageCalls}`),
+      escapeTelegramHtml(s.statsAiLine(geminiCalls, workersCalls + backupCalls, imageCalls)),
       escapeTelegramHtml(s.statsWorkerHeader),
       escapeTelegramHtml(
-        `${s.statsVersionLabel} ${workerInfo === undefined ? s.debugUnavailable : workerInfo.applicationVersion}`,
+        s.statsWorkerLine(
+          workerInfo === undefined ? null : workerInfo.applicationVersion,
+          workerInfo === undefined ? null : workerInfo.commit,
+          workerInfo === undefined ? null : workerInfo.schemaVersion,
+        ),
       ),
-      escapeTelegramHtml(
-        `${s.statsCommitLabel} ${workerInfo === undefined ? s.debugUnavailable : workerInfo.commit}`,
-      ),
-      escapeTelegramHtml(
-        `${s.statsSchemaLabel} ${workerInfo === undefined ? s.debugUnavailable : String(workerInfo.schemaVersion)}`,
-      ),
-      escapeTelegramHtml(`${s.statsHealthLabel} ${s.statsHealthOk}`),
     ];
     const backToken = await showButtons({
       telegramUserId: input.telegramUserId,
@@ -1846,10 +2197,11 @@ export function createAdminPanelService(deps: {
   }
 
   /**
-   * Admins screen (design §11): the owner-only list. While
+   * Admins screen (design §15): the owner-only list. While
    * ADMIN_MANAGE_ENABLED is off the screen is READ-ONLY (list + the
-   * note); mutating buttons appear only when the slice-2 flag is
-   * enabled by the owner.
+   * note); the Add button appears only when the slice-2 flag is on,
+   * and it answers with the `/admins add` pointer — the full inline
+   * add flow is a slice-2 follow-up, never smuggled in here.
    */
   async function renderAdmins(input: {
     readonly telegramUserId: number;
@@ -1871,29 +2223,44 @@ export function createAdminPanelService(deps: {
       parts.push(escapeTelegramHtml(s.adminsEmpty));
     }
     for (const admin of admins) {
+      const name =
+        admin.role === 'owner' && admin.telegramUserId === ownerTelegramId
+          ? 'Iliya'
+          : String(admin.telegramUserId);
+      const you = admin.telegramUserId === input.telegramUserId ? s.adminsYouSuffix : '';
+      const inactive = admin.status === 'active' ? '' : s.adminsInactiveSuffix;
       parts.push(
         escapeTelegramHtml(
-          `${roleIcon[admin.role] ?? '👤'} ${admin.telegramUserId} · ${admin.role} · ${admin.status}`,
+          `${roleIcon[admin.role] ?? '👤'} ${name} — ${admin.role}${you}${inactive}`,
         ),
       );
     }
     if (featureFlags === undefined || !featureFlags.adminManageEnabled) {
       parts.push(escapeTelegramHtml(s.adminsManageOffNote));
     }
-    parts.push(escapeTelegramHtml(s.adminsHint));
+    const rows: (readonly {
+      readonly text: string;
+      readonly callbackData: string;
+    }[])[] = [];
+    if (featureFlags !== undefined && featureFlags.adminManageEnabled) {
+      const addToken = await mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.addAdminPointer,
+        payload: { op: 'add_admin_pointer' },
+        nowMs: input.nowMs,
+      });
+      rows.push([button(addToken, s.adminsAddButton)]);
+    }
     const backToken = await showButtons({
       telegramUserId: input.telegramUserId,
       screen: 'main',
       nowMs: input.nowMs,
     });
-    return {
-      kind: 'reply',
-      text: composeTelegramHtml(parts),
-      buttons: [[button(backToken, s.backButton)]],
-    };
+    rows.push([button(backToken, s.backButton)]);
+    return { kind: 'reply', text: composeTelegramHtml(parts), buttons: rows };
   }
 
-  /** Debug / Status screen (design §12): read-only, everything it knows. */
+  /** Debug / Status screen (design §16): read-only, everything it knows. */
   async function renderDebug(input: {
     readonly telegramUserId: number;
     readonly uiLanguage: AdminUiLanguage;
@@ -1901,60 +2268,25 @@ export function createAdminPanelService(deps: {
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const totals = await countEditorialTotals(executor);
-    const parts: TelegramSafeHtml[] = [telegramBold(s.debugTitle)];
-    parts.push(escapeTelegramHtml(s.debugWorkerHeader));
-    parts.push(
+    const parts: TelegramSafeHtml[] = [
+      telegramBold(s.debugTitle),
       escapeTelegramHtml(
-        `${s.statsVersionLabel} ${workerInfo === undefined ? s.debugUnavailable : workerInfo.applicationVersion}`,
-      ),
-    );
-    parts.push(
-      escapeTelegramHtml(
-        `${s.statsCommitLabel} ${workerInfo === undefined ? s.debugUnavailable : workerInfo.commit}`,
-      ),
-    );
-    parts.push(
-      escapeTelegramHtml(
-        `${s.statsSchemaLabel} ${workerInfo === undefined ? s.debugUnavailable : String(workerInfo.schemaVersion)}`,
-      ),
-    );
-    parts.push(escapeTelegramHtml(`${s.debugWebhookLabel} ${s.debugWebhookActive}`));
-    parts.push(escapeTelegramHtml(s.debugFlagsHeader));
-    if (featureFlags === undefined) {
-      parts.push(escapeTelegramHtml(s.debugUnavailable));
-    } else {
-      const flagLine = (label: string, on: boolean): string =>
-        `${label} ${on ? s.aiFlagOn : s.aiFlagOff}`;
-      parts.push(
-        escapeTelegramHtml(flagLine('ADMIN_PANEL_ENABLED', featureFlags.adminPanelEnabled)),
-      );
-      parts.push(
-        escapeTelegramHtml(flagLine('AI_FAILOVER_ENABLED', featureFlags.aiFailoverEnabled)),
-      );
-      parts.push(escapeTelegramHtml(flagLine('AI_IMAGE_ENABLED', featureFlags.aiImageEnabled)));
-      parts.push(
-        escapeTelegramHtml(
-          flagLine('AI_GEMINI_REWRITE_ENABLED', featureFlags.aiGeminiRewriteEnabled),
+        s.debugWorkerLine(
+          workerInfo === undefined ? null : workerInfo.applicationVersion,
+          workerInfo === undefined ? null : workerInfo.commit,
+          workerInfo === undefined ? null : workerInfo.schemaVersion,
         ),
-      );
-      parts.push(
-        escapeTelegramHtml(flagLine('EVENT_RELATION_ENABLED', featureFlags.eventRelationEnabled)),
-      );
-      parts.push(
-        escapeTelegramHtml(
-          `${s.aiBackupTokenLabel} ${featureFlags.backupTokenConfigured ? s.aiBackupConfigured : s.aiBackupNotConfigured}`,
+      ),
+      escapeTelegramHtml(s.debugWebhookLine),
+      escapeTelegramHtml(s.debugD1Line(totals.stories, totals.drafts, totals.sourceItems)),
+      escapeTelegramHtml(
+        s.debugFlagsLine(
+          featureFlags === undefined ? false : featureFlags.adminPanelEnabled,
+          featureFlags === undefined ? false : featureFlags.aiFailoverEnabled,
+          featureFlags === undefined ? false : featureFlags.aiImageEnabled,
         ),
-      );
-      parts.push(
-        escapeTelegramHtml(flagLine('ADMIN_MANAGE_ENABLED', featureFlags.adminManageEnabled)),
-      );
-      parts.push(escapeTelegramHtml(flagLine('ADMIN_POST_ENABLED', featureFlags.inboundEnabled)));
-    }
-    parts.push(escapeTelegramHtml(s.debugD1Header));
-    parts.push(escapeTelegramHtml(`${s.statsStoriesLabel} ${totals.stories}`));
-    parts.push(escapeTelegramHtml(`${s.statsDraftsLabel} ${totals.drafts}`));
-    parts.push(escapeTelegramHtml(`${s.statsClaimsLabel} ${totals.claims}`));
-    parts.push(escapeTelegramHtml(`${s.statsSourceItemsLabel} ${totals.sourceItems}`));
+      ),
+    ];
     const backToken = await showButtons({
       telegramUserId: input.telegramUserId,
       screen: 'main',
@@ -1967,10 +2299,11 @@ export function createAdminPanelService(deps: {
     };
   }
 
-  /** Help screen (design §13): the short how-to. */
+  /** Help screen (design §17): five short lines. */
   async function renderHelp(input: {
     readonly telegramUserId: number;
     readonly uiLanguage: AdminUiLanguage;
+    readonly state: PanelState;
     readonly nowMs: number;
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
@@ -1979,7 +2312,7 @@ export function createAdminPanelService(deps: {
       escapeTelegramHtml(s.helpSendPost),
       escapeTelegramHtml(s.helpApproveDrafts),
       escapeTelegramHtml(s.helpChangeMode),
-      escapeTelegramHtml(s.helpWindow),
+      escapeTelegramHtml(s.helpWindowLine(input.state.capInForce)),
       escapeTelegramHtml(s.helpWebPanel),
     ];
     const backToken = await showButtons({
@@ -2040,14 +2373,16 @@ export function createAdminPanelService(deps: {
       case 'manual':
         return renderManual({
           telegramUserId: input.telegramUserId,
-          role: input.role,
+          uiLanguage: input.uiLanguage,
+          nowMs: input.nowMs,
+        });
+      case 'providers':
+        return renderProviders({
+          telegramUserId: input.telegramUserId,
           uiLanguage: input.uiLanguage,
           nowMs: input.nowMs,
         });
       case 'ai':
-        // The presence screen needs NO publishing state beyond the Soul
-        // version — it renders the injected booleans/flags only (no D1
-        // reads of its own beyond the Soul pointer in loadState).
         return renderAi({
           telegramUserId: input.telegramUserId,
           uiLanguage: input.uiLanguage,
@@ -2085,6 +2420,7 @@ export function createAdminPanelService(deps: {
         return renderHelp({
           telegramUserId: input.telegramUserId,
           uiLanguage: input.uiLanguage,
+          state,
           nowMs: input.nowMs,
         });
     }
@@ -2094,29 +2430,36 @@ export function createAdminPanelService(deps: {
     return { kind: 'answer', callbackText };
   }
 
+  type ApproveEnqueueOutcome =
+    | {
+        readonly kind: 'ok';
+        readonly publicationId: string;
+        readonly approvalMode: 'auto' | 'safe_auto' | 'approval';
+      }
+    | {
+        readonly kind: 'error';
+        readonly reason: 'paused' | 'no_destination' | 'not_found' | 'not_ready' | 'enqueue_failed';
+      };
+
   /**
-   * Draft Approve (design §5): the fenced human transition, then the
-   * outbox enqueue through the existing engine path. Idempotent: a
-   * draft that is already `approved` retries the enqueue alone, so a
-   * refused enqueue never strands a draft.
+   * The shared approve + enqueue (draft Approve, draft Publish, Manual
+   * trigger): the fenced human transition, then the outbox enqueue
+   * through the existing engine path. Idempotent: a draft that is
+   * already `approved` retries the enqueue alone, so a refused enqueue
+   * never strands a draft.
    */
-  async function approveDraft(input: {
+  async function approveAndEnqueue(input: {
     readonly telegramUserId: number;
-    readonly role: AdminRole;
-    readonly uiLanguage: AdminUiLanguage;
     readonly draftId: string;
+    readonly publicationIdPrefix: 'pub:human' | 'pub:manual';
     readonly nowMs: number;
-  }): Promise<AdminPanelCallbackResult> {
-    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
-    if (!roleHasPermission(input.role, 'draft.approve')) {
-      return answer(s.callbackPermissionDenied);
-    }
+  }): Promise<ApproveEnqueueOutcome> {
     const settings = await readPublishingSettings(executor);
     if (settings.mode === 'paused') {
-      return answer(s.callbackPausedCannotApprove);
+      return { kind: 'error', reason: 'paused' };
     }
     if (publishDestination === undefined) {
-      return answer(s.callbackNoDestination);
+      return { kind: 'error', reason: 'no_destination' };
     }
     const approval = await approveDraftForHumanPublication(executor, {
       draftId: input.draftId,
@@ -2124,10 +2467,10 @@ export function createAdminPanelService(deps: {
       nowMs: input.nowMs,
     });
     if (approval.kind === 'draft_not_found') {
-      return answer(s.callbackDraftNotFound);
+      return { kind: 'error', reason: 'not_found' };
     }
     if (approval.kind === 'not_ready') {
-      return answer(s.callbackDraftNotReady);
+      return { kind: 'error', reason: 'not_ready' };
     }
     // applied or already_approved: enqueue. The draft is `approved` now,
     // which every non-paused mode's outbox matrix accepts.
@@ -2139,7 +2482,7 @@ export function createAdminPanelService(deps: {
           ? 'safe_auto'
           : 'auto';
     const outcome = await enqueuePublication(executor, {
-      publicationId: `pub:human:${input.draftId}`,
+      publicationId: `${input.publicationIdPrefix}:${input.draftId}`,
       draftId: input.draftId,
       destination: publishDestination,
       priorityScore: HUMAN_PUBLISH_PRIORITY_SCORE,
@@ -2148,18 +2491,134 @@ export function createAdminPanelService(deps: {
       soulVersion,
     });
     if (outcome.kind === 'created' || outcome.kind === 'duplicate') {
-      return answer(
-        approval.kind === 'already_approved'
-          ? s.callbackDraftAlreadyApproved
-          : s.callbackDraftApproved,
-      );
+      return {
+        kind: 'ok',
+        publicationId: `${input.publicationIdPrefix}:${input.draftId}`,
+        approvalMode,
+      };
     }
     // The draft stays `approved` — the next Approve tap retries the
     // enqueue alone (the transition absorbs as already_approved).
-    return answer(s.callbackEnqueueFailed);
+    return { kind: 'error', reason: 'enqueue_failed' };
   }
 
-  /** Draft Reject (design §5): the fenced terminal transition, audited. */
+  function approveErrorToast(
+    s: (typeof ADMIN_PANEL_STRINGS)[AdminUiLanguage],
+    reason: Extract<ApproveEnqueueOutcome, { kind: 'error' }>['reason'],
+  ): string {
+    switch (reason) {
+      case 'paused':
+        return s.callbackPausedCannotApprove;
+      case 'no_destination':
+        return s.callbackNoDestination;
+      case 'not_found':
+        return s.callbackDraftNotFound;
+      case 'not_ready':
+        return s.callbackDraftNotReady;
+      case 'enqueue_failed':
+        return s.callbackEnqueueFailed;
+    }
+  }
+
+  /**
+   * Map a `publishOne` outcome to the owner's toast. Success has no
+   * toast here — the caller renders the report (manual) or the
+   * `✅ Published` toast (draft Publish) itself.
+   */
+  function publishFailureToast(
+    s: (typeof ADMIN_PANEL_STRINGS)[AdminUiLanguage],
+    detail: { readonly outcome: string },
+  ): string | null {
+    switch (detail.outcome) {
+      case 'sent':
+      case 'healed_from_evidence':
+        return null;
+      case 'deferred_policy':
+        return s.callbackReadyCapReached;
+      case 'failed_unconfirmed':
+        return s.callbackReadySendUncertain;
+      case 'retry_scheduled':
+        return s.callbackManualQueued;
+      case 'not_claimable':
+      case 'fence_rejected':
+        return s.callbackReadyAlreadyProcessed;
+      default:
+        return s.callbackReadySendFailed;
+    }
+  }
+
+  /** Draft Approve (design §6): enqueue; the tick publishes (auto modes). */
+  async function approveDraft(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly draftId: string;
+    readonly nowMs: number;
+  }): Promise<AdminPanelCallbackResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    if (!roleHasPermission(input.role, 'draft.approve')) {
+      return answer(s.callbackPermissionDenied);
+    }
+    const approved = await approveAndEnqueue({
+      telegramUserId: input.telegramUserId,
+      draftId: input.draftId,
+      publicationIdPrefix: 'pub:human',
+      nowMs: input.nowMs,
+    });
+    if (approved.kind === 'error') {
+      return answer(approveErrorToast(s, approved.reason));
+    }
+    // A stale Approve button in approval mode: the scheduler send gate
+    // is off there, so an approved row would sit — publish it now
+    // (the same immediate path as draft Publish).
+    if (approved.approvalMode === 'approval') {
+      if (publisher === undefined) {
+        return answer(s.callbackReadyUnavailable);
+      }
+      const published = await publisher.publishOne({
+        publicationId: approved.publicationId,
+      });
+      const failure = publishFailureToast(s, published.detail);
+      return answer(failure === null ? s.readyPublishedTitle : failure);
+    }
+    return answer(s.callbackDraftApproved);
+  }
+
+  /**
+   * Draft Publish (approval mode, design §6): enqueue + publish
+   * immediately — the scheduler send gate is off in approval mode, so
+   * an approved row would otherwise sit. The claim protects against a
+   * double-tap or a racing tick either way.
+   */
+  async function publishDraft(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly draftId: string;
+    readonly nowMs: number;
+  }): Promise<AdminPanelCallbackResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    if (!roleHasPermission(input.role, 'draft.approve')) {
+      return answer(s.callbackPermissionDenied);
+    }
+    const approved = await approveAndEnqueue({
+      telegramUserId: input.telegramUserId,
+      draftId: input.draftId,
+      publicationIdPrefix: 'pub:human',
+      nowMs: input.nowMs,
+    });
+    if (approved.kind === 'error') {
+      return answer(approveErrorToast(s, approved.reason));
+    }
+    if (publisher === undefined) {
+      return answer(s.callbackReadyUnavailable);
+    }
+    const published = await publisher.publishOne({ publicationId: approved.publicationId });
+    const failure = publishFailureToast(s, published.detail);
+    return answer(failure === null ? s.readyPublishedTitle : failure);
+  }
+
+  /** Draft Reject (design §6): the fenced terminal transition, audited. */
   async function rejectDraft(input: {
     readonly telegramUserId: number;
     readonly role: AdminRole;
@@ -2178,9 +2637,8 @@ export function createAdminPanelService(deps: {
     });
     switch (outcome.kind) {
       case 'applied':
-        return answer(s.callbackDraftRejected);
       case 'already_rejected':
-        return answer(s.callbackDraftAlreadyRejected);
+        return answer(s.callbackDraftRejected);
       case 'draft_not_found':
         return answer(s.callbackDraftNotFound);
       case 'not_ready':
@@ -2188,16 +2646,45 @@ export function createAdminPanelService(deps: {
     }
   }
 
+  /** Draft Re-evaluate (design §6): REAL — the ADR-0074 folded lens. */
+  async function reevaluateDraft(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly draftId: string;
+    readonly nowMs: number;
+  }): Promise<AdminPanelCallbackResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    if (!roleHasPermission(input.role, 'draft.approve')) {
+      return answer(s.callbackPermissionDenied);
+    }
+    const draft = await findDraftById(executor, input.draftId);
+    if (draft === null) {
+      return answer(s.callbackDraftNotFound);
+    }
+    const outcome = await reevaluateDraftFactGuard({
+      executor,
+      draftId: input.draftId,
+      documentJson: draft.document_json,
+      nowMs: input.nowMs,
+    });
+    return answer(
+      outcome.kind === 'updated' ? s.callbackReevaluateSaved : s.callbackReevaluateUnchanged,
+    );
+  }
+
   /**
-   * The Approval toggle (design §2 row 5): approval mode is the
+   * The Approval toggle (design §3 row 6): approval mode is the
    * `approval` publish mode — the toggle flips mode approval ↔ auto
-   * through the same audited store path as the Mode screen.
+   * through the same audited store path as the Mode screen. The main
+   * screen re-renders in place with the ✅ Saved toast.
    */
   async function toggleApproval(input: {
     readonly telegramUserId: number;
+    readonly role: AdminRole;
     readonly uiLanguage: AdminUiLanguage;
     readonly nowMs: number;
-  }): Promise<AdminPanelCallbackResult> {
+  }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const settings = await readPublishingSettings(executor);
     const target: PublishMode = settings.mode === 'approval' ? 'auto' : 'approval';
@@ -2207,13 +2694,52 @@ export function createAdminPanelService(deps: {
       nowMs: input.nowMs,
     });
     if (outcome.kind === 'no_change') {
-      return answer(s.callbackNoChange);
+      return { kind: 'reply', text: escapeTelegramHtml(s.callbackNoChange) };
     }
-    return answer(target === 'approval' ? s.callbackApprovalOn : s.callbackApprovalOff);
+    const rendered = await renderMain({
+      telegramUserId: input.telegramUserId,
+      role: input.role,
+      uiLanguage: input.uiLanguage,
+      state: await loadState(input.nowMs),
+      nowMs: input.nowMs,
+    });
+    return { ...rendered, toast: s.callbackSaved };
   }
 
   /**
-   * Clear queue (design §4): cancel every cancellable outbox row
+   * The Bot toggle (design §3 row 1): paused ↔ auto through the same
+   * audited store path. "Resume" always targets `auto` — the previous
+   * mode is not stored anywhere, and auto is the documented default.
+   */
+  async function toggleBot(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly nowMs: number;
+  }): Promise<AdminPanelReplyResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    const settings = await readPublishingSettings(executor);
+    const target: PublishMode = settings.mode === 'paused' ? 'auto' : 'paused';
+    const outcome = await setPublishMode(executor, {
+      mode: target,
+      actorId: input.telegramUserId,
+      nowMs: input.nowMs,
+    });
+    if (outcome.kind === 'no_change') {
+      return { kind: 'reply', text: escapeTelegramHtml(s.callbackNoChange) };
+    }
+    const rendered = await renderMain({
+      telegramUserId: input.telegramUserId,
+      role: input.role,
+      uiLanguage: input.uiLanguage,
+      state: await loadState(input.nowMs),
+      nowMs: input.nowMs,
+    });
+    return { ...rendered, toast: target === 'auto' ? s.callbackBotOn : s.callbackBotOff };
+  }
+
+  /**
+   * Clear queue (design §5.1): cancel every cancellable outbox row
    * through the fenced Phase 9C disposition (one audit event per row).
    * A row claimed by a worker between view and click answers
    * not_cancellable and is counted as skipped, never forced.
@@ -2222,30 +2748,361 @@ export function createAdminPanelService(deps: {
     readonly telegramUserId: number;
     readonly uiLanguage: AdminUiLanguage;
     readonly nowMs: number;
-  }): Promise<AdminPanelCallbackResult> {
+  }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
-    const rows = await listCancellablePublications(executor, { limit: 64 });
+    const rows = await listCancellablePublications(executor, {
+      limit: ADMIN_PANEL_CLEAR_QUEUE_LIMIT,
+    });
     if (rows.length === 0) {
-      return answer(s.callbackClearQueueEmpty);
+      const rendered = await renderSchedule({
+        telegramUserId: input.telegramUserId,
+        uiLanguage: input.uiLanguage,
+        state: await loadState(input.nowMs),
+        nowMs: input.nowMs,
+      });
+      return { ...rendered, toast: s.callbackClearQueueEmpty };
     }
-    let applied = 0;
-    let skipped = 0;
     for (const row of rows) {
-      const outcome = await cancelPublicationById(executor, {
+      await cancelPublicationById(executor, {
         publicationId: row.id,
         actorId: String(input.telegramUserId),
         nowMs: input.nowMs,
       });
-      if (outcome.kind === 'applied') {
-        applied += 1;
-      } else {
-        skipped += 1;
-      }
     }
-    return answer(s.callbackClearQueueDone(applied, skipped));
+    const rendered = await renderSchedule({
+      telegramUserId: input.telegramUserId,
+      uiLanguage: input.uiLanguage,
+      state: await loadState(input.nowMs),
+      nowMs: input.nowMs,
+    });
+    return { ...rendered, toast: s.callbackClearQueueDone };
+  }
+
+  /** Provider toggle (design §10, §20.5): panel may write `sources.enabled`. */
+  async function toggleProvider(input: {
+    readonly telegramUserId: number;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly sourceId: string;
+    readonly enabled: boolean;
+    readonly nowMs: number;
+  }): Promise<AdminPanelHandleResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    const outcome = await setSourceEnabled(executor, {
+      sourceId: input.sourceId,
+      enabled: input.enabled,
+      actorId: input.telegramUserId,
+      nowMs: input.nowMs,
+    });
+    if (outcome.kind === 'not_found') {
+      return answer(s.callbackDraftNotFound);
+    }
+    if (outcome.kind === 'no_change') {
+      return answer(s.callbackNoChange);
+    }
+    const rendered = await renderProviders({
+      telegramUserId: input.telegramUserId,
+      uiLanguage: input.uiLanguage,
+      nowMs: input.nowMs,
+    });
+    return { ...rendered, toast: s.callbackProviderToggled };
+  }
+
+  /**
+   * The Manual trigger (design §8, stock-based per ADR-0085): the
+   * OLDEST ready draft of the provider/category → approve → enqueue
+   * `pub:manual:<draftId>` → auto: publish immediately + the PM
+   * report; approval: the READY preview (the ingress sends it).
+   * A duplicate is unreachable on this path (ready drafts have no
+   * publication; the approve transition is fenced); a racing tick
+   * loses to the claim and answers `⚠️ Already processed`.
+   */
+  async function manualTrigger(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly draft: ReadyDraftRow;
+    readonly sourceId?: string;
+    readonly sourceNameHint?: string;
+    readonly nowMs: number;
+  }): Promise<AdminPanelHandleResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    if (!roleHasPermission(input.role, 'publication.publish')) {
+      return answer(s.callbackPermissionDenied);
+    }
+    const approved = await approveAndEnqueue({
+      telegramUserId: input.telegramUserId,
+      draftId: input.draft.id,
+      publicationIdPrefix: 'pub:manual',
+      nowMs: input.nowMs,
+    });
+    if (approved.kind === 'error') {
+      return answer(approveErrorToast(s, approved.reason));
+    }
+    if (approved.approvalMode === 'approval') {
+      return {
+        kind: 'ready_post',
+        publicationId: approved.publicationId,
+        draftId: input.draft.id,
+        mode: 'approval',
+      };
+    }
+    if (publisher === undefined) {
+      return answer(s.callbackManualQueued);
+    }
+    const published = await publisher.publishOne({ publicationId: approved.publicationId });
+    const failure = publishFailureToast(s, published.detail);
+    if (failure !== null) {
+      return answer(failure);
+    }
+    const info = await findStorySourceForManual(executor, {
+      storyId: input.draft.story_id,
+      ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
+    });
+    const headline = readDraftHeadline(input.draft.document_json);
+    // The report names the source; a sourceless story falls back to
+    // its content-type label so the title/toast never read '—'.
+    const sourceName =
+      input.sourceNameHint ??
+      info?.sourceName ??
+      (info === null ? '—' : displayContentType(info.contentType));
+    const parts: TelegramSafeHtml[] = [
+      telegramBold(s.manualReportTitle(sourceName)),
+      escapeTelegramHtml(
+        `${s.manualReportCategoryLabel} ${info === null ? '—' : displayContentType(info.contentType)}`,
+      ),
+      escapeTelegramHtml(`${s.manualReportSourceLabel} ${sourceName}`),
+      escapeTelegramHtml(
+        `${s.manualReportMessageLabel} ${published.channelMessageId === undefined ? '—' : `#${published.channelMessageId}`}`,
+      ),
+      escapeTelegramHtml(`${s.manualReportContentLabel} ${info?.sourceItemId ?? '—'}`),
+      escapeTelegramHtml(`${s.manualReportUrlLabel} ${info?.canonicalUrl ?? '—'}`),
+      escapeTelegramHtml(
+        `${s.manualReportHeadlineLabel} ${headline === null ? input.draft.id : headline}`,
+      ),
+      escapeTelegramHtml(`${s.manualReportPublishedLabel} ${tehranTimeHHMM(input.nowMs)}`),
+    ];
+    return {
+      kind: 'reply',
+      text: composeTelegramHtml(parts),
+      asNewMessage: true,
+      toast: s.callbackManualPublished(sourceName),
+    };
+  }
+
+  /** Dry run (design §8): the queue head's preview to the PV — no publish, no queue. */
+  async function manualDryRun(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly nowMs: number;
+  }): Promise<AdminPanelHandleResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    if (!roleHasPermission(input.role, 'publication.publish')) {
+      return answer(s.callbackPermissionDenied);
+    }
+    const drafts = await listReadyDrafts(executor, { limit: 1 });
+    const head = drafts[0];
+    if (head === undefined) {
+      return answer(s.callbackManualNoDrafts);
+    }
+    return { kind: 'ready_post', publicationId: '', draftId: head.id, mode: 'auto', dryRun: true };
+  }
+
+  /** Mint the disabled READY button (a fresh no-op token). */
+  async function readyNoopButton(input: {
+    readonly telegramUserId: number;
+    readonly publicationId: string;
+    readonly label: string;
+    readonly nowMs: number;
+  }): Promise<{ readonly text: string; readonly callbackData: string }> {
+    const token = await mintToken({
+      telegramUserId: input.telegramUserId,
+      action: ADMIN_PANEL_TOKEN_ACTIONS.readyNoop,
+      payload: { op: 'ready_noop', publicationId: input.publicationId },
+      nowMs: input.nowMs,
+    });
+    return button(token, input.label);
+  }
+
+  /**
+   * READY Send Now (design §7): the same claim-protected publish path
+   * the tick uses. Success edits the READY message into the compact
+   * report + a disabled `🚀 Sent` button; failure leaves the message
+   * live and answers the honest toast. The token is owner-bound, so
+   * the ownership check is the token itself.
+   */
+  async function readySendNow(input: {
+    readonly telegramUserId: number;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly publicationId: string;
+    readonly callbackMessageId?: number;
+    readonly nowMs: number;
+  }): Promise<AdminPanelHandleResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    if (publisher === undefined) {
+      return answer(s.callbackReadyUnavailable);
+    }
+    const publication = await findPublicationById(executor, input.publicationId);
+    if (publication === null) {
+      return answer(s.callbackReadyNotFound);
+    }
+    if (
+      publication.status === 'published' ||
+      publication.status === 'claimed' ||
+      publication.status === 'publishing' ||
+      publication.status === 'cancelled' ||
+      publication.status === 'dead_letter' ||
+      publication.status === 'superseded'
+    ) {
+      return answer(s.callbackReadyAlreadyProcessed);
+    }
+    const published = await publisher.publishOne({ publicationId: input.publicationId });
+    const failure = publishFailureToast(s, published.detail);
+    if (failure !== null) {
+      return answer(failure);
+    }
+    const isApproval = publication.approval_mode === 'approval';
+    const disabledLabel = isApproval ? s.readyPublishedTitle : s.readySentButton;
+    const disabled = await readyNoopButton({
+      telegramUserId: input.telegramUserId,
+      publicationId: input.publicationId,
+      label: disabledLabel,
+      nowMs: input.nowMs,
+    });
+    const line =
+      published.channelMessageId === undefined
+        ? `${tehranTimeHHMM(input.nowMs)} · ${input.publicationId}`
+        : s.readyPublishedLine(
+            tehranTimeHHMM(input.nowMs),
+            published.channelMessageId,
+            input.publicationId,
+          );
+    if (input.callbackMessageId === undefined) {
+      return answer(s.callbackReadySent);
+    }
+    return {
+      kind: 'edit_message',
+      messageId: input.callbackMessageId,
+      text: composeTelegramHtml([telegramBold(s.readyPublishedTitle), escapeTelegramHtml(line)]),
+      buttons: [[disabled]],
+      toast: s.callbackReadySent,
+    };
+  }
+
+  /**
+   * READY Cancel (design §7): the fenced cancel. Success edits the
+   * READY message to the cancelled/rejected title + a disabled
+   * button; a row the tick already claimed answers already-processed.
+   */
+  async function readyCancel(input: {
+    readonly telegramUserId: number;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly publicationId: string;
+    readonly callbackMessageId?: number;
+    readonly nowMs: number;
+  }): Promise<AdminPanelHandleResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    const publication = await findPublicationById(executor, input.publicationId);
+    if (publication === null) {
+      return answer(s.callbackReadyNotFound);
+    }
+    const outcome = await cancelPublicationById(executor, {
+      publicationId: input.publicationId,
+      actorId: String(input.telegramUserId),
+      nowMs: input.nowMs,
+    });
+    if (outcome.kind === 'not_cancellable') {
+      return answer(s.callbackReadyAlreadyProcessed);
+    }
+    const isApproval = publication.approval_mode === 'approval';
+    const title = isApproval ? s.readyRejectedTitle : s.readyCancelledTitle;
+    const toast = isApproval ? s.callbackDraftRejected : s.callbackReadyCancelled;
+    if (input.callbackMessageId === undefined) {
+      return answer(toast);
+    }
+    const disabled = await readyNoopButton({
+      telegramUserId: input.telegramUserId,
+      publicationId: input.publicationId,
+      label: title,
+      nowMs: input.nowMs,
+    });
+    return {
+      kind: 'edit_message',
+      messageId: input.callbackMessageId,
+      text: escapeTelegramHtml(title),
+      buttons: [[disabled]],
+      toast,
+    };
+  }
+
+  /** Health Check All (design §10): recompute + re-render + the 🩺 toast. */
+  async function healthCheckAll(input: {
+    readonly telegramUserId: number;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly nowMs: number;
+  }): Promise<AdminPanelReplyResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    const providers = await listProvidersWithHealth(executor);
+    const enabled = providers.filter((row) => row.enabled);
+    const healthy = enabled.filter((row) => isProviderHealthy(row)).length;
+    const rendered = await renderProviders({
+      telegramUserId: input.telegramUserId,
+      uiLanguage: input.uiLanguage,
+      nowMs: input.nowMs,
+    });
+    return { ...rendered, toast: s.providersHealthLine(healthy, enabled.length) };
+  }
+
+  /**
+   * Set the UI language (design §2): the ADR-0035 order fence — the
+   * callback message's own (date, message_id) is the ordering key, so
+   * a retried older tap can never overwrite a newer choice. Without
+   * the callback metadata there is no ordering key, so the picker
+   * re-renders and the owner taps again (the honest fallback).
+   */
+  async function setLanguage(input: {
+    readonly telegramUserId: number;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly language: AdminUiLanguage;
+    readonly callbackMeta?: AdminPanelCallbackMeta;
+    readonly nowMs: number;
+  }): Promise<AdminPanelReplyResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    const meta = input.callbackMeta;
+    if (
+      setUiLanguage === undefined ||
+      meta?.updateId === undefined ||
+      meta?.messageDateMs === undefined
+    ) {
+      return renderLanguage({
+        telegramUserId: input.telegramUserId,
+        uiLanguage: input.uiLanguage,
+        nowMs: input.nowMs,
+      });
+    }
+    const outcome = await setUiLanguage({
+      telegramUserId: input.telegramUserId,
+      language: input.language,
+      updateId: meta.updateId,
+      changedAtMs: meta.messageDateMs,
+      ...(meta.messageId !== undefined ? { messageId: meta.messageId } : {}),
+    });
+    const rendered = await renderLanguage({
+      telegramUserId: input.telegramUserId,
+      uiLanguage: input.language,
+      nowMs: input.nowMs,
+    });
+    return {
+      ...rendered,
+      toast: outcome.kind === 'saved' ? s.callbackSaved : s.callbackNoChange,
+    };
   }
 
   return {
+    async start({ telegramUserId, uiLanguage }) {
+      return renderStart({ telegramUserId, uiLanguage, nowMs: clock.now() });
+    },
+
     async main({ telegramUserId, role, uiLanguage }) {
       // Viewing is open to every authorized admin (dashboard.view is held
       // by all six roles); the role is re-checked only for mutations.
@@ -2274,7 +3131,7 @@ export function createAdminPanelService(deps: {
       return renderScreen({ telegramUserId, role, uiLanguage, screen, nowMs: clock.now() });
     },
 
-    async handleCallback({ telegramUserId, role, uiLanguage, token }) {
+    async handleCallback({ telegramUserId, role, uiLanguage, token, callbackMeta }) {
       const s = ADMIN_PANEL_STRINGS[uiLanguage];
       const nowMs = clock.now();
       const consumed = await consumeActionToken(executor, { token, telegramUserId, nowMs });
@@ -2294,6 +3151,8 @@ export function createAdminPanelService(deps: {
       // A panel read settles the lazy event expiry first, so a stale
       // stored-active event can never be toggled or rendered as active.
       await settleEvent(nowMs);
+      // Reads (no mutation gate): show screens, detail screens, the
+      // clear-queue confirm, the language picker.
       if (payload.op === 'show') {
         return renderScreen({
           telegramUserId,
@@ -2325,16 +3184,35 @@ export function createAdminPanelService(deps: {
       if (payload.op === 'delete_request') {
         return renderDeleteConfirm({
           telegramUserId,
+          role,
           uiLanguage,
           ref: payload,
           nowMs,
         });
       }
-      if (payload.op === 'test_ai') {
-        // No engine probe exists (design §15 decision 1): the honest
-        // toast, never a pretend test.
-        return answer(s.callbackTestAiUnavailable);
+      if (payload.op === 'show_language') {
+        return renderLanguage({ telegramUserId, uiLanguage, nowMs });
       }
+      if (payload.op === 'clear_queue_request') {
+        return renderClearQueueConfirm({ telegramUserId, uiLanguage, nowMs });
+      }
+      // Honestly-disabled actions: no engine exists behind them (design
+      // §5/§10/§12) — the toast, never a pretend run.
+      if (
+        payload.op === 'test_ai' ||
+        payload.op === 'force_tick' ||
+        payload.op === 'test_all_sources'
+      ) {
+        return answer(
+          payload.op === 'test_ai' ? s.callbackTestAiUnavailable : s.callbackForceTickUnavailable,
+        );
+      }
+      // The disabled READY button: a fresh no-op token.
+      if (payload.op === 'ready_noop') {
+        return answer(s.callbackReadyAlreadyProcessed);
+      }
+      // Draft actions check their own permissions (the reviewer holds
+      // draft.approve/draft.reject too).
       if (payload.op === 'draft_approve') {
         return approveDraft({
           telegramUserId,
@@ -2354,21 +3232,150 @@ export function createAdminPanelService(deps: {
         });
       }
       if (payload.op === 'draft_reevaluate') {
-        // The re-evaluation path belongs to the bridge fix (design §5):
-        // the honest toast, never a rebuild of the engine here.
-        return answer(s.callbackDraftReevaluateUnavailable);
-      }
-      if (payload.op === 'clear_queue_request') {
-        return renderClearQueueConfirm({
+        return reevaluateDraft({
           telegramUserId,
+          role,
           uiLanguage,
+          draftId: payload.draftId,
           nowMs,
         });
+      }
+      if (payload.op === 'draft_publish') {
+        return publishDraft({
+          telegramUserId,
+          role,
+          uiLanguage,
+          draftId: payload.draftId,
+          nowMs,
+        });
+      }
+      // READY-post actions: the token is owner-bound (minted for the
+      // owner only), so the ownership check IS the token.
+      if (payload.op === 'ready_send_now') {
+        return readySendNow({
+          telegramUserId,
+          uiLanguage,
+          publicationId: payload.publicationId,
+          callbackMessageId: callbackMeta?.messageId,
+          nowMs,
+        });
+      }
+      if (payload.op === 'ready_cancel') {
+        return readyCancel({
+          telegramUserId,
+          uiLanguage,
+          publicationId: payload.publicationId,
+          callbackMessageId: callbackMeta?.messageId,
+          nowMs,
+        });
+      }
+      // Manual trigger: the stock-based path (approve → enqueue →
+      // publish now / READY preview). `publication.publish` gates it.
+      if (payload.op === 'manual_provider') {
+        if (!roleHasPermission(role, 'publication.publish')) {
+          return answer(s.callbackPermissionDenied);
+        }
+        const providers = await listProvidersWithHealth(executor);
+        const provider = providers.find((row) => row.id === payload.sourceId);
+        const draft = await findOldestReadyDraftBySource(executor, {
+          sourceId: payload.sourceId,
+        });
+        if (draft === null) {
+          return answer(s.callbackManualNoItems(provider?.name ?? payload.sourceId));
+        }
+        return manualTrigger({
+          telegramUserId,
+          role,
+          uiLanguage,
+          draft,
+          sourceId: payload.sourceId,
+          sourceNameHint: provider?.name,
+          nowMs,
+        });
+      }
+      if (payload.op === 'manual_category') {
+        if (!roleHasPermission(role, 'publication.publish')) {
+          return answer(s.callbackPermissionDenied);
+        }
+        const draft = await findOldestReadyDraftByContentType(executor, {
+          contentType: payload.category,
+        });
+        if (draft === null) {
+          return answer(s.callbackManualNoDrafts);
+        }
+        return manualTrigger({ telegramUserId, role, uiLanguage, draft, nowMs });
+      }
+      if (payload.op === 'manual_dry_run') {
+        return manualDryRun({ telegramUserId, role, uiLanguage, nowMs });
+      }
+      if (payload.op === 'health_check_all') {
+        return healthCheckAll({ telegramUserId, uiLanguage, nowMs });
+      }
+      if (payload.op === 'set_language') {
+        return setLanguage({
+          telegramUserId,
+          uiLanguage,
+          language: payload.language,
+          callbackMeta,
+          nowMs,
+        });
+      }
+      if (payload.op === 'reload_ai') {
+        const rendered = await renderAi({
+          telegramUserId,
+          uiLanguage,
+          state: await loadState(nowMs),
+          nowMs,
+        });
+        return { ...rendered, toast: s.callbackUpdated };
+      }
+      if (payload.op === 'view_soul_full') {
+        const soulVersion = await getCurrentSoulVersion(executor);
+        const soulText = soulVersion === null ? null : await getSoulText(executor, soulVersion);
+        if (soulText === null) {
+          return answer(s.callbackReviewUnavailable);
+        }
+        const backToken = await showButtons({
+          telegramUserId,
+          screen: 'ai',
+          nowMs,
+        });
+        return {
+          kind: 'reply',
+          text: escapeTelegramHtml(soulText),
+          buttons: [[button(backToken, s.backButton)]],
+          asNewMessage: true,
+        };
       }
       // Mutations: owner + chief_editor ONLY. The token burns and nothing
       // moves for any other role — the denial is the toast, never a write.
       if (!canChangePublishingSettings(role)) {
         return answer(s.callbackPermissionDenied);
+      }
+      if (payload.op === 'add_admin_pointer') {
+        return {
+          kind: 'reply',
+          text: escapeTelegramHtml(s.adminsAddPointer),
+          asNewMessage: true,
+        };
+      }
+      if (payload.op === 'toggle_approval') {
+        return toggleApproval({ telegramUserId, role, uiLanguage, nowMs });
+      }
+      if (payload.op === 'toggle_bot') {
+        return toggleBot({ telegramUserId, role, uiLanguage, nowMs });
+      }
+      if (payload.op === 'toggle_provider') {
+        return toggleProvider({
+          telegramUserId,
+          uiLanguage,
+          sourceId: payload.sourceId,
+          enabled: payload.enabled,
+          nowMs,
+        });
+      }
+      if (payload.op === 'clear_queue_confirm') {
+        return clearQueue({ telegramUserId, uiLanguage, nowMs });
       }
       // Slice 6 — post-management mutations delegate to the injected
       // service (which re-checks the role — defense in depth). Without
@@ -2387,9 +3394,16 @@ export function createAdminPanelService(deps: {
           });
           switch (outcome.kind) {
             case 'pinned':
-              return answer(s.callbackPinned);
-            case 'already_pinned':
-              return answer(s.callbackAlreadyPinned);
+            case 'already_pinned': {
+              const rendered = await renderPostDetail({
+                telegramUserId,
+                role,
+                uiLanguage,
+                ref: payload,
+                nowMs,
+              });
+              return { ...rendered, toast: s.callbackPinned };
+            }
             case 'denied':
               return answer(s.callbackPermissionDenied);
             case 'transport_unavailable':
@@ -2405,9 +3419,20 @@ export function createAdminPanelService(deps: {
           });
           switch (outcome.kind) {
             case 'unpinned':
-              return answer(s.callbackUnpinned);
-            case 'not_pinned':
-              return answer(s.callbackNotPinned);
+            case 'not_pinned': {
+              const rendered = await renderPostDetail({
+                telegramUserId,
+                role,
+                uiLanguage,
+                ref: {
+                  refType: 'publication',
+                  refId: '',
+                  channelMessageId: payload.channelMessageId,
+                },
+                nowMs,
+              });
+              return { ...rendered, toast: s.callbackUnpinned };
+            }
             case 'denied':
               return answer(s.callbackPermissionDenied);
             case 'transport_unavailable':
@@ -2438,15 +3463,15 @@ export function createAdminPanelService(deps: {
           return answer(s.callbackDeleteFailed);
         }
         // Deleted: the fresh posts list IS the confirmation (the post
-        // is gone from it). The toast text is lost on the reply path —
-        // the list carries the proof instead.
-        return renderPosts({
+        // is gone from it), with the toast on top.
+        const rendered = await renderPosts({
           telegramUserId,
           role,
           uiLanguage,
           filter: 'all',
           nowMs,
         });
+        return { ...rendered, toast: s.callbackDeleted };
       }
       if (payload.op === 'set_auto_pin') {
         if (postManagement === undefined) {
@@ -2463,7 +3488,14 @@ export function createAdminPanelService(deps: {
         if (outcome.kind === 'no_change') {
           return answer(s.callbackNoChange);
         }
-        return answer(payload.enabled ? s.callbackAutoPinOn : s.callbackAutoPinOff);
+        const rendered = await renderPosts({
+          telegramUserId,
+          role,
+          uiLanguage,
+          filter: 'all',
+          nowMs,
+        });
+        return { ...rendered, toast: s.callbackSaved };
       }
       if (payload.op === 'set_retention') {
         if (postManagement === undefined) {
@@ -2484,7 +3516,14 @@ export function createAdminPanelService(deps: {
         if (outcome.kind === 'no_change') {
           return answer(s.callbackNoChange);
         }
-        return answer(payload.enabled ? s.callbackRetentionOn : s.callbackRetentionOff);
+        const rendered = await renderPosts({
+          telegramUserId,
+          role,
+          uiLanguage,
+          filter: 'all',
+          nowMs,
+        });
+        return { ...rendered, toast: s.callbackSaved };
       }
       if (payload.op === 'start_edit') {
         if (postManagement === undefined) {
@@ -2503,21 +3542,8 @@ export function createAdminPanelService(deps: {
         return {
           kind: 'reply',
           text: escapeTelegramHtml(s.editPrompt),
+          asNewMessage: true,
         };
-      }
-      if (payload.op === 'toggle_approval') {
-        return toggleApproval({
-          telegramUserId,
-          uiLanguage,
-          nowMs,
-        });
-      }
-      if (payload.op === 'clear_queue_confirm') {
-        return clearQueue({
-          telegramUserId,
-          uiLanguage,
-          nowMs,
-        });
       }
       if (payload.op === 'set_mode') {
         const outcome = await setPublishMode(executor, {
@@ -2525,9 +3551,16 @@ export function createAdminPanelService(deps: {
           actorId: telegramUserId,
           nowMs,
         });
-        return answer(
-          outcome.kind === 'applied' ? s.callbackModeSet[payload.mode] : s.callbackNoChange,
-        );
+        if (outcome.kind === 'no_change') {
+          return answer(s.callbackNoChange);
+        }
+        const rendered = await renderMode({
+          telegramUserId,
+          uiLanguage,
+          state: await loadState(nowMs),
+          nowMs,
+        });
+        return { ...rendered, toast: s.callbackSaved };
       }
       if (payload.op === 'set_cap') {
         const outcome = await setDailyCap(executor, {
@@ -2538,11 +3571,16 @@ export function createAdminPanelService(deps: {
         if (outcome.kind === 'invalid') {
           return answer(s.callbackInvalidToken);
         }
-        return answer(
-          outcome.kind === 'applied'
-            ? s.callbackCapSet(payload.cap, outcome.effectiveFrom)
-            : s.callbackCapNoChange(payload.cap),
-        );
+        if (outcome.kind === 'no_change') {
+          return answer(s.callbackNoChange);
+        }
+        const rendered = await renderCap({
+          telegramUserId,
+          uiLanguage,
+          state: await loadState(nowMs),
+          nowMs,
+        });
+        return { ...rendered, toast: s.callbackSaved };
       }
       if (payload.op !== 'set_event') {
         return answer(s.callbackInvalidToken);
@@ -2556,7 +3594,13 @@ export function createAdminPanelService(deps: {
       if (outcome.kind === 'no_change') {
         return answer(s.callbackNoChange);
       }
-      return answer(payload.active ? s.callbackEventOn : s.callbackEventOff);
+      const rendered = await renderEvent({
+        telegramUserId,
+        uiLanguage,
+        state: await loadState(nowMs),
+        nowMs,
+      });
+      return { ...rendered, toast: s.callbackSaved };
     },
 
     async noteP0({ nowMs }) {

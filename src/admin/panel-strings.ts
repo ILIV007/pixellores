@@ -1,10 +1,13 @@
 /**
- * Admin PANEL UI strings (slice 3 — the `/menu` settings surface: mode
- * toggle + adjustable daily cap + event mode) — presentation strings for
- * the admin panel, one table per AdminUiLanguage. The SAME strict
- * separation as `admin-manage-strings.ts`: the labels localize; the
- * managed DATA (mode names, cap numbers, Tehran dates, stable error
- * codes) is never translated or re-cased.
+ * Admin PANEL v2 UI strings (ADR-0085 — the AI-admin + Fredy rebuild,
+ * owner order 2026-11-28; design `pixel-panel-v2-design.md` §§2–17).
+ *
+ * COPY RULES (binding, design §0): no screen text longer than 6 lines;
+ * NO `Send /menu…` anywhere — the `← Back` button IS the navigation;
+ * labels + live values only, no explanatory paragraphs; toasts 1–3 words.
+ * The SAME strict separation as `admin-manage-strings.ts`: the labels
+ * localize; the managed DATA (mode names, cap numbers, Tehran dates,
+ * stable error codes) is never translated or re-cased.
  */
 import type { AdminUiLanguage } from './ui-language';
 import type { PublishMode } from '../domain/publishing/publishing-settings';
@@ -23,6 +26,7 @@ export type PanelScreen =
   | 'drafts'
   | 'posts'
   | 'manual'
+  | 'providers'
   | 'ai'
   | 'settings'
   | 'stats'
@@ -30,7 +34,7 @@ export type PanelScreen =
   | 'debug'
   | 'help';
 
-/** The Drafts & Queue counts line (design §5) — every count is a D1 read. */
+/** The Drafts & Queue counts line (design §6) — every count is a D1 read. */
 export interface DraftQueueCounts {
   readonly ready: number;
   readonly approved: number;
@@ -46,66 +50,163 @@ export interface AdminPanelUiStrings {
   readonly permissionDenied: string;
   /** Usage/honest-invalid-argument text. */
   readonly invalidUsage: string;
-  /** AI presence screen (the presence slice — booleans ONLY, never values). */
-  readonly aiTitle: string;
-  readonly aiWorkersAiBindingLabel: string;
-  readonly aiGeminiKeyLabel: string;
-  readonly aiGeminiEnabledLabel: string;
+  /** Shared navigation. */
+  readonly backButton: string;
+  /** AI presence words (booleans ONLY, never values). */
   readonly aiPresent: string;
   readonly aiAbsent: string;
   readonly aiFlagOn: string;
   readonly aiFlagOff: string;
-  readonly aiHint: string;
-  readonly aiPresenceUnavailable: string;
-  /** Main panel. */
+  readonly debugUnavailable: string;
+  /** /start (design §2) — the Fredy single-message shape. */
+  readonly startTitle: string;
+  readonly startVersionLine: (version: string) => string;
+  readonly startProvidersLine: (enabled: number, total: number) => string;
+  readonly startAiLine: string;
+  readonly startScheduleLine: (cap: number) => string;
+  readonly startCommandsTitle: string;
+  readonly startCommandLines: readonly string[];
+  readonly languageButton: (languageName: string) => string;
+  readonly openDashboardButton: string;
+  /** Language picker (design §2). */
+  readonly languageTitle: string;
+  readonly languageCurrentLine: (languageName: string) => string;
+  readonly languageEnglishButton: string;
+  readonly languagePersianButton: string;
+  /** Main dashboard (design §3). */
   readonly mainTitle: string;
-  readonly mainModeLabel: string;
-  readonly mainCapLabel: string;
-  readonly mainTodayLabel: string;
-  readonly mainEventLabel: string;
-  readonly mainEventOn: string;
-  readonly mainEventOff: string;
+  readonly mainModeTodayLine: (mode: PublishMode, counted: number, cap: number) => string;
+  readonly mainSoulAiLine: (
+    soulVersion: number | null,
+    geminiOn: boolean | null,
+    workersAiOn: boolean | null,
+  ) => string;
+  readonly mainWorkerLine: (version: string | null, schema: number | null) => string;
+  readonly mainChannelEditLine: string;
+  readonly mainEventLine: string;
+  readonly mainCapPendingLine: (cap: number, effectiveFrom: string) => string;
+  readonly botOnButton: string;
+  readonly botOffButton: string;
+  readonly scheduleButton: string;
+  readonly draftsButton: string;
+  readonly postsButton: string;
+  readonly aiButton: string;
+  readonly settingsButton: string;
+  readonly statsButton: string;
+  readonly manualButton: string;
+  readonly providersButton: string;
+  readonly debugButton: string;
+  readonly refreshButton: string;
+  readonly helpButton: string;
+  readonly approvalOnButton: string;
+  readonly approvalOffButton: string;
+  readonly adminsButton: string;
+  /** Mode screen (design §4): labels only, current marked ●. */
+  readonly modeTitle: string;
+  readonly modeCurrentMarker: string;
   readonly modeButton: string;
   readonly capButton: string;
   readonly eventButton: string;
-  /** Mode screen: one line per mode. */
-  readonly modeTitle: string;
-  readonly modeAutoDesc: string;
-  readonly modeSafeAutoDesc: string;
-  readonly modeApprovalDesc: string;
-  readonly modePausedDesc: string;
-  readonly modeCurrentMarker: string;
-  readonly modeHint: string;
   /** Cap screen. */
   readonly capTitle: string;
   readonly capCurrentLabel: string;
   readonly capTodayLabel: string;
   readonly capPendingLabel: string;
-  readonly capHint: string;
-  /** Event screen. */
+  /** Event screen (kept from v1 — no design copy; copy trimmed). */
   readonly eventTitle: string;
   readonly eventActiveLine: string;
   readonly eventInactiveLine: string;
   readonly eventEndsLine: string;
   readonly eventOnButton: string;
   readonly eventOffButton: string;
-  readonly eventHint: string;
-  /** Main panel: the active pin line. */
-  readonly mainPinLabel: string;
-  readonly mainPinNone: string;
-  readonly postsButton: string;
-  /** Posts screen (slice 6 — housekeeping). */
+  /** Schedule screen (design §5). */
+  readonly scheduleTitle: string;
+  readonly schedulePostingLabel: string;
+  readonly schedulePostingOn: string;
+  readonly schedulePostingOff: string;
+  readonly scheduleCapLabel: string;
+  readonly scheduleWindowLabel: string;
+  readonly scheduleWindowValue: string;
+  readonly scheduleNextTickLabel: string;
+  readonly scheduleNextTickValue: string;
+  readonly schedulePauseButton: string;
+  readonly scheduleResumeButton: string;
+  readonly scheduleCapButton: (cap: number) => string;
+  readonly scheduleForceTickButton: string;
+  readonly scheduleClearQueueButton: string;
+  readonly scheduleTodayLine: (counted: number, cap: number) => string;
+  readonly scheduleCountsLine: (
+    published: number,
+    queued: number,
+    due: number,
+    failed: number,
+  ) => string;
+  readonly schedulePublishedLine: (time: string, headline: string) => string;
+  /** Clear-queue confirm (design §5.1). */
+  readonly clearQueueConfirmTitle: string;
+  readonly clearQueueCountLine: (count: number) => string;
+  readonly clearQueueConfirmButton: string;
+  readonly clearQueueCancelButton: string;
+  /** Drafts & Queue screen (design §6). */
+  readonly draftsTitle: string;
+  readonly draftsEmpty: string;
+  readonly draftsCountsLine: (counts: DraftQueueCounts) => string;
+  /** Draft detail (design §6). */
+  readonly draftDetailTitle: string;
+  readonly draftDetailGateLabel: string;
+  readonly draftDetailFindingsLabel: string;
+  readonly draftDetailApproveButton: string;
+  readonly draftDetailPublishButton: string;
+  readonly draftDetailRejectButton: string;
+  readonly draftDetailReevaluateButton: string;
+  /** Manual Post screen (design §8). */
+  readonly manualTitle: string;
+  readonly manualSubtitle: string;
+  readonly manualByProviderLabel: string;
+  readonly manualByCategoryLabel: string;
+  readonly manualProviderButton: (name: string, items: number, ready: number) => string;
+  readonly manualCategoryButton: (category: string, ready: number) => string;
+  readonly manualDryRunButton: string;
+  readonly manualOrSendLine: string;
+  readonly manualReportTitle: (source: string) => string;
+  readonly manualReportCategoryLabel: string;
+  readonly manualReportSourceLabel: string;
+  readonly manualReportMessageLabel: string;
+  readonly manualReportContentLabel: string;
+  readonly manualReportUrlLabel: string;
+  readonly manualReportHeadlineLabel: string;
+  readonly manualReportPublishedLabel: string;
+  /** Providers screen (design §10). */
+  readonly providersTitle: string;
+  readonly providersSourceLabel: string;
+  readonly providersAiLabel: string;
+  readonly providersLaneLine: (lane: string, enabled: boolean, priority: number) => string;
+  readonly providersEnabledLabel: string;
+  readonly providersPriorityLabel: string;
+  readonly providersItemsLine: (items: number, ready: number, published: number) => string;
+  readonly providersNoItemsLine: (error: string | null) => string;
+  readonly providersLastPollLine: (relative: string) => string;
+  readonly providersLastPollNever: string;
+  readonly providersLastErrorLine: (error: string) => string;
+  readonly providersNeverFetched: string;
+  readonly providersDisabledLine: (name: string) => string;
+  readonly providersToggleOnButton: (name: string) => string;
+  readonly providersToggleOffButton: (name: string) => string;
+  readonly providersTestAllButton: string;
+  readonly providersHealthCheckButton: string;
+  readonly providersHealthLine: (healthy: number, total: number) => string;
+  readonly providersEmpty: string;
+  /** Posts screen (design §11) + housekeeping (slice 6). */
   readonly postsTitle: string;
   readonly postsEmpty: string;
   readonly postsFilterAll: string;
   readonly postsFilterExpired: string;
-  readonly postsAutoPinLabel: string;
+  readonly postsAutoPinLine: (on: boolean) => string;
   readonly postsAutoPinOnButton: string;
   readonly postsAutoPinOffButton: string;
   readonly postsRetentionLine: (rule: RetentionRule) => string;
   readonly postsRetentionOnButton: string;
   readonly postsRetentionOffButton: string;
-  readonly postsHint: string;
   /** Post detail screen (slice 6). */
   readonly postDetailTitle: string;
   readonly postDetailCategoryLabel: string;
@@ -118,75 +219,17 @@ export interface AdminPanelUiStrings {
   readonly postDetailDeleteButton: string;
   /** Delete confirmation (slice 6). */
   readonly deleteConfirmTitle: string;
+  readonly deleteTooOldLine: string;
   readonly deleteConfirmButton: string;
   readonly deleteCancelButton: string;
   /** Edit capture prompt (slice 6). */
   readonly editPrompt: string;
-  /** Main dashboard — combined (design §2). */
-  readonly mainSoulLabel: string;
-  readonly mainAiLabel: string;
-  readonly mainWorkerLabel: string;
-  readonly mainChannelEditLabel: string;
-  readonly mainChannelEditAlwaysOn: string;
-  readonly scheduleButton: string;
-  readonly draftsButton: string;
-  readonly manualButton: string;
-  readonly settingsButton: string;
-  readonly statsButton: string;
-  readonly helpButton: string;
-  readonly refreshButton: string;
-  readonly adminsButton: string;
-  readonly approvalOnButton: string;
-  readonly approvalOffButton: string;
-  /** Schedule screen (design §4). */
-  readonly scheduleTitle: string;
-  readonly schedulePostingLabel: string;
-  readonly schedulePostingOn: string;
-  readonly schedulePostingOff: string;
-  readonly scheduleCapLabel: string;
-  readonly scheduleWindowLabel: string;
-  readonly scheduleWindowValue: string;
-  readonly scheduleNextTickLabel: string;
-  readonly scheduleNextTickValue: string;
-  readonly schedulePauseButton: string;
-  readonly scheduleResumeButton: string;
-  readonly scheduleClearQueueButton: string;
-  readonly scheduleHint: string;
-  /** Clear-queue confirm (design §4). */
-  readonly clearQueueConfirmTitle: string;
-  readonly clearQueueCountLine: (count: number) => string;
-  readonly clearQueueConfirmButton: string;
-  readonly clearQueueCancelButton: string;
-  /** Drafts & Queue screen (design §5). */
-  readonly draftsTitle: string;
-  readonly draftsEmpty: string;
-  readonly draftsCountsLine: (counts: DraftQueueCounts) => string;
-  readonly draftsHint: string;
-  /** Draft detail (design §5). */
-  readonly draftDetailTitle: string;
-  readonly draftDetailGateLabel: string;
-  readonly draftDetailFindingsLabel: string;
-  readonly draftDetailPreviewButton: string;
-  readonly draftDetailApproveButton: string;
-  readonly draftDetailRejectButton: string;
-  readonly draftDetailReevaluateButton: string;
-  /** Manual Post screen (design §7). */
-  readonly manualTitle: string;
-  readonly manualInstructions: string;
-  readonly manualPendingLabel: string;
-  readonly manualPendingEmpty: string;
-  readonly manualExpiresLine: (hours: number) => string;
-  readonly manualRecentLabel: string;
-  readonly manualRecentEmpty: string;
-  readonly manualHint: string;
-  /** AI & Soul screen (design §8). */
+  /** AI & Soul screen (design §12). */
   readonly aiSoulTitle: string;
   readonly soulVersionLabel: string;
-  readonly soulStatusLabel: string;
   readonly soulCurrent: string;
   readonly soulPersonaLabel: string;
   readonly soulUnavailable: string;
-  readonly aiProvidersLabel: string;
   readonly aiGeminiRewriteLabel: string;
   readonly aiWorkersAiLabel: string;
   readonly aiImageLabel: string;
@@ -194,153 +237,201 @@ export interface AdminPanelUiStrings {
   readonly aiBackupTokenLabel: string;
   readonly aiBackupConfigured: string;
   readonly aiBackupNotConfigured: string;
+  readonly aiReloadButton: string;
+  readonly aiViewFullButton: string;
   readonly testAiButton: string;
-  /** Settings screen (design §9). */
+  /** Settings screen (design §13). */
   readonly settingsTitle: string;
   readonly settingsGeneralHeader: string;
   readonly settingsContentHeader: string;
   readonly settingsAiHeader: string;
   readonly settingsQualityHeader: string;
-  readonly settingsLanguageLabel: string;
-  readonly settingsLanguageHint: string;
-  readonly settingsFormLabel: string;
-  readonly settingsFormValue: string;
-  readonly settingsRewriteLabel: string;
-  readonly settingsImageLabel: string;
-  readonly settingsFactGuardLabel: string;
-  readonly settingsFactGuardValue: string;
-  /** Stats screen (design §10). */
+  readonly settingsModeCapEventLine: (mode: PublishMode, cap: number, eventOn: boolean) => string;
+  readonly settingsLanguageLine: (languageName: string) => string;
+  readonly settingsFormLine: string;
+  readonly settingsAiLine: (rewriteOn: boolean | null, imageOn: boolean | null) => string;
+  readonly settingsQualityLine: string;
+  /** Stats screen (design §14). */
   readonly statsTitle: string;
   readonly statsTodayHeader: string;
   readonly statsTotalsHeader: string;
   readonly statsAiHeader: string;
   readonly statsWorkerHeader: string;
-  readonly statsPublishedLabel: string;
-  readonly statsOwnerLabel: string;
-  readonly statsQueuedLabel: string;
-  readonly statsRejectedLabel: string;
-  readonly statsLastPublishedLabel: string;
+  readonly statsTodayLine: (
+    counted: number,
+    cap: number,
+    owner: number,
+    queued: number,
+    rejected: number,
+  ) => string;
+  readonly statsLastPublishedLine: (relative: string) => string;
   readonly statsLastPublishedNone: string;
-  readonly statsStoriesLabel: string;
-  readonly statsDraftsLabel: string;
-  readonly statsClaimsLabel: string;
-  readonly statsSourceItemsLabel: string;
-  readonly statsGeminiCallsLabel: string;
-  readonly statsWorkersAiCallsLabel: string;
-  readonly statsImageCallsLabel: string;
-  readonly statsVersionLabel: string;
-  readonly statsCommitLabel: string;
-  readonly statsSchemaLabel: string;
-  readonly statsHealthLabel: string;
-  readonly statsHealthOk: string;
-  /** Admins screen (design §11). */
+  readonly statsTotalsLine: (
+    stories: number,
+    drafts: number,
+    claims: number,
+    items: number,
+  ) => string;
+  readonly statsAiLine: (gemini: number, workersAi: number, images: number) => string;
+  readonly statsWorkerLine: (
+    version: string | null,
+    commit: string | null,
+    schema: number | null,
+  ) => string;
+  /** Admins screen (design §15). */
   readonly adminsTitle: string;
   readonly adminsEmpty: string;
   readonly adminsManageOffNote: string;
-  readonly adminsHint: string;
-  /** Debug screen (design §12). */
+  readonly adminsAddButton: string;
+  readonly adminsAddPointer: string;
+  readonly adminsInactiveSuffix: string;
+  readonly adminsYouSuffix: string;
+  /** Debug screen (design §16). */
   readonly debugTitle: string;
-  readonly debugWorkerHeader: string;
-  readonly debugFlagsHeader: string;
-  readonly debugD1Header: string;
-  readonly debugWebhookLabel: string;
-  readonly debugWebhookActive: string;
-  readonly debugUnavailable: string;
-  /** Help screen (design §13). */
+  readonly debugWorkerLine: (
+    version: string | null,
+    commit: string | null,
+    schema: number | null,
+  ) => string;
+  readonly debugWebhookLine: string;
+  readonly debugD1Line: (stories: number, drafts: number, items: number) => string;
+  readonly debugFlagsLine: (panelOn: boolean, failoverOn: boolean, imageOn: boolean) => string;
+  /** Help screen (design §17). */
   readonly helpTitle: string;
   readonly helpSendPost: string;
   readonly helpApproveDrafts: string;
   readonly helpChangeMode: string;
-  readonly helpWindow: string;
+  readonly helpWindowLine: (cap: number) => string;
   readonly helpWebPanel: string;
-  /** Callback answers (toasts) — combined panel. */
-  readonly callbackApprovalOn: string;
-  readonly callbackApprovalOff: string;
+  /** READY post (design §7). */
+  readonly readyTitle: string;
+  readonly readyNextTickLine: string;
+  readonly readyCancelButton: string;
+  readonly readySendButton: string;
+  readonly readySentButton: string;
+  readonly readyPublishButton: string;
+  readonly readyRejectButton: string;
+  readonly readyCancelledTitle: string;
+  readonly readyRejectedTitle: string;
+  readonly readyDryRunTitle: string;
+  readonly readyPublishedTitle: string;
+  readonly readyPublishedLine: (time: string, messageId: number, publicationId: string) => string;
+  /** Callback answers (toasts) — 1–3 words (design §1). */
+  readonly callbackSaved: string;
+  readonly callbackUpdated: string;
+  readonly callbackBotOn: string;
+  readonly callbackBotOff: string;
   readonly callbackDraftApproved: string;
-  readonly callbackDraftAlreadyApproved: string;
   readonly callbackDraftRejected: string;
-  readonly callbackDraftAlreadyRejected: string;
   readonly callbackDraftNotReady: string;
   readonly callbackDraftNotFound: string;
-  readonly callbackDraftReevaluateUnavailable: string;
+  readonly callbackReevaluateSaved: string;
+  readonly callbackReevaluateUnchanged: string;
   readonly callbackTestAiUnavailable: string;
-  readonly callbackClearQueueDone: (applied: number, skipped: number) => string;
+  readonly callbackForceTickUnavailable: string;
+  readonly callbackClearQueueDone: string;
   readonly callbackClearQueueEmpty: string;
   readonly callbackPausedCannotApprove: string;
   readonly callbackNoDestination: string;
   readonly callbackEnqueueFailed: string;
-  readonly callbackInboundUnavailable: string;
   readonly callbackReviewUnavailable: string;
-  /** Shared navigation. */
-  readonly backButton: string;
-  /** Callback answers (toasts). */
   readonly callbackInvalidToken: string;
   readonly callbackPermissionDenied: string;
   readonly callbackNoChange: string;
-  readonly callbackModeSet: Readonly<Record<PublishMode, string>>;
-  readonly callbackCapSet: (cap: number, effectiveFrom: string) => string;
-  readonly callbackCapNoChange: (cap: number) => string;
-  readonly callbackEventOn: string;
-  readonly callbackEventOff: string;
   readonly callbackPostMgmtUnavailable: string;
   readonly callbackPinned: string;
-  readonly callbackAlreadyPinned: string;
-  readonly callbackPinFailed: string;
   readonly callbackUnpinned: string;
+  readonly callbackPinFailed: string;
   readonly callbackNotPinned: string;
   readonly callbackDeleted: string;
   readonly callbackDeleteFailed: string;
-  readonly callbackEditStarted: string;
-  /** Slice 6 — the edit-capture completion replies (ingress, not panel). */
   readonly callbackEditDone: string;
   readonly callbackEditFailed: string;
   readonly callbackEditFailedRetryable: string;
   readonly callbackEditInvalidText: string;
-  readonly callbackAutoPinOn: string;
-  readonly callbackAutoPinOff: string;
-  readonly callbackRetentionOn: string;
-  readonly callbackRetentionOff: string;
+  readonly callbackNoChangeAutoPin: string;
+  readonly callbackManualNoDrafts: string;
+  readonly callbackManualNoItems: (provider: string) => string;
+  readonly callbackManualPublished: (provider: string) => string;
+  readonly callbackManualQueued: string;
+  readonly callbackManualPreviewSent: string;
+  readonly callbackReadySent: string;
+  readonly callbackReadyCancelled: string;
+  readonly callbackReadyAlreadyProcessed: string;
+  readonly callbackReadyCapReached: string;
+  readonly callbackReadySendFailed: string;
+  readonly callbackReadySendUncertain: string;
+  readonly callbackReadyNotFound: string;
+  readonly callbackReadyUnavailable: string;
+  readonly callbackProviderToggled: string;
 }
 
 export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiStrings>> = {
   en: {
-    helpMenuLine: '/menu — Admin panel (mode, cap, schedule, drafts, posts, stats, AI & Soul)',
+    helpMenuLine: '/menu — Admin dashboard',
     permissionDenied:
       'Access denied: only the owner and chief editor can change publishing settings.',
     invalidUsage:
-      'Invalid argument. Usage: /menu — /menu mode — /menu cap — /menu event — /menu schedule — /menu drafts — /menu posts — /menu manual — /menu ai — /menu settings — /menu stats — /menu admins — /menu debug — /menu help.',
-    aiTitle: 'AI provider presence',
-    aiWorkersAiBindingLabel: 'Workers AI binding:',
-    aiGeminiKeyLabel: 'GEMINI_API_KEY:',
-    aiGeminiEnabledLabel: 'AI_GEMINI_ENABLED:',
+      'Invalid argument. Usage: /menu — /menu mode — /menu cap — /menu event — /menu schedule — /menu drafts — /menu posts — /menu manual — /menu providers — /menu ai — /menu settings — /menu stats — /menu admins — /menu debug — /menu help.',
+    backButton: '← Back',
     aiPresent: 'present',
     aiAbsent: 'absent',
     aiFlagOn: 'ON',
-    aiFlagOff: 'off',
-    aiHint: 'Presence only — never secret values. Send /menu for the main panel.',
-    aiPresenceUnavailable: 'AI presence is not available in this deployment.',
+    aiFlagOff: 'OFF',
+    debugUnavailable: 'unavailable',
+    startTitle: '👾 Welcome to Pixel!',
+    startVersionLine: (version) => `👾 Pixel v${version} — Soul-voiced gaming news for @pixellores`,
+    startProvidersLine: (enabled, total) => `📡 ${enabled} providers enabled · ${total} total`,
+    startAiLine: '🧠 Soul rewrite (Gemini) · Workers AI extraction',
+    startScheduleLine: (cap) => `📅 Bridge tick every 5 min · Daily cap ${cap}`,
+    startCommandsTitle: '📋 Commands (in / menu):',
+    startCommandLines: [
+      '/menu — Admin dashboard',
+      '/providers — Provider health',
+      '/stats — Statistics',
+      '/health — System health',
+      '/help — Full help',
+    ],
+    languageButton: (languageName) => `🌐 Language: ${languageName}`,
+    openDashboardButton: '📋 Open Dashboard',
+    languageTitle: '🌐 Language',
+    languageCurrentLine: (languageName) => `Current: ${languageName}`,
+    languageEnglishButton: '🇬🇧 English',
+    languagePersianButton: '🇮🇷 فارسی',
     mainTitle: '👾 Pixel — Dashboard',
-    mainModeLabel: 'Mode:',
-    mainCapLabel: 'Daily cap:',
-    mainTodayLabel: 'Today:',
-    mainEventLabel: 'Event mode:',
-    mainEventOn: 'ON',
-    mainEventOff: 'off',
+    mainModeTodayLine: (mode, counted, cap) => `Mode: ${mode} · Today: ${counted} of ${cap}`,
+    mainSoulAiLine: (soulVersion, geminiOn, workersAiOn) =>
+      `Soul: ${soulVersion === null ? '—' : `v${soulVersion}`} · AI: Gemini ${geminiOn === null ? '—' : geminiOn ? 'ON' : 'OFF'} · Workers AI ${workersAiOn === null ? '—' : workersAiOn ? 'ON' : 'OFF'}`,
+    mainWorkerLine: (version, schema) =>
+      `Worker: ${version ?? '—'} · schema ${schema === null ? '—' : String(schema)} · healthy`,
+    mainChannelEditLine: 'Channel Edit: always on — edits update the channel in place',
+    mainEventLine: 'Event is ON — the cap is lifted.',
+    mainCapPendingLine: (cap, effectiveFrom) => `New cap from tomorrow: ${cap} (${effectiveFrom})`,
+    botOnButton: '🟢 Bot: ON',
+    botOffButton: '🔴 Bot: OFF',
+    scheduleButton: '📅 Schedule',
+    draftsButton: '📚 Drafts & Queue',
+    postsButton: '📝 Posts',
+    aiButton: '🤖 AI & Soul',
+    settingsButton: '⚙️ Settings',
+    statsButton: '📊 Stats',
+    manualButton: '✍️ Manual Post',
+    providersButton: '📡 Providers',
+    debugButton: '🐛 Debug',
+    refreshButton: '🔄 Refresh',
+    helpButton: '❓ Help',
+    approvalOnButton: '🟢 Approval: ON',
+    approvalOffButton: '⚪ Approval: OFF',
+    adminsButton: '👥 Admins',
+    modeTitle: 'Publishing mode',
+    modeCurrentMarker: '●',
     modeButton: 'Mode',
     capButton: 'Daily cap',
     eventButton: 'Event mode',
-    modeTitle: 'Publishing mode',
-    modeAutoDesc: 'auto — scheduled + direct, no preview',
-    modeSafeAutoDesc: 'safe-auto — auto, but rumor/leak and low-score items go to approval',
-    modeApprovalDesc: 'approval — every post needs a preview first',
-    modePausedDesc: 'paused — nothing publishes; inbound posts are rejected',
-    modeCurrentMarker: '● current',
-    modeHint: 'Tap a mode to switch. Send /menu for the main panel.',
     capTitle: 'Daily cap',
     capCurrentLabel: 'Cap in force today:',
     capTodayLabel: 'Published today:',
     capPendingLabel: 'New cap from tomorrow:',
-    capHint: 'A cap change takes effect from the next Tehran day, never mid-day.',
     eventTitle: 'Event mode',
     eventActiveLine: 'Event mode is ON — the daily cap is lifted.',
     eventInactiveLine: 'Event mode is off.',
@@ -348,51 +439,7 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
       'It ends when you turn it off, after 6 hours, or after 2 hours with no fresh P0.',
     eventOnButton: 'Turn event ON',
     eventOffButton: 'Turn event OFF',
-    eventHint: 'While active, the minimum gap is 8–15 minutes.',
-    mainPinLabel: 'Pinned:',
-    mainPinNone: 'none',
-    postsButton: 'Posts',
-    postsTitle: 'Channel posts',
-    postsEmpty: 'No published posts yet.',
-    postsFilterAll: 'All',
-    postsFilterExpired: 'Expired',
-    postsAutoPinLabel: 'Auto-pin P0:',
-    postsAutoPinOnButton: 'Auto-pin P0: ON',
-    postsAutoPinOffButton: 'Auto-pin P0: OFF',
-    postsRetentionLine: (rule) =>
-      `Retention: ${rule.enabled ? 'on' : 'off'} — expired after ${rule.defaultDays}d (${rule.freeGameDays}d for free games).`,
-    postsRetentionOnButton: 'Retention: ON',
-    postsRetentionOffButton: 'Retention: OFF',
-    postsHint: 'Tap a post to open it. Send /menu for the main panel.',
-    postDetailTitle: 'Post',
-    postDetailCategoryLabel: 'Category:',
-    postDetailPublishedLabel: 'Published:',
-    postDetailPinnedLabel: 'Pinned:',
-    postDetailExpiredLabel: 'Expired:',
-    postDetailPinButton: 'Pin',
-    postDetailUnpinButton: 'Unpin',
-    postDetailEditButton: 'Edit',
-    postDetailDeleteButton: 'Delete',
-    deleteConfirmTitle: 'Delete this post?',
-    deleteConfirmButton: 'Yes, delete',
-    deleteCancelButton: 'Cancel',
-    editPrompt: 'Send the new text for this post now (30 minutes).',
-    mainSoulLabel: 'Soul:',
-    mainAiLabel: 'AI:',
-    mainWorkerLabel: 'Worker:',
-    mainChannelEditLabel: 'Channel Edit:',
-    mainChannelEditAlwaysOn: 'always on (edits update the channel within 48h)',
-    scheduleButton: '📅 Schedule',
-    draftsButton: '📚 Drafts & Queue',
-    manualButton: '✍️ Manual Post',
-    settingsButton: '⚙️ Settings',
-    statsButton: '📊 Stats',
-    helpButton: '❓ Help',
-    refreshButton: '🔄 Refresh',
-    adminsButton: '👥 Admins',
-    approvalOnButton: '🟢 Approval: ON',
-    approvalOffButton: '⚪ Approval: OFF',
-    scheduleTitle: 'Schedule',
+    scheduleTitle: '📅 Schedule',
     schedulePostingLabel: 'Posting:',
     schedulePostingOn: 'on (auto)',
     schedulePostingOff: 'off (paused)',
@@ -403,40 +450,98 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     scheduleNextTickValue: '~5 min',
     schedulePauseButton: '⏸️ Pause posting',
     scheduleResumeButton: '▶️ Resume posting',
+    scheduleCapButton: (cap) => `📊 Daily cap: ${cap}`,
+    scheduleForceTickButton: '▶️ Force tick — not available',
     scheduleClearQueueButton: '🗑️ Clear queue',
-    scheduleHint: 'Posting follows the 5-minute bridge tick. Send /menu for the main panel.',
-    clearQueueConfirmTitle: 'Clear the publication queue?',
+    scheduleTodayLine: (counted, cap) => `Today: ${counted} of ${cap}`,
+    scheduleCountsLine: (published, queued, due, failed) =>
+      `✅ ${published} · ⏳ ${queued} queued · ⚠️ ${due} due · ❌ ${failed}`,
+    schedulePublishedLine: (time, headline) => `✅ ${time} — ${headline}`,
+    clearQueueConfirmTitle: 'Clear the queue?',
     clearQueueCountLine: (count) => `${count} waiting publications will be cancelled.`,
-    clearQueueConfirmButton: 'Yes, clear queue',
-    clearQueueCancelButton: 'Cancel',
-    draftsTitle: 'Drafts & Queue',
+    clearQueueConfirmButton: '✅ Yes, clear',
+    clearQueueCancelButton: '❌ Cancel',
+    draftsTitle: '📚 Drafts & Queue',
     draftsEmpty: 'No ready drafts.',
     draftsCountsLine: (c) =>
       `Ready ${c.ready} · Approved ${c.approved} · Needs approval ${c.approvalRequired} · Rejected ${c.rejected} · Queued ${c.queued}`,
-    draftsHint: 'Tap a draft to preview it. Send /menu for the main panel.',
     draftDetailTitle: 'Draft',
     draftDetailGateLabel: 'Fact-guard:',
     draftDetailFindingsLabel: 'findings',
-    draftDetailPreviewButton: '👁️ Preview',
     draftDetailApproveButton: '✅ Approve',
+    draftDetailPublishButton: '✅ Publish',
     draftDetailRejectButton: '❌ Reject',
     draftDetailReevaluateButton: '🔄 Re-evaluate',
-    manualTitle: 'Manual Post',
-    manualInstructions:
-      'Send a post in this chat — it goes through clean → classify → Soul rewrite → preview, then publishes (or waits for your approval in approval mode).',
-    manualPendingLabel: 'Waiting for approval:',
-    manualPendingEmpty: 'No posts waiting for approval.',
-    manualExpiresLine: (hours) => `expires in ${hours}h`,
-    manualRecentLabel: 'Your recent posts:',
-    manualRecentEmpty: 'No owner posts yet.',
-    manualHint: 'Send /menu for the main panel.',
-    aiSoulTitle: 'AI & Soul',
+    manualTitle: '✍️ Manual Post',
+    manualSubtitle: 'Trigger an immediate post. The pipeline runs once and publishes.',
+    manualByProviderLabel: '─── By Provider ───',
+    manualByCategoryLabel: '─── By Category ───',
+    manualProviderButton: (name, items, ready) => `📰 ${name} — ${items} items · ${ready} ready`,
+    manualCategoryButton: (category, ready) => `${category} — ${ready} ready`,
+    manualDryRunButton: '🧪 Dry run',
+    manualOrSendLine: 'Or just send a post in this chat — same preview, same buttons.',
+    manualReportTitle: (source) => `MANUAL PUBLISH — ${source}`,
+    manualReportCategoryLabel: 'Category:',
+    manualReportSourceLabel: 'Source:',
+    manualReportMessageLabel: 'Channel Message ID:',
+    manualReportContentLabel: 'Content ID:',
+    manualReportUrlLabel: 'Source URL:',
+    manualReportHeadlineLabel: 'Headline:',
+    manualReportPublishedLabel: 'Published:',
+    providersTitle: '📡 Providers',
+    providersSourceLabel: '─── Source Providers ───',
+    providersAiLabel: 'AI Providers',
+    providersLaneLine: (lane, enabled, priority) =>
+      `Lane: ${lane} · Enabled: ${enabled ? 'ON' : 'OFF'} · Priority: ${priority}`,
+    providersEnabledLabel: 'Enabled:',
+    providersPriorityLabel: 'Priority:',
+    providersItemsLine: (items, ready, published) =>
+      `Items: ${items} · Ready: ${ready} · Published: ${published}`,
+    providersNoItemsLine: (error) =>
+      error === null
+        ? 'Items: 0 · Last error: (none — never fetched)'
+        : `Items: 0 · Last error: ${error}`,
+    providersLastPollLine: (relative) => `Last poll: ${relative}`,
+    providersLastPollNever: 'Last poll: never',
+    providersLastErrorLine: (error) => `Last error: ${error}`,
+    providersNeverFetched: '(none — never fetched)',
+    providersDisabledLine: (name) => `⛔ ${name} — disabled`,
+    providersToggleOnButton: (name) => `🟢 ${name}: ON`,
+    providersToggleOffButton: (name) => `🔴 ${name}: OFF`,
+    providersTestAllButton: '🧪 Test All Sources',
+    providersHealthCheckButton: '🩺 Health Check All',
+    providersHealthLine: (healthy, total) => `🩺 ${healthy}/${total} healthy`,
+    providersEmpty: 'No providers configured.',
+    postsTitle: '📝 Posts',
+    postsEmpty: 'No published posts yet.',
+    postsFilterAll: 'All',
+    postsFilterExpired: 'Expired',
+    postsAutoPinLine: (on) => `Auto-pin P0: ${on ? 'ON' : 'OFF'}`,
+    postsAutoPinOnButton: '📌 Auto-pin P0: ON',
+    postsAutoPinOffButton: '📌 Auto-pin P0: OFF',
+    postsRetentionLine: (rule) =>
+      `Retention: ${rule.enabled ? 'on' : 'off'} — expired after ${rule.defaultDays}d (${rule.freeGameDays}d for free games).`,
+    postsRetentionOnButton: '🧹 Retention: ON',
+    postsRetentionOffButton: '🧹 Retention: OFF',
+    postDetailTitle: 'Post',
+    postDetailCategoryLabel: 'Category:',
+    postDetailPublishedLabel: 'Published:',
+    postDetailPinnedLabel: 'Pinned:',
+    postDetailExpiredLabel: 'Expired:',
+    postDetailPinButton: '📌 Pin',
+    postDetailUnpinButton: '📍 Unpin',
+    postDetailEditButton: '✏️ Edit',
+    postDetailDeleteButton: '🗑️ Delete',
+    deleteConfirmTitle: 'Delete this post?',
+    deleteTooOldLine: 'Too old to delete — ask the owner to remove it.',
+    deleteConfirmButton: '✅ Yes, delete',
+    deleteCancelButton: '❌ Cancel',
+    editPrompt: 'Send the new text for this post now (30 minutes).',
+    aiSoulTitle: '🤖 AI & Soul',
     soulVersionLabel: 'Soul:',
-    soulStatusLabel: 'Status:',
     soulCurrent: 'current',
     soulPersonaLabel: 'Persona:',
     soulUnavailable: 'Soul is not available in this deployment.',
-    aiProvidersLabel: 'Providers:',
     aiGeminiRewriteLabel: 'Gemini (rewrite):',
     aiWorkersAiLabel: 'Workers AI (extraction):',
     aiImageLabel: 'Image generation:',
@@ -444,203 +549,189 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     aiBackupTokenLabel: 'Backup token:',
     aiBackupConfigured: 'configured',
     aiBackupNotConfigured: 'not configured',
-    testAiButton: '🧪 Test AI',
-    settingsTitle: 'Settings',
+    aiReloadButton: '🔄 Reload',
+    aiViewFullButton: '👁 View Full',
+    testAiButton: '🧪 Test AI — not available',
+    settingsTitle: '⚙️ Settings',
     settingsGeneralHeader: 'General',
     settingsContentHeader: 'Content',
     settingsAiHeader: 'AI',
     settingsQualityHeader: 'Quality',
-    settingsLanguageLabel: 'UI language:',
-    settingsLanguageHint: 'Change it with /language (fa / en).',
-    settingsFormLabel: 'Render form:',
-    settingsFormValue:
-      'Form #4 (approved 2026-11-22): Latin digits, main figure bold, no repetition, footer > 👾 @pixellores',
-    settingsRewriteLabel: 'Rewrite (Gemini Soul rewrite):',
-    settingsImageLabel: 'Image generation:',
-    settingsFactGuardLabel: 'Fact-guard:',
-    settingsFactGuardValue: 'strict (v1, digit folding)',
-    statsTitle: 'Stats',
+    settingsModeCapEventLine: (mode, cap, eventOn) =>
+      `Mode: ${mode} · Daily cap: ${cap} · Event: ${eventOn ? 'on' : 'off'}`,
+    settingsLanguageLine: (languageName) => `UI language: ${languageName}`,
+    settingsFormLine: 'Render form: #4',
+    settingsAiLine: (rewriteOn, imageOn) =>
+      `Rewrite (Gemini Soul): ${rewriteOn === null ? '—' : rewriteOn ? 'ON' : 'OFF'} · Image generation: ${imageOn === null ? '—' : imageOn ? 'ON' : 'OFF'}`,
+    settingsQualityLine: 'Fact-guard: strict (v1, digit folding)',
+    statsTitle: '📊 Stats',
     statsTodayHeader: 'Today',
     statsTotalsHeader: 'Totals',
     statsAiHeader: 'AI today',
     statsWorkerHeader: 'Worker',
-    statsPublishedLabel: 'Published:',
-    statsOwnerLabel: 'Owner posts:',
-    statsQueuedLabel: 'Queued:',
-    statsRejectedLabel: 'Rejected drafts:',
-    statsLastPublishedLabel: 'Last published:',
-    statsLastPublishedNone: 'none yet',
-    statsStoriesLabel: 'Stories:',
-    statsDraftsLabel: 'Drafts:',
-    statsClaimsLabel: 'Claims:',
-    statsSourceItemsLabel: 'Source items:',
-    statsGeminiCallsLabel: 'Gemini calls:',
-    statsWorkersAiCallsLabel: 'Workers AI calls:',
-    statsImageCallsLabel: 'Image calls:',
-    statsVersionLabel: 'Version:',
-    statsCommitLabel: 'Commit:',
-    statsSchemaLabel: 'Schema:',
-    statsHealthLabel: 'Health:',
-    statsHealthOk: 'live',
-    adminsTitle: 'Admins',
+    statsTodayLine: (counted, cap, owner, queued, rejected) =>
+      `📤 ${counted} of ${cap} · 👤 ${owner} owner · 📅 ${queued} queued · 🚫 ${rejected} rejected`,
+    statsLastPublishedLine: (relative) => `Last published: ${relative}`,
+    statsLastPublishedNone: 'Last published: none yet',
+    statsTotalsLine: (stories, drafts, claims, items) =>
+      `Stories ${stories} · Drafts ${drafts} · Claims ${claims} · Items ${items}`,
+    statsAiLine: (gemini, workersAi, images) =>
+      `Gemini ${gemini} · Workers AI ${workersAi} · Images ${images}`,
+    statsWorkerLine: (version, commit, schema) =>
+      `${version ?? '—'} · ${commit ?? '—'} · schema ${schema === null ? '—' : String(schema)} · live`,
+    adminsTitle: '👥 Admins',
     adminsEmpty: 'No admins yet.',
-    adminsManageOffNote: 'Admin management is off — this list is read-only.',
-    adminsHint: 'Send /menu for the main panel.',
-    debugTitle: 'Debug / Status',
-    debugWorkerHeader: 'Worker',
-    debugFlagsHeader: 'Feature flags',
-    debugD1Header: 'D1',
-    debugWebhookLabel: 'Webhook:',
-    debugWebhookActive: 'active (this panel is served through it)',
-    debugUnavailable: 'unavailable',
-    helpTitle: 'Help',
-    helpSendPost:
-      'Send a post: write it in this chat — it is rewritten in the Soul voice, previewed, then published.',
-    helpApproveDrafts: 'Approve drafts: /menu drafts — Preview, Approve, Reject.',
-    helpChangeMode: 'Change mode/cap: /menu schedule — auto, safe-auto, approval, paused.',
-    helpWindow: 'Posting window: 07:00–02:00 Tehran. Daily cap default: 15.',
-    helpWebPanel: 'Web panel: coming in Phase 3 (same screens as this bot panel).',
-    callbackApprovalOn: 'Approval ON — every post needs a preview first.',
-    callbackApprovalOff: 'Approval OFF — drafts publish automatically.',
-    callbackDraftApproved: 'Draft approved — queued for publishing.',
-    callbackDraftAlreadyApproved: 'Draft is already approved — queued again.',
-    callbackDraftRejected: 'Draft rejected.',
-    callbackDraftAlreadyRejected: 'Draft is already rejected.',
-    callbackDraftNotReady: 'This draft is no longer waiting — nothing changed.',
-    callbackDraftNotFound: 'Draft not found.',
-    callbackDraftReevaluateUnavailable:
-      'Re-evaluation is not available yet — the bridge fix owns this path.',
-    callbackTestAiUnavailable: 'Test AI is not available yet — no engine probe exists.',
-    callbackClearQueueDone: (applied, skipped) =>
-      `Queue cleared: ${applied} cancelled${skipped > 0 ? `, ${skipped} skipped` : ''}.`,
-    callbackClearQueueEmpty: 'The queue is already empty.',
-    callbackPausedCannotApprove: 'Mode is paused — switch mode first.',
-    callbackNoDestination: 'No publish destination is configured.',
-    callbackEnqueueFailed: 'Approved, but the queue refused it — tap Approve again to retry.',
-    callbackInboundUnavailable: 'Inbound approvals are not available right now.',
-    callbackReviewUnavailable: 'Draft preview is not available right now.',
-    backButton: '‹ Back',
-    callbackInvalidToken: 'This button is no longer valid.',
-    callbackPermissionDenied:
-      'Access denied: only the owner and chief editor can change publishing settings.',
-    callbackNoChange: 'Nothing changed — the setting already has that value.',
-    callbackModeSet: {
-      auto: 'Mode set to auto.',
-      'safe-auto': 'Mode set to safe-auto.',
-      approval: 'Mode set to approval.',
-      paused: 'Mode set to paused. Nothing will publish.',
-    },
-    callbackCapSet: (cap, effectiveFrom) => `Daily cap set to ${cap} from ${effectiveFrom}.`,
-    callbackCapNoChange: (cap) => `Daily cap is already ${cap}.`,
-    callbackEventOn: 'Event mode ON — the daily cap is lifted.',
-    callbackEventOff: 'Event mode OFF.',
-    callbackPostMgmtUnavailable: 'Post management is not available right now.',
-    callbackPinned: 'Post pinned.',
-    callbackAlreadyPinned: 'This post is already pinned.',
-    callbackPinFailed: 'Pin failed — the post was not pinned.',
-    callbackUnpinned: 'Post unpinned.',
-    callbackNotPinned: 'This post is not pinned.',
-    callbackDeleted: 'Post deleted.',
-    callbackDeleteFailed: 'Delete failed — the post was not deleted.',
-    callbackEditStarted: 'Edit started — send the new text now.',
-    callbackEditDone: 'Post edited.',
-    callbackEditFailed: 'Edit failed — the post was not changed.',
-    callbackEditFailedRetryable: 'Edit failed for now — send the new text again to retry.',
-    callbackEditInvalidText: 'The new text must be 1–4096 characters.',
-    callbackAutoPinOn: 'Auto-pin P0 ON — very big news pins itself.',
-    callbackAutoPinOff: 'Auto-pin P0 OFF.',
-    callbackRetentionOn: 'Retention ON.',
-    callbackRetentionOff: 'Retention OFF.',
+    adminsManageOffNote: 'Admin management is off — read-only.',
+    adminsAddButton: '➕ Add Admin',
+    adminsAddPointer: 'Use /admins add <ID> <role>.',
+    adminsInactiveSuffix: ' · inactive',
+    adminsYouSuffix: ' (You)',
+    debugTitle: '🔍 Status',
+    debugWorkerLine: (version, commit, schema) =>
+      `Worker: ${version ?? '—'} · ${commit ?? '—'} · schema ${schema === null ? '—' : String(schema)}`,
+    debugWebhookLine: 'Webhook: healthy',
+    debugD1Line: (stories, drafts, items) =>
+      `D1: stories ${stories} · drafts ${drafts} · items ${items}`,
+    debugFlagsLine: (panelOn, failoverOn, imageOn) =>
+      `Flags: panel ${panelOn ? 'ON' : 'OFF'} · failover ${failoverOn ? 'ON' : 'OFF'} · image ${imageOn ? 'ON' : 'OFF'}`,
+    helpTitle: '❓ Help',
+    helpSendPost: 'Send a post: write it in this chat.',
+    helpApproveDrafts: 'Approve drafts: /menu drafts.',
+    helpChangeMode: 'Change mode/cap: /menu schedule.',
+    helpWindowLine: (cap) => `Window: 07:00–02:00 Tehran · Cap: ${cap}.`,
+    helpWebPanel: 'Web panel: Phase 3.',
+    readyTitle: '📅 Ready to publish',
+    readyNextTickLine: '⏰ Next bridge tick: ~5 min',
+    readyCancelButton: '❌ Cancel',
+    readySendButton: '🚀 Send Now',
+    readySentButton: '🚀 Sent',
+    readyPublishButton: '✅ Publish',
+    readyRejectButton: '❌ Reject',
+    readyCancelledTitle: '🚫 Cancelled',
+    readyRejectedTitle: '🚫 Rejected',
+    readyDryRunTitle: '🧪 Dry run',
+    readyPublishedTitle: '✅ Published',
+    readyPublishedLine: (time, messageId, publicationId) =>
+      `${time} · #${messageId} · ${publicationId}`,
+    callbackSaved: '✅ Saved',
+    callbackUpdated: '✅ Updated',
+    callbackBotOn: '🟢 Bot ON',
+    callbackBotOff: '🔴 Bot OFF',
+    callbackDraftApproved: '✅ Approved',
+    callbackDraftRejected: '🚫 Rejected',
+    callbackDraftNotReady: '⚠️ Not ready',
+    callbackDraftNotFound: '⚠️ Not found',
+    callbackReevaluateSaved: '✅ Saved',
+    callbackReevaluateUnchanged: '⚠️ Unchanged',
+    callbackTestAiUnavailable: '⚠️ Not available',
+    callbackForceTickUnavailable: '⚠️ Not available',
+    callbackClearQueueDone: '✅ Cleared',
+    callbackClearQueueEmpty: '✅ Empty',
+    callbackPausedCannotApprove: '⚠️ Paused',
+    callbackNoDestination: '⚠️ No destination',
+    callbackEnqueueFailed: '⚠️ Queue refused',
+    callbackReviewUnavailable: '⚠️ Unavailable',
+    callbackInvalidToken: '⚠️ Invalid button',
+    callbackPermissionDenied: '🚫 Denied',
+    callbackNoChange: '⚠️ No change',
+    callbackPostMgmtUnavailable: '⚠️ Unavailable',
+    callbackPinned: '✅ Pinned',
+    callbackUnpinned: '✅ Unpinned',
+    callbackPinFailed: '⚠️ Pin failed',
+    callbackNotPinned: '⚠️ Not pinned',
+    callbackDeleted: '✅ Deleted',
+    callbackDeleteFailed: '⚠️ Delete failed',
+    callbackEditDone: '✅ Edited',
+    callbackEditFailed: '⚠️ Edit failed',
+    callbackEditFailedRetryable: '⚠️ Retry edit',
+    callbackEditInvalidText: '⚠️ Invalid text',
+    callbackNoChangeAutoPin: '⚠️ No change',
+    callbackManualNoDrafts: '❌ No ready drafts',
+    callbackManualNoItems: (provider) => `❌ No items from ${provider}`,
+    callbackManualPublished: (provider) => `✅ ${provider} published!`,
+    callbackManualQueued: '⚠️ Queued',
+    callbackManualPreviewSent: '✅ Preview sent',
+    callbackReadySent: '🚀 Sent',
+    callbackReadyCancelled: '🚫 Cancelled',
+    callbackReadyAlreadyProcessed: '⚠️ Already processed',
+    callbackReadyCapReached: '⚠️ Cap reached',
+    callbackReadySendFailed: '⚠️ Send failed',
+    callbackReadySendUncertain: '⚠️ Send uncertain',
+    callbackReadyNotFound: '⚠️ Not found',
+    callbackReadyUnavailable: '⚠️ Unavailable',
+    callbackProviderToggled: '✅ Saved',
   },
   fa: {
-    helpMenuLine:
-      '/menu — پنل مدیریت (حالت، سقف، زمان‌بندی، درفت‌ها، پست‌ها، آمار، هوش مصنوعی و سول)',
+    helpMenuLine: '/menu — داشبورد مدیریت',
     permissionDenied: 'دسترسی رد شد: فقط مالک و سردبیر ارشد می‌توانند تنظیمات انتشار را عوض کنند.',
     invalidUsage:
-      'پارامتر نامعتبر است. کاربرد: /menu — /menu mode — /menu cap — /menu event — /menu schedule — /menu drafts — /menu posts — /menu manual — /menu ai — /menu settings — /menu stats — /menu admins — /menu debug — /menu help.',
-    aiTitle: 'وضعیت سرویس‌های هوش مصنوعی',
-    aiWorkersAiBindingLabel: 'اتصال Workers AI:',
-    aiGeminiKeyLabel: 'کلید GEMINI_API_KEY:',
-    aiGeminiEnabledLabel: 'گزینهٔ AI_GEMINI_ENABLED:',
+      'پارامتر نامعتبر است. کاربرد: /menu — /menu mode — /menu cap — /menu event — /menu schedule — /menu drafts — /menu posts — /menu manual — /menu providers — /menu ai — /menu settings — /menu stats — /menu admins — /menu debug — /menu help.',
+    backButton: '← بازگشت',
     aiPresent: 'موجود',
     aiAbsent: 'ناموجود',
     aiFlagOn: 'روشن',
     aiFlagOff: 'خاموش',
-    aiHint: 'فقط حضور و غیاب — هرگز مقدار کلیدها. برای پنل اصلی /menu را بفرستید.',
-    aiPresenceUnavailable: 'وضعیت سرویس‌های هوش مصنوعی در این استقرار در دسترس نیست.',
+    debugUnavailable: 'در دسترس نیست',
+    startTitle: '👾 به پیکسل خوش آمدید!',
+    startVersionLine: (version) => `👾 پیکسل v${version} — اخبار بازی با صدای سول برای @pixellores`,
+    startProvidersLine: (enabled, total) => `📡 ${enabled} منبع فعال · ${total} منبع`,
+    startAiLine: '🧠 بازنویسی سول (جمینای) · استخراج Workers AI',
+    startScheduleLine: (cap) => `📅 تیک پل هر ۵ دقیقه · سقف روزانه ${cap}`,
+    startCommandsTitle: '📋 دستورها (در /menu):',
+    startCommandLines: [
+      '/menu — داشبورد مدیریت',
+      '/providers — سلامت منابع',
+      '/stats — آمار',
+      '/health — سلامت سیستم',
+      '/help — راهنمای کامل',
+    ],
+    languageButton: (languageName) => `🌐 زبان: ${languageName}`,
+    openDashboardButton: '📋 بازکردن داشبورد',
+    languageTitle: '🌐 زبان',
+    languageCurrentLine: (languageName) => `زبان فعلی: ${languageName}`,
+    languageEnglishButton: '🇬🇧 انگلیسی',
+    languagePersianButton: '🇮🇷 فارسی',
     mainTitle: '👾 پیکسل — داشبورد',
-    mainModeLabel: 'حالت:',
-    mainCapLabel: 'سقف روزانه:',
-    mainTodayLabel: 'امروز:',
-    mainEventLabel: 'حالت ایونت:',
-    mainEventOn: 'روشن',
-    mainEventOff: 'خاموش',
+    mainModeTodayLine: (mode, counted, cap) => `حالت: ${mode} · امروز: ${counted} از ${cap}`,
+    mainSoulAiLine: (soulVersion, geminiOn, workersAiOn) =>
+      `سول: ${soulVersion === null ? '—' : `v${soulVersion}`} · هوش مصنوعی: جمینای ${geminiOn === null ? '—' : geminiOn ? 'روشن' : 'خاموش'} · Workers AI ${workersAiOn === null ? '—' : workersAiOn ? 'روشن' : 'خاموش'}`,
+    mainWorkerLine: (version, schema) =>
+      `ورکر: ${version ?? '—'} · اسکیما ${schema === null ? '—' : String(schema)} · سالم`,
+    mainChannelEditLine: 'ادیت چنل: همیشه روشن — ادیت‌ها در جای خود روی چنل اعمال می‌شوند',
+    mainEventLine: 'ایونت روشن است — سقف برداشته شده است.',
+    mainCapPendingLine: (cap, effectiveFrom) => `سقف جدید از فردا: ${cap} (${effectiveFrom})`,
+    botOnButton: '🟢 بات: روشن',
+    botOffButton: '🔴 بات: خاموش',
+    scheduleButton: '📅 زمان‌بندی',
+    draftsButton: '📚 درفت‌ها و صف',
+    postsButton: '📝 پست‌ها',
+    aiButton: '🤖 هوش مصنوعی و سول',
+    settingsButton: '⚙️ تنظیمات',
+    statsButton: '📊 آمار',
+    manualButton: '✍️ پست دستی',
+    providersButton: '📡 منابع',
+    debugButton: '🐛 دیباگ',
+    refreshButton: '🔄 تازه‌سازی',
+    helpButton: '❓ راهنما',
+    approvalOnButton: '🟢 تأیید: روشن',
+    approvalOffButton: '⚪ تأیید: خاموش',
+    adminsButton: '👥 ادمین‌ها',
+    modeTitle: 'حالت انتشار',
+    modeCurrentMarker: '●',
     modeButton: 'حالت',
     capButton: 'سقف روزانه',
     eventButton: 'حالت ایونت',
-    modeTitle: 'حالت انتشار',
-    modeAutoDesc: 'auto — زمان‌بندی‌شده + مستقیم، بدون پیش‌نمایش',
-    modeSafeAutoDesc: 'safe-auto — خودکار، ولی شایعه/لیک و آیتم کم‌امتیاز به تأیید می‌رود',
-    modeApprovalDesc: 'approval — هر پست اول پیش‌نمایش می‌خواهد',
-    modePausedDesc: 'paused — هیچ‌چیز منتشر نمی‌شود؛ پست‌های ورودی رد می‌شوند',
-    modeCurrentMarker: '● فعلی',
-    modeHint: 'برای تغییر حالت، روی آن بزنید. برای پنل اصلی /menu را بفرستید.',
     capTitle: 'سقف روزانه',
     capCurrentLabel: 'سقف امروز:',
     capTodayLabel: 'منتشرشدهٔ امروز:',
     capPendingLabel: 'سقف جدید از فردا:',
-    capHint: 'تغییر سقف از روز بعد تهران اثر می‌کند، هرگز وسط روز.',
     eventTitle: 'حالت ایونت',
     eventActiveLine: 'حالت ایونت روشن است — سقف روزانه برداشته شده است.',
     eventInactiveLine: 'حالت ایونت خاموش است.',
     eventEndsLine: 'با خاموش‌کردن دستی، بعد از ۶ ساعت، یا بعد از ۲ ساعت بدون P0 تازه تمام می‌شود.',
     eventOnButton: 'روشن‌کردن ایونت',
     eventOffButton: 'خاموش‌کردن ایونت',
-    eventHint: 'تا وقتی فعال است، حداقل فاصله ۸ تا ۱۵ دقیقه است.',
-    mainPinLabel: 'پین‌شده:',
-    mainPinNone: 'هیچ',
-    postsButton: 'پست‌ها',
-    postsTitle: 'پست‌های چنل',
-    postsEmpty: 'هنوز پستی منتشر نشده است.',
-    postsFilterAll: 'همه',
-    postsFilterExpired: 'منقضی‌شده',
-    postsAutoPinLabel: 'پین خودکار P0:',
-    postsAutoPinOnButton: 'پین خودکار P0: روشن',
-    postsAutoPinOffButton: 'پین خودکار P0: خاموش',
-    postsRetentionLine: (rule) =>
-      `نگهداری: ${rule.enabled ? 'روشن' : 'خاموش'} — انقضا بعد از ${rule.defaultDays} روز (${rule.freeGameDays} روز برای بازی رایگان).`,
-    postsRetentionOnButton: 'نگهداری: روشن',
-    postsRetentionOffButton: 'نگهداری: خاموش',
-    postsHint: 'برای بازکردن یک پست روی آن بزنید. برای پنل اصلی /menu را بفرستید.',
-    postDetailTitle: 'پست',
-    postDetailCategoryLabel: 'دسته:',
-    postDetailPublishedLabel: 'منتشرشده:',
-    postDetailPinnedLabel: 'پین‌شده:',
-    postDetailExpiredLabel: 'منقضی‌شده:',
-    postDetailPinButton: 'پین',
-    postDetailUnpinButton: 'آنپین',
-    postDetailEditButton: 'ادیت',
-    postDetailDeleteButton: 'حذف',
-    deleteConfirmTitle: 'این پست حذف شود؟',
-    deleteConfirmButton: 'بله، حذف کن',
-    deleteCancelButton: 'لغو',
-    editPrompt: 'متن جدید این پست را همین حالا بفرستید (۳۰ دقیقه).',
-    mainSoulLabel: 'سول:',
-    mainAiLabel: 'هوش مصنوعی:',
-    mainWorkerLabel: 'ورکر:',
-    mainChannelEditLabel: 'ادیت چنل:',
-    mainChannelEditAlwaysOn: 'همیشه روشن (ادیت‌ها ظرف ۴۸ ساعت روی چنل اعمال می‌شوند)',
-    scheduleButton: '📅 زمان‌بندی',
-    draftsButton: '📚 درفت‌ها و صف',
-    manualButton: '✍️ پست دستی',
-    settingsButton: '⚙️ تنظیمات',
-    statsButton: '📊 آمار',
-    helpButton: '❓ راهنما',
-    refreshButton: '🔄 تازه‌سازی',
-    adminsButton: '👥 ادمین‌ها',
-    approvalOnButton: '🟢 تأیید: روشن',
-    approvalOffButton: '⚪ تأیید: خاموش',
-    scheduleTitle: 'زمان‌بندی',
+    scheduleTitle: '📅 زمان‌بندی',
     schedulePostingLabel: 'انتشار:',
     schedulePostingOn: 'روشن (auto)',
     schedulePostingOff: 'خاموش (paused)',
@@ -651,40 +742,98 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     scheduleNextTickValue: 'حدود ۵ دقیقه',
     schedulePauseButton: '⏸️ توقف انتشار',
     scheduleResumeButton: '▶️ ازسرگیری انتشار',
+    scheduleCapButton: (cap) => `📊 سقف روزانه: ${cap}`,
+    scheduleForceTickButton: '▶️ فورس تیک — در دسترس نیست',
     scheduleClearQueueButton: '🗑️ خالی‌کردن صف',
-    scheduleHint: 'انتشار با تیک ۵ دقیقه‌ای پل انجام می‌شود. برای پنل اصلی /menu را بفرستید.',
-    clearQueueConfirmTitle: 'صف انتشار خالی شود؟',
+    scheduleTodayLine: (counted, cap) => `امروز: ${counted} از ${cap}`,
+    scheduleCountsLine: (published, queued, due, failed) =>
+      `✅ ${published} · ⏳ ${queued} در صف · ⚠️ ${due} سررسید · ❌ ${failed}`,
+    schedulePublishedLine: (time, headline) => `✅ ${time} — ${headline}`,
+    clearQueueConfirmTitle: 'صف خالی شود؟',
     clearQueueCountLine: (count) => `${count} انتشار منتظر لغو می‌شود.`,
-    clearQueueConfirmButton: 'بله، صف خالی شود',
-    clearQueueCancelButton: 'لغو',
-    draftsTitle: 'درفت‌ها و صف',
+    clearQueueConfirmButton: '✅ بله، خالی کن',
+    clearQueueCancelButton: '❌ لغو',
+    draftsTitle: '📚 درفت‌ها و صف',
     draftsEmpty: 'درفت آماده‌ای نیست.',
     draftsCountsLine: (c) =>
       `آماده ${c.ready} · تأییدشده ${c.approved} · نیازمند تأیید ${c.approvalRequired} · ردشده ${c.rejected} · در صف ${c.queued}`,
-    draftsHint: 'برای پیش‌نمایش روی یک درفت بزنید. برای پنل اصلی /menu را بفرستید.',
     draftDetailTitle: 'درفت',
     draftDetailGateLabel: 'فکت‌گارد:',
     draftDetailFindingsLabel: 'یافته',
-    draftDetailPreviewButton: '👁️ پیش‌نمایش',
     draftDetailApproveButton: '✅ تأیید',
+    draftDetailPublishButton: '✅ انتشار',
     draftDetailRejectButton: '❌ رد',
     draftDetailReevaluateButton: '🔄 ارزیابی دوباره',
-    manualTitle: 'پست دستی',
-    manualInstructions:
-      'یک پست در همین چت بفرستید — تمیزکاری ← دسته‌بندی ← بازنویسی با سول ← پیش‌نمایش را می‌گذراند، بعد منتشر می‌شود (یا در حالت approval منتظر تأیید شما می‌ماند).',
-    manualPendingLabel: 'منتظر تأیید:',
-    manualPendingEmpty: 'پستی منتظر تأیید نیست.',
-    manualExpiresLine: (hours) => `انقضا تا ${hours} ساعت دیگر`,
-    manualRecentLabel: 'پست‌های اخیر شما:',
-    manualRecentEmpty: 'هنوز پستی از شما نیست.',
-    manualHint: 'برای پنل اصلی /menu را بفرستید.',
-    aiSoulTitle: 'هوش مصنوعی و سول',
+    manualTitle: '✍️ پست دستی',
+    manualSubtitle: 'یک پست فوری تریگر کن. پایپ‌لاین یک بار اجرا و منتشر می‌شود.',
+    manualByProviderLabel: '─── بر اساس منبع ───',
+    manualByCategoryLabel: '─── بر اساس دسته ───',
+    manualProviderButton: (name, items, ready) => `📰 ${name} — ${items} آیتم · ${ready} آماده`,
+    manualCategoryButton: (category, ready) => `${category} — ${ready} آماده`,
+    manualDryRunButton: '🧪 تست خشک',
+    manualOrSendLine: 'یا فقط یک پست در همین چت بفرستید — همان پیش‌نمایش، همان دکمه‌ها.',
+    manualReportTitle: (source) => `انتشار دستی — ${source}`,
+    manualReportCategoryLabel: 'دسته:',
+    manualReportSourceLabel: 'منبع:',
+    manualReportMessageLabel: 'شناسهٔ پیام چنل:',
+    manualReportContentLabel: 'شناسهٔ محتوا:',
+    manualReportUrlLabel: 'لینک منبع:',
+    manualReportHeadlineLabel: 'تیتر:',
+    manualReportPublishedLabel: 'منتشرشده:',
+    providersTitle: '📡 منابع',
+    providersSourceLabel: '─── منابع خبری ───',
+    providersAiLabel: 'سرویس‌های هوش مصنوعی',
+    providersLaneLine: (lane, enabled, priority) =>
+      `لین: ${lane} · فعال: ${enabled ? 'روشن' : 'خاموش'} · اولویت: ${priority}`,
+    providersEnabledLabel: 'فعال:',
+    providersPriorityLabel: 'اولویت:',
+    providersItemsLine: (items, ready, published) =>
+      `آیتم: ${items} · آماده: ${ready} · منتشرشده: ${published}`,
+    providersNoItemsLine: (error) =>
+      error === null
+        ? 'آیتم: ۰ · آخرین خطا: (هیچ — هرگز واکشی نشده)'
+        : `آیتم: ۰ · آخرین خطا: ${error}`,
+    providersLastPollLine: (relative) => `آخرین نظرسنجی: ${relative}`,
+    providersLastPollNever: 'آخرین نظرسنجی: هرگز',
+    providersLastErrorLine: (error) => `آخرین خطا: ${error}`,
+    providersNeverFetched: '(هیچ — هرگز واکشی نشده)',
+    providersDisabledLine: (name) => `⛔ ${name} — غیرفعال`,
+    providersToggleOnButton: (name) => `🟢 ${name}: روشن`,
+    providersToggleOffButton: (name) => `🔴 ${name}: خاموش`,
+    providersTestAllButton: '🧪 تست همهٔ منابع',
+    providersHealthCheckButton: '🩺 بررسی سلامت همه',
+    providersHealthLine: (healthy, total) => `🩺 ${healthy}/${total} سالم`,
+    providersEmpty: 'منبعی پیکربندی نشده است.',
+    postsTitle: '📝 پست‌ها',
+    postsEmpty: 'هنوز پستی منتشر نشده است.',
+    postsFilterAll: 'همه',
+    postsFilterExpired: 'منقضی‌شده',
+    postsAutoPinLine: (on) => `پین خودکار P0: ${on ? 'روشن' : 'خاموش'}`,
+    postsAutoPinOnButton: '📌 پین خودکار P0: روشن',
+    postsAutoPinOffButton: '📌 پین خودکار P0: خاموش',
+    postsRetentionLine: (rule) =>
+      `نگهداری: ${rule.enabled ? 'روشن' : 'خاموش'} — انقضا بعد از ${rule.defaultDays} روز (${rule.freeGameDays} روز برای بازی رایگان).`,
+    postsRetentionOnButton: '🧹 نگهداری: روشن',
+    postsRetentionOffButton: '🧹 نگهداری: خاموش',
+    postDetailTitle: 'پست',
+    postDetailCategoryLabel: 'دسته:',
+    postDetailPublishedLabel: 'منتشرشده:',
+    postDetailPinnedLabel: 'پین‌شده:',
+    postDetailExpiredLabel: 'منقضی‌شده:',
+    postDetailPinButton: '📌 پین',
+    postDetailUnpinButton: '📍 آنپین',
+    postDetailEditButton: '✏️ ادیت',
+    postDetailDeleteButton: '🗑️ حذف',
+    deleteConfirmTitle: 'این پست حذف شود؟',
+    deleteTooOldLine: 'برای حذف خیلی قدیمی است — از مالک بخواهید خودش حذفش کند.',
+    deleteConfirmButton: '✅ بله، حذف کن',
+    deleteCancelButton: '❌ لغو',
+    editPrompt: 'متن جدید این پست را همین حالا بفرستید (۳۰ دقیقه).',
+    aiSoulTitle: '🤖 هوش مصنوعی و سول',
     soulVersionLabel: 'سول:',
-    soulStatusLabel: 'وضعیت:',
     soulCurrent: 'فعلی',
     soulPersonaLabel: 'شخصیت:',
     soulUnavailable: 'سول در این استقرار در دسترس نیست.',
-    aiProvidersLabel: 'سرویس‌ها:',
     aiGeminiRewriteLabel: 'جمینای (بازنویسی):',
     aiWorkersAiLabel: 'Workers AI (استخراج):',
     aiImageLabel: 'تولید تصویر:',
@@ -692,113 +841,116 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     aiBackupTokenLabel: 'توکن پشتیبان:',
     aiBackupConfigured: 'پیکربندی شده',
     aiBackupNotConfigured: 'پیکربندی نشده',
-    testAiButton: '🧪 تست هوش مصنوعی',
-    settingsTitle: 'تنظیمات',
+    aiReloadButton: '🔄 بازخوانی',
+    aiViewFullButton: '👁 نمایش کامل',
+    testAiButton: '🧪 تست هوش مصنوعی — در دسترس نیست',
+    settingsTitle: '⚙️ تنظیمات',
     settingsGeneralHeader: 'عمومی',
     settingsContentHeader: 'محتوا',
     settingsAiHeader: 'هوش مصنوعی',
     settingsQualityHeader: 'کیفیت',
-    settingsLanguageLabel: 'زبان رابط:',
-    settingsLanguageHint: 'با /language عوض کنید (fa / en).',
-    settingsFormLabel: 'فرم رندر:',
-    settingsFormValue:
-      'فرم #۴ (تأیید ۲۰۲۶-۱۱-۲۲): ارقام لاتین، عدد اصلی بولد، بدون تکرار، فوتر > 👾 @pixellores',
-    settingsRewriteLabel: 'بازنویسی (سول جمینای):',
-    settingsImageLabel: 'تولید تصویر:',
-    settingsFactGuardLabel: 'فکت‌گارد:',
-    settingsFactGuardValue: 'سخت‌گیرانه (v1، تا کردن ارقام)',
-    statsTitle: 'آمار',
+    settingsModeCapEventLine: (mode, cap, eventOn) =>
+      `حالت: ${mode} · سقف روزانه: ${cap} · ایونت: ${eventOn ? 'روشن' : 'خاموش'}`,
+    settingsLanguageLine: (languageName) => `زبان رابط: ${languageName}`,
+    settingsFormLine: 'فرم رندر: #۴',
+    settingsAiLine: (rewriteOn, imageOn) =>
+      `بازنویسی (سول جمینای): ${rewriteOn === null ? '—' : rewriteOn ? 'روشن' : 'خاموش'} · تولید تصویر: ${imageOn === null ? '—' : imageOn ? 'روشن' : 'خاموش'}`,
+    settingsQualityLine: 'فکت‌گارد: سخت‌گیرانه (v1، تا کردن ارقام)',
+    statsTitle: '📊 آمار',
     statsTodayHeader: 'امروز',
     statsTotalsHeader: 'مجموع',
     statsAiHeader: 'هوش مصنوعی امروز',
     statsWorkerHeader: 'ورکر',
-    statsPublishedLabel: 'منتشرشده:',
-    statsOwnerLabel: 'پست‌های مالک:',
-    statsQueuedLabel: 'در صف:',
-    statsRejectedLabel: 'درفت‌های ردشده:',
-    statsLastPublishedLabel: 'آخرین انتشار:',
-    statsLastPublishedNone: 'هنوز هیچ',
-    statsStoriesLabel: 'استوری‌ها:',
-    statsDraftsLabel: 'درفت‌ها:',
-    statsClaimsLabel: 'ادعاها:',
-    statsSourceItemsLabel: 'آیتم‌های منبع:',
-    statsGeminiCallsLabel: 'فراخوانی جمینای:',
-    statsWorkersAiCallsLabel: 'فراخوانی Workers AI:',
-    statsImageCallsLabel: 'فراخوانی تصویر:',
-    statsVersionLabel: 'ورژن:',
-    statsCommitLabel: 'کامیت:',
-    statsSchemaLabel: 'اسکیما:',
-    statsHealthLabel: 'سلامت:',
-    statsHealthOk: 'زنده',
-    adminsTitle: 'ادمین‌ها',
+    statsTodayLine: (counted, cap, owner, queued, rejected) =>
+      `📤 ${counted} از ${cap} · 👤 ${owner} مالک · 📅 ${queued} در صف · 🚫 ${rejected} ردشده`,
+    statsLastPublishedLine: (relative) => `آخرین انتشار: ${relative}`,
+    statsLastPublishedNone: 'آخرین انتشار: هنوز هیچ',
+    statsTotalsLine: (stories, drafts, claims, items) =>
+      `استوری ${stories} · درفت ${drafts} · ادعا ${claims} · آیتم ${items}`,
+    statsAiLine: (gemini, workersAi, images) =>
+      `جمینای ${gemini} · Workers AI ${workersAi} · تصویر ${images}`,
+    statsWorkerLine: (version, commit, schema) =>
+      `${version ?? '—'} · ${commit ?? '—'} · اسکیما ${schema === null ? '—' : String(schema)} · زنده`,
+    adminsTitle: '👥 ادمین‌ها',
     adminsEmpty: 'هنوز ادمینی نیست.',
-    adminsManageOffNote: 'مدیریت ادمین خاموش است — این لیست فقط‌خواندنی است.',
-    adminsHint: 'برای پنل اصلی /menu را بفرستید.',
-    debugTitle: 'دیباگ / وضعیت',
-    debugWorkerHeader: 'ورکر',
-    debugFlagsHeader: 'فلگ‌های قابلیت',
-    debugD1Header: 'دیتابیس D1',
-    debugWebhookLabel: 'وب‌هوک:',
-    debugWebhookActive: 'فعال (این پنل از همین مسیر سرو می‌شود)',
-    debugUnavailable: 'در دسترس نیست',
-    helpTitle: 'راهنما',
-    helpSendPost:
-      'ارسال پست: در همین چت بنویسید — با صدای سول بازنویسی و پیش‌نمایش می‌شود، بعد منتشر می‌شود.',
-    helpApproveDrafts: 'تأیید درفت: /menu drafts — پیش‌نمایش، تأیید، رد.',
-    helpChangeMode: 'تغییر حالت/سقف: /menu schedule — auto، safe-auto، approval، paused.',
-    helpWindow: 'پنجره انتشار: ۰۷:۰۰ تا ۰۲:۰۰ تهران. سقف روزانه پیش‌فرض: ۱۵.',
-    helpWebPanel: 'پنل وب: در فاز ۳ می‌آید (همان صفحه‌های این پنل بات).',
-    callbackApprovalOn: 'تأیید روشن شد — هر پست اول پیش‌نمایش می‌خواهد.',
-    callbackApprovalOff: 'تأیید خاموش شد — درفت‌ها خودکار منتشر می‌شوند.',
-    callbackDraftApproved: 'درفت تأیید شد — در صف انتشار قرار گرفت.',
-    callbackDraftAlreadyApproved: 'درفت همین حالا تأیید است — دوباره در صف قرار گرفت.',
-    callbackDraftRejected: 'درفت رد شد.',
-    callbackDraftAlreadyRejected: 'درفت همین حالا رد شده است.',
-    callbackDraftNotReady: 'این درفت دیگر منتظر نیست — چیزی تغییر نکرد.',
-    callbackDraftNotFound: 'درفت پیدا نشد.',
-    callbackDraftReevaluateUnavailable:
-      'ارزیابی دوباره هنوز در دسترس نیست — فیکس پل مالک این مسیر است.',
-    callbackTestAiUnavailable: 'تست هوش مصنوعی هنوز در دسترس نیست — پروب موتور وجود ندارد.',
-    callbackClearQueueDone: (applied, skipped) =>
-      `صف خالی شد: ${applied} لغو شد${skipped > 0 ? `، ${skipped} رد شد` : ''}.`,
-    callbackClearQueueEmpty: 'صف همین حالا خالی است.',
-    callbackPausedCannotApprove: 'حالت paused است — اول حالت را عوض کنید.',
-    callbackNoDestination: 'مقصد انتشار پیکربندی نشده است.',
-    callbackEnqueueFailed: 'تأیید شد، ولی صف رد کرد — دوباره روی تأیید بزنید.',
-    callbackInboundUnavailable: 'تأییدیه‌های ورودی در حال حاضر در دسترس نیست.',
-    callbackReviewUnavailable: 'پیش‌نمایش درفت در حال حاضر در دسترس نیست.',
-    backButton: '‹ بازگشت',
-    callbackInvalidToken: 'این دکمه دیگر معتبر نیست.',
-    callbackPermissionDenied:
-      'دسترسی رد شد: فقط مالک و سردبیر ارشد می‌توانند تنظیمات انتشار را عوض کنند.',
-    callbackNoChange: 'چیزی تغییر نکرد — تنظیم همین حالا همین مقدار را داشت.',
-    callbackModeSet: {
-      auto: 'حالت روی auto تنظیم شد.',
-      'safe-auto': 'حالت روی safe-auto تنظیم شد.',
-      approval: 'حالت روی approval تنظیم شد.',
-      paused: 'حالت روی paused تنظیم شد. هیچ‌چیز منتشر نمی‌شود.',
-    },
-    callbackCapSet: (cap, effectiveFrom) => `سقف روزانه از ${effectiveFrom} روی ${cap} تنظیم شد.`,
-    callbackCapNoChange: (cap) => `سقف روزانه همین حالا ${cap} است.`,
-    callbackEventOn: 'حالت ایونت روشن شد — سقف روزانه برداشته شد.',
-    callbackEventOff: 'حالت ایونت خاموش شد.',
-    callbackPostMgmtUnavailable: 'مدیریت پست در حال حاضر در دسترس نیست.',
-    callbackPinned: 'پست پین شد.',
-    callbackAlreadyPinned: 'این پست همین حالا پین است.',
-    callbackPinFailed: 'پین ناموفق بود — پست پین نشد.',
-    callbackUnpinned: 'پین پست برداشته شد.',
-    callbackNotPinned: 'این پست پین نیست.',
-    callbackDeleted: 'پست حذف شد.',
-    callbackDeleteFailed: 'حذف ناموفق بود — پست حذف نشد.',
-    callbackEditStarted: 'ادیت شروع شد — متن جدید را همین حالا بفرستید.',
-    callbackEditDone: 'پست ویرایش شد.',
-    callbackEditFailed: 'ادیت ناموفق بود — پست تغییر نکرد.',
-    callbackEditFailedRetryable:
-      'ادیت فعلاً ناموفق بود — متن جدید را دوباره بفرستید تا دوباره تلاش شود.',
-    callbackEditInvalidText: 'متن جدید باید ۱ تا ۴۰۹۶ کاراکتر باشد.',
-    callbackAutoPinOn: 'پین خودکار P0 روشن شد — خبر خیلی بزرگ خودش پین می‌شود.',
-    callbackAutoPinOff: 'پین خودکار P0 خاموش شد.',
-    callbackRetentionOn: 'نگهداری روشن شد.',
-    callbackRetentionOff: 'نگهداری خاموش شد.',
+    adminsManageOffNote: 'مدیریت ادمین خاموش است — فقط‌خواندنی.',
+    adminsAddButton: '➕ افزودن ادمین',
+    adminsAddPointer: 'از /admins add <ID> <role> استفاده کنید.',
+    adminsInactiveSuffix: ' · غیرفعال',
+    adminsYouSuffix: ' (شما)',
+    debugTitle: '🔍 وضعیت',
+    debugWorkerLine: (version, commit, schema) =>
+      `ورکر: ${version ?? '—'} · ${commit ?? '—'} · اسکیما ${schema === null ? '—' : String(schema)}`,
+    debugWebhookLine: 'وب‌هوک: سالم',
+    debugD1Line: (stories, drafts, items) =>
+      `دیتابیس: استوری ${stories} · درفت ${drafts} · آیتم ${items}`,
+    debugFlagsLine: (panelOn, failoverOn, imageOn) =>
+      `فلگ‌ها: پنل ${panelOn ? 'روشن' : 'خاموش'} · فیل‌اور ${failoverOn ? 'روشن' : 'خاموش'} · تصویر ${imageOn ? 'روشن' : 'خاموش'}`,
+    helpTitle: '❓ راهنما',
+    helpSendPost: 'ارسال پست: در همین چت بنویسید.',
+    helpApproveDrafts: 'تأیید درفت: /menu drafts.',
+    helpChangeMode: 'تغییر حالت/سقف: /menu schedule.',
+    helpWindowLine: (cap) => `پنجره: ۰۷:۰۰ تا ۰۲:۰۰ تهران · سقف: ${cap}.`,
+    helpWebPanel: 'پنل وب: فاز ۳.',
+    readyTitle: '📅 آمادهٔ انتشار',
+    readyNextTickLine: '⏰ تیک بعدی پل: حدود ۵ دقیقه',
+    readyCancelButton: '❌ لغو',
+    readySendButton: '🚀 ارسال فوری',
+    readySentButton: '🚀 ارسال شد',
+    readyPublishButton: '✅ انتشار',
+    readyRejectButton: '❌ رد',
+    readyCancelledTitle: '🚫 لغو شد',
+    readyRejectedTitle: '🚫 رد شد',
+    readyDryRunTitle: '🧪 تست خشک',
+    readyPublishedTitle: '✅ منتشر شد',
+    readyPublishedLine: (time, messageId, publicationId) =>
+      `${time} · #${messageId} · ${publicationId}`,
+    callbackSaved: '✅ ذخیره شد',
+    callbackUpdated: '✅ به‌روز شد',
+    callbackBotOn: '🟢 بات روشن',
+    callbackBotOff: '🔴 بات خاموش',
+    callbackDraftApproved: '✅ تأیید شد',
+    callbackDraftRejected: '🚫 رد شد',
+    callbackDraftNotReady: '⚠️ آماده نیست',
+    callbackDraftNotFound: '⚠️ پیدا نشد',
+    callbackReevaluateSaved: '✅ ذخیره شد',
+    callbackReevaluateUnchanged: '⚠️ بدون تغییر',
+    callbackTestAiUnavailable: '⚠️ در دسترس نیست',
+    callbackForceTickUnavailable: '⚠️ در دسترس نیست',
+    callbackClearQueueDone: '✅ خالی شد',
+    callbackClearQueueEmpty: '✅ خالی است',
+    callbackPausedCannotApprove: '⚠️ متوقف است',
+    callbackNoDestination: '⚠️ مقصد نیست',
+    callbackEnqueueFailed: '⚠️ صف رد کرد',
+    callbackReviewUnavailable: '⚠️ در دسترس نیست',
+    callbackInvalidToken: '⚠️ دکمه نامعتبر',
+    callbackPermissionDenied: '🚫 دسترسی رد شد',
+    callbackNoChange: '⚠️ بدون تغییر',
+    callbackPostMgmtUnavailable: '⚠️ در دسترس نیست',
+    callbackPinned: '✅ پین شد',
+    callbackUnpinned: '✅ آنپین شد',
+    callbackPinFailed: '⚠️ پین ناموفق',
+    callbackNotPinned: '⚠️ پین نیست',
+    callbackDeleted: '✅ حذف شد',
+    callbackDeleteFailed: '⚠️ حذف ناموفق',
+    callbackEditDone: '✅ ویرایش شد',
+    callbackEditFailed: '⚠️ ویرایش ناموفق',
+    callbackEditFailedRetryable: '⚠️ دوباره تلاش کن',
+    callbackEditInvalidText: '⚠️ متن نامعتبر',
+    callbackNoChangeAutoPin: '⚠️ بدون تغییر',
+    callbackManualNoDrafts: '❌ درفت آماده‌ای نیست',
+    callbackManualNoItems: (provider) => `❌ آیتمی از ${provider} نیست`,
+    callbackManualPublished: (provider) => `✅ ${provider} منتشر شد!`,
+    callbackManualQueued: '⚠️ در صف ماند',
+    callbackManualPreviewSent: '✅ پیش‌نمایش رفت',
+    callbackReadySent: '🚀 ارسال شد',
+    callbackReadyCancelled: '🚫 لغو شد',
+    callbackReadyAlreadyProcessed: '⚠️ پردازش شده',
+    callbackReadyCapReached: '⚠️ سقف پر شد',
+    callbackReadySendFailed: '⚠️ ارسال ناموفق',
+    callbackReadySendUncertain: '⚠️ ارسال نامشخص',
+    callbackReadyNotFound: '⚠️ پیدا نشد',
+    callbackReadyUnavailable: '⚠️ در دسترس نیست',
+    callbackProviderToggled: '✅ ذخیره شد',
   },
 };

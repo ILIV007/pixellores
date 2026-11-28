@@ -76,6 +76,17 @@ import {
 } from '../../../application/inbound/inbound-pipeline-service';
 import { createAdminManageService } from '../../../application/admin-manage/admin-manage-service';
 import { createAdminPanelService } from '../../../application/admin-panel/admin-panel-service';
+import { createReadyPostService } from '../../../application/admin-panel/ready-post-service';
+import { mintPanelToken } from '../../../application/admin-panel/panel-tokens';
+import {
+  createBotApiPublicationTransport,
+  createPublicationScheduler,
+  createStoriesPolicyContextProvider,
+} from '../../../application/publishing/scheduler';
+import { createMediaAssetStore } from '../../../adapters/db/media-asset-store';
+import { createAdminUiLanguageStore } from '../../../adapters/db/admin-ui-language-store';
+import { createWorkersAiImageAdapter } from '../../../adapters/ai/image/workers-ai-image-adapter';
+import { createImageGenerationService } from '../../../application/ai/image-generation-service';
 import { createPostManagementService } from '../../../application/publishing/post-management-service';
 import { createAuthorizationService } from '../../../admin/authorization';
 import { createCommandRouter } from '../../../admin/command-router';
@@ -396,6 +407,63 @@ export async function handleTelegramWebhook(
         })
       : undefined;
 
+  // ADR-0085 — the webhook's scheduler handle for the panel's explicit
+  // taps (draft Publish, Manual trigger, READY Send Now): the SAME
+  // factory the cron tick uses, the SAME transport adapter
+  // (`createBotApiPublicationTransport`), the SAME media ledger and
+  // image service — only the send gate differs: `sendGate.enabled`
+  // stays FALSE here (publishOne only; the scan is never called from
+  // the webhook, so no tick can fire from a callback). Wired ONLY
+  // while the panel gate is ON and a target channel AND a Bot API
+  // client exist; otherwise the panel's publish ops answer honestly
+  // that publishing is unavailable and write nothing.
+  const ownerTelegramId = phase2.config.ownerTelegramId;
+  const webhookScheduler =
+    panelEnabled && phase2.config.targetChannel !== undefined && botApi !== undefined
+      ? createPublicationScheduler({
+          executor,
+          destination: phase2.config.targetChannel,
+          transport: createBotApiPublicationTransport(botApi),
+          mediaAssets: createMediaAssetStore(executor),
+          imageGeneration:
+            aiFlags.config.AI_IMAGE_ENABLED && env.AI !== undefined
+              ? createImageGenerationService({
+                  executor,
+                  clock: systemClock,
+                  logger: ctx.logger,
+                  port: createWorkersAiImageAdapter(env.AI),
+                  config: { imageEnabled: true, bindingPresent: true },
+                })
+              : undefined,
+          sendGate: { enabled: false },
+          contextProvider: createStoriesPolicyContextProvider(executor),
+          clock: systemClock,
+          logger: ctx.logger,
+        })
+      : undefined;
+
+  // ADR-0085 — the READY-post sender for the panel's `ready_post`
+  // results (Manual trigger in approval mode, Manual dry run). Wired
+  // ONLY while the panel gate is ON and the owner id + Bot API client
+  // exist; the token minter is the panel's own (`mintPanelToken`) —
+  // the READY buttons are owner-bound panel tokens (10-min TTL).
+  const readyPost =
+    panelEnabled && botApi !== undefined && ownerTelegramId !== undefined
+      ? createReadyPostService({
+          executor,
+          ownerChatId: ownerTelegramId,
+          ownerTelegramId,
+          botApi,
+          logger: ctx.logger,
+          mintToken: (input) => mintPanelToken(executor, ownerTelegramId, input),
+        })
+      : undefined;
+
+  // ADR-0085 — the fenced UI-language save the panel's `set_language`
+  // op calls (the ADR-0035 closure over the language store). Built
+  // once here; the ingress builds its own for the /language command.
+  const adminUiLanguageStore = createAdminUiLanguageStore(executor);
+
   const inboundPipeline = createInboundPipelineService({
     executor,
     clock: systemClock,
@@ -577,8 +645,17 @@ export async function handleTelegramWebhook(
             geminiApiKeyPresent: env.GEMINI_API_KEY !== undefined,
             geminiEnabled: aiFlags.config.AI_GEMINI_ENABLED,
           },
+          // ADR-0085 — the owner's explicit taps publish through the
+          // webhook scheduler's `publishOne` (claim-protected, cap +
+          // evidence heal inside); the UI-language save is the fenced
+          // ADR-0035 closure over the language store.
+          publisher: webhookScheduler,
+          setUiLanguage: (input) => adminUiLanguageStore.savePreference(input),
         })
       : undefined,
+    // ADR-0085 — the READY-post sender for the panel's `ready_post`
+    // results (Manual trigger in approval mode, Manual dry run).
+    readyPost,
     // Slice 6: the in-place edit capture is consumed by the ingress
     // (a text message completes an open edit instead of starting a
     // new admin post). Wired ONLY while the panel gate is ON.

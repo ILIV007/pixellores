@@ -11,7 +11,10 @@
  * (blueprint admin map).
  *
  * Command behavior:
- * - Allowlist: /start, /help, /status, /version, /language.
+ * - Allowlist: /start, /help, /status, /version, /language. The panel
+ *   adds /menu (+ /providers, /stats, /health shortcuts) behind its own
+ *   fail-closed flag, and /start opens the panel welcome while that
+ *   flag is ON (ADR-0085).
  * - ADMIN UI LANGUAGE (v1.2.5, ADR-0034): every response is rendered in the
  *   SENDER's persisted admin UI language (`uiLanguage` argument; English is
  *   the DEFAULT — the ingress resolves it from the durable per-admin
@@ -143,7 +146,20 @@ export type NoopReason =
 export type DenialReason = 'unauthorized' | 'insufficient_permission';
 
 export type TelegramAction =
-  | { readonly type: 'send_message'; readonly chatId: number; readonly text: TelegramSafeHtml }
+  | {
+      readonly type: 'send_message';
+      readonly chatId: number;
+      readonly text: TelegramSafeHtml;
+      /**
+       * ADR-0085 — optional inline keyboard, passed to sendSafely.
+       * (Inline shape on purpose — the router never imports a service
+       * type for one button row.)
+       */
+      readonly buttons?: readonly (readonly {
+        readonly text: string;
+        readonly callbackData: string;
+      }[])[];
+    }
   | { readonly type: 'answer_callback'; readonly callbackQueryId: string }
   | { readonly type: 'noop'; readonly reason: NoopReason }
   | {
@@ -223,6 +239,16 @@ export type TelegramAction =
        * answer-only paths ignore it.
        */
       readonly chatId?: number;
+      /**
+       * ADR-0085 — the callback message's own metadata, threaded for
+       * the panel: `messageId` is the READY message the panel edits
+       * in place; (`messageDateMs`, `messageId`, `updateId`) is the
+       * ADR-0035 ordering fence for `set_language`. Absent when the
+       * update carried no message (the panel falls back honestly).
+       */
+      readonly messageId?: number;
+      readonly messageDateMs?: number;
+      readonly updateId?: number;
     }
   | {
       /**
@@ -464,6 +490,19 @@ export type TelegramAction =
     }
   | {
       /**
+       * ADR-0085 — the rebuilt /start (Fredy single-message welcome).
+       * The router has already gated: the fail-closed panel flag ON +
+       * authorized + private chat + fresh message. Flag OFF keeps the
+       * exact legacy 3-liner (the `respond('start')` path below).
+       */
+      readonly type: 'panel_start';
+      readonly chatId: number;
+      readonly telegramUserId: number;
+      readonly role: AdminRole;
+      readonly uiLanguage: AdminUiLanguage;
+    }
+  | {
+      /**
        * Slice 3 — the admin panel main screen (`/menu`). The router has
        * already gated: the fail-closed flag ON + authorized + private chat
        * + fresh message. Viewing is open to every authorized admin; the
@@ -667,6 +706,7 @@ function helpResponse(
   storyLine: string | null,
   adminsLine: string | null,
   panelLine: string | null,
+  roleLine: string | null,
 ): TelegramSafeHtml {
   const s = ADMIN_UI_STRINGS[ui];
   return composeTelegramHtml([
@@ -687,6 +727,9 @@ function helpResponse(
     // Slice 3: advertised ONLY when the panel gate is ON (the caller
     // passes null otherwise) — every authorized admin may view the panel.
     ...(panelLine !== null ? [escapeTelegramHtml(panelLine)] : []),
+    // ADR-0085: the role line — `🎫 Your role: …` for an admin,
+    // `🎫 You are not an admin.` for anyone else.
+    ...(roleLine !== null ? [escapeTelegramHtml(roleLine)] : []),
   ]);
 }
 
@@ -754,6 +797,7 @@ export function createCommandRouter(context: CommandRouteContext): CommandRouter
     storyHelpLine: string | null = null,
     adminsHelpLine: string | null = null,
     panelHelpLine: string | null = null,
+    roleLine: string | null = null,
   ): TelegramSafeHtml {
     switch (command) {
       case 'start':
@@ -766,6 +810,7 @@ export function createCommandRouter(context: CommandRouteContext): CommandRouter
           storyHelpLine,
           adminsHelpLine,
           panelHelpLine,
+          roleLine,
         );
       case 'status':
         return statusResponse(ui, applicationVersion);
@@ -822,6 +867,13 @@ export function createCommandRouter(context: CommandRouteContext): CommandRouter
           uiLanguage: uiLanguage ?? DEFAULT_ADMIN_UI_LANGUAGE,
           token: callback.token,
           ...(update.callbackChatId !== undefined ? { chatId: update.callbackChatId } : {}),
+          ...(update.callbackMessageId !== undefined
+            ? { messageId: update.callbackMessageId }
+            : {}),
+          ...(update.callbackMessageDate !== undefined
+            ? { messageDateMs: update.callbackMessageDate * 1000 }
+            : {}),
+          updateId: update.updateId,
         };
       }
       // ---- R1.20-R admin post callbacks --------------------------------
@@ -1510,6 +1562,57 @@ export function createCommandRouter(context: CommandRouteContext): CommandRouter
       }
     }
 
+    // ---- ADR-0085 panel screen shortcuts (`/providers` `/stats` `/health`) --
+    // No-arg-only aliases for `panel_screen` (providers/stats/debug), with
+    // the SAME gating as `/menu`. While the flag is OFF they fall through
+    // to the unknown-command noop, exactly like `/menu`.
+    const PANEL_SCREEN_COMMANDS: Readonly<Record<string, Exclude<PanelScreen, 'main'>>> = {
+      providers: 'providers',
+      stats: 'stats',
+      health: 'debug',
+    };
+    const panelScreenCommand = PANEL_SCREEN_COMMANDS[command];
+    if (panelScreenCommand !== undefined) {
+      if (!panelEnabled) {
+        return { type: 'noop', reason: 'command_not_allowlisted' };
+      }
+      if (actor.kind === 'unauthorized') {
+        if (chatId === undefined) {
+          return { type: 'noop', reason: 'unroutable_message' };
+        }
+        return { type: 'denied', chatId, reason: 'unauthorized', text: denialText() };
+      }
+      const panelUi = uiLanguage ?? DEFAULT_ADMIN_UI_LANGUAGE;
+      if (update.chatType !== 'private') {
+        return { type: 'noop', reason: 'menu_not_private_chat' };
+      }
+      if (update.kind !== 'message') {
+        return { type: 'noop', reason: 'menu_edited_message' };
+      }
+      if (chatId === undefined || update.fromUserId === undefined) {
+        return { type: 'noop', reason: 'unroutable_message' };
+      }
+      const remainder = commandRemainder(update.text);
+      if (
+        remainder.kind === 'malformed' ||
+        (remainder.kind === 'remainder' && remainder.text.trim() !== '')
+      ) {
+        return {
+          type: 'send_message',
+          chatId,
+          text: escapeTelegramHtml(ADMIN_PANEL_STRINGS[panelUi].invalidUsage),
+        };
+      }
+      return {
+        type: 'panel_screen',
+        chatId,
+        telegramUserId: update.fromUserId,
+        role: actor.role,
+        uiLanguage: panelUi,
+        screen: panelScreenCommand,
+      };
+    }
+
     // ---- Slice 3 admin panel (`/menu`) ----------------------------------
     // Gated by its OWN fail-closed flag; while OFF the command falls
     // through to the SAME unknown-command noop — zero feedback and ZERO
@@ -1576,9 +1679,79 @@ export function createCommandRouter(context: CommandRouteContext): CommandRouter
       }
     }
 
+    // ---- ADR-0085 rebuilt `/start` --------------------------------------
+    // While the panel flag is ON, an authorized admin's fresh private
+    // /start opens the panel welcome (panel_start). Every other case —
+    // flag OFF, unauthorized, group, edited — falls through to the exact
+    // legacy 3-liner below (flag OFF keeps it byte-identical).
+    if (
+      command === 'start' &&
+      panelEnabled &&
+      actor.kind !== 'unauthorized' &&
+      update.chatType === 'private' &&
+      update.kind === 'message' &&
+      chatId !== undefined &&
+      update.fromUserId !== undefined
+    ) {
+      return {
+        type: 'panel_start',
+        chatId,
+        telegramUserId: update.fromUserId,
+        role: actor.role,
+        uiLanguage: uiLanguage ?? DEFAULT_ADMIN_UI_LANGUAGE,
+      };
+    }
+
     if (!isInitialAdminCommand(command)) {
       // Ignored for every sender — no feedback for command probing.
       return { type: 'noop', reason: 'command_not_allowlisted' };
+    }
+    // ADR-0085 — /help answers ANYONE (design §2): the flat list + the
+    // role line (`🎫 Your role: …` for an admin, `🎫 You are not an
+    // admin.` otherwise). The /menu line stays gated to authorized
+    // admins; the other gated lines stay permission-gated. Every other
+    // initial command keeps the unauthorized denial below.
+    if (command === 'help') {
+      if (chatId === undefined) {
+        return { type: 'noop', reason: 'unroutable_message' };
+      }
+      const ui = uiLanguage ?? DEFAULT_ADMIN_UI_LANGUAGE;
+      const authorized = actor.kind !== 'unauthorized';
+      const roleLine = authorized
+        ? `${ADMIN_UI_STRINGS[ui].helpYourRolePrefix} ${actor.role}`
+        : ADMIN_UI_STRINGS[ui].helpNotAdmin;
+      const draftsHelpLine =
+        authorized && reviewEnabled && roleHasPermission(actor.role, 'draft.view')
+          ? ADMIN_REVIEW_STRINGS[ui].helpDraftsLine
+          : null;
+      const queueHelpLine =
+        authorized && queueEnabled && roleHasPermission(actor.role, 'publication.view')
+          ? ADMIN_QUEUE_STRINGS[ui].helpQueueLine
+          : null;
+      const storyHelpLine =
+        authorized && storyEnabled && roleHasPermission(actor.role, 'story.view')
+          ? ADMIN_STORY_STRINGS[ui].helpStoryLine
+          : null;
+      const adminsHelpLine =
+        authorized && adminManageEnabled && roleHasPermission(actor.role, 'admin.manage')
+          ? ADMIN_MANAGE_STRINGS[ui].helpAdminsLine
+          : null;
+      const panelHelpLine =
+        authorized && panelEnabled ? ADMIN_PANEL_STRINGS[ui].helpMenuLine : null;
+      return {
+        type: 'send_message',
+        chatId,
+        text: respond(
+          'help',
+          ui,
+          draftsHelpLine,
+          queueHelpLine,
+          storyHelpLine,
+          adminsHelpLine,
+          panelHelpLine,
+          roleLine,
+        ),
+      };
     }
     if (actor.kind === 'unauthorized') {
       if (chatId === undefined) {

@@ -10,6 +10,7 @@
  *   `/menu drafts`    drafts & queue screen (combined panel §5)
  *   `/menu posts`     channel-post housekeeping screen (slice 6)
  *   `/menu manual`    manual-post screen (combined panel §7)
+ *   `/menu providers` providers screen (panel v2 §10)
  *   `/menu ai`        AI & Soul screen (combined panel §8)
  *   `/menu settings`  settings screen (combined panel §9)
  *   `/menu stats`     stats screen (combined panel §10)
@@ -39,6 +40,7 @@ const MENU_SCREENS: readonly string[] = [
   'drafts',
   'posts',
   'manual',
+  'providers',
   'ai',
   'settings',
   'stats',
