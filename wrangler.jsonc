@@ -263,7 +263,7 @@
         // on preview until the v2 rebuild ships. Local default above
         // stays "false". ADMIN_MANAGE_ENABLED stays "false" (slice 2
         // untouched).
-        "ADMIN_PANEL_ENABLED": "false",
+        "ADMIN_PANEL_ENABLED": "true",
         // ADR-0081 site admin panel gate ships DISABLED on preview too:
         // the web panel is built and tested in this PR, enabling is a
         // separate flag-flip PR after the deploy.
