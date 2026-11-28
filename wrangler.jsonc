@@ -267,7 +267,7 @@
         // ADR-0081 site admin panel gate ships DISABLED on preview too:
         // the web panel is built and tested in this PR, enabling is a
         // separate flag-flip PR after the deploy.
-        "ADMIN_WEB_PANEL_ENABLED": "false",
+        "ADMIN_WEB_PANEL_ENABLED": "true",
         // ADR-0073 inbound AI-admin gates: owner-authorized Preview
         // enablement (owner order 2026-11-27 23:39 Tehran) — the
         // owner-send-post flow (inbound pipeline + admin-post capture)
