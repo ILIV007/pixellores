@@ -94,7 +94,9 @@ describe('allowlist behavior', () => {
 
 describe('authorization outcomes', () => {
   it('denies unauthorized senders of allowlisted commands with the minimal ENGLISH denial', () => {
-    for (const command of ['start', 'help', 'status', 'version', 'language'] as const) {
+    // ADR-0085: /help answers ANYONE (flat list + role line) — it is no
+    // longer in the denial loop; its own test below pins the public shape.
+    for (const command of ['start', 'status', 'version', 'language'] as const) {
       const action = router.route(message({ command, text: `/${command}` }), UNAUTHORIZED);
       expect(action.type).toBe('denied');
       if (action.type === 'denied') {
@@ -104,6 +106,14 @@ describe('authorization outcomes', () => {
         expect(action.text).toBe('Access denied.');
       }
     }
+  });
+
+  it('answers /help to anyone: the flat list + the not-an-admin role line, never the /menu line', () => {
+    const action = asSent(router.route(message({ command: 'help', text: '/help' }), UNAUTHORIZED));
+    expect(action.chatId).toBe(555);
+    expect(action.text).toContain('Commands');
+    expect(action.text).toContain('You are not an admin.');
+    expect(action.text).not.toContain('/menu');
   });
 
   it('gives no feedback to unauthorized probing of non-allowlisted commands', () => {

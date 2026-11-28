@@ -166,6 +166,18 @@ export type AutoPublishBridgeReport =
       readonly approved: number;
       /** Publication rows newly created. */
       readonly enqueued: number;
+      /**
+       * ADR-0085 — the publications created THIS pass (publicationId +
+       * draftId), in creation order. The cron's READY-post sender
+       * consumes exactly these rows: a post enqueued here is previewed
+       * once, immediately, and never again (no retry, no new tables —
+       * the publication still publishes on the next tick if the
+       * preview send fails).
+       */
+      readonly enqueuedPublications: readonly {
+        readonly publicationId: string;
+        readonly draftId: string;
+      }[];
       /** Drafts whose publication row already existed. */
       readonly duplicates: number;
       /** Drafts the gate sent to human review (left `ready`). */
@@ -307,6 +319,7 @@ export async function bridgeReadyDrafts(input: {
   }
   let approved = 0;
   let enqueued = 0;
+  const enqueuedPublications: { publicationId: string; draftId: string }[] = [];
   let duplicates = 0;
   let requiresReview = 0;
   let refused = 0;
@@ -571,6 +584,7 @@ export async function bridgeReadyDrafts(input: {
     });
     if (outcome.kind === 'created') {
       enqueued += 1;
+      enqueuedPublications.push({ publicationId: `pub:auto:${draft.id}`, draftId: draft.id });
     } else if (outcome.kind === 'duplicate') {
       duplicates += 1;
     } else {
@@ -585,6 +599,7 @@ export async function bridgeReadyDrafts(input: {
     scanned: drafts.length,
     approved,
     enqueued,
+    enqueuedPublications,
     duplicates,
     requiresReview,
     refused,

@@ -19,7 +19,6 @@ import {
   approveDraftForHumanPublication,
   rejectDraftForHumanPublication,
 } from '../../src/adapters/db/human-approval-store';
-import { createInboundApproval, recordPublishedPost } from '../../src/adapters/db/inbound-store';
 import {
   enqueuePublication,
   cancelPublicationById,
@@ -33,21 +32,20 @@ import { createDbExecutor } from '../../src/adapters/db/db-executor';
 import { fixedClock } from '../../src/shared/time/clock';
 
 /**
- * The combined admin panel (ADR-0075) over REAL workerd D1: the 14-screen
- * grammar, the Fredy-style dashboard (Approval toggle, Channel Edit as a
- * status line, owner-only Admins button), the Schedule screen + fenced
- * clear-queue, the Drafts queue with fenced human approve/reject (audit +
- * outbox enqueue + idempotency), the Manual Post screen with real inbound
- * approve/reject tokens, and the AI & Soul / Settings / Stats / Admins /
- * Debug / Help screens with their honest-unavailable paths. The ONLY
- * artificial pieces are the fixed test clock and the fake soul row.
+ * The combined admin panel (ADR-0075, rebuilt ADR-0085) over REAL workerd
+ * D1: the 14-screen grammar, the Fredy-style dashboard (Approval toggle,
+ * Channel Edit as a status line, owner-only Admins button), the Schedule
+ * screen + fenced clear-queue, the Drafts queue with fenced human
+ * approve/reject (audit + outbox enqueue + idempotency), the Manual Post
+ * screen with stock-based provider/category triggers + dry run, and the
+ * AI & Soul / Settings / Stats / Admins / Debug / Help screens with their
+ * honest-unavailable paths. The ONLY artificial pieces are the fixed test
+ * clock and the fake soul row.
  */
 
 const CHIEF_EDITOR_ID = 2000000001;
 const EDITOR_ID = 2000000002;
 const VIEWER_ID = 2000000004;
-
-const HOUR_MS = 60 * 60 * 1000;
 
 const CHANNEL = '@pixellores';
 
@@ -178,9 +176,9 @@ describe('the main dashboard (combined)', () => {
     const panel = buildPanel();
     const main = await panel.main({ telegramUserId: OWNER_ID, role: 'owner', uiLanguage: 'en' });
     expect(main.text).toContain('Mode: auto');
-    expect(main.text).toContain('Daily cap: 15');
+    expect(main.text).toContain('Today: 0 of 15');
     expect(main.text).toContain('Channel Edit:');
-    expect(main.text).toContain('always on (edits update the channel within 48h)');
+    expect(main.text).toContain('always on — edits update the channel in place');
     expect(main.buttons?.flat().some((b) => b.text.includes('Approval: OFF'))).toBe(true);
     // Channel Edit has NO toggle button — it is a status line, not a setting.
     expect(main.buttons?.flat().some((b) => b.text.includes('Channel Edit'))).toBe(false);
@@ -222,10 +220,13 @@ describe('the Approval toggle (design §2 row 5)', () => {
       uiLanguage: 'en',
       token: tokenFor(main, 'Approval: OFF'),
     });
-    expect(on).toEqual({
-      kind: 'answer',
-      callbackText: ADMIN_PANEL_STRINGS.en.callbackApprovalOn,
-    });
+    // v2: the toggle re-renders the main screen in place with the
+    // ✅ Saved toast (no approval-specific toast).
+    expect(on.kind).toBe('reply');
+    if (on.kind === 'reply') {
+      expect(on.toast).toBe(ADMIN_PANEL_STRINGS.en.callbackSaved);
+      expect(on.text).toContain('Mode: approval');
+    }
     const executor = createDbExecutor(env.DB);
     expect((await readPublishingSettings(executor)).mode).toBe('approval');
     const mainAfter = await panel.main({
@@ -240,10 +241,11 @@ describe('the Approval toggle (design §2 row 5)', () => {
       uiLanguage: 'en',
       token: tokenFor(mainAfter, 'Approval: ON'),
     });
-    expect(off).toEqual({
-      kind: 'answer',
-      callbackText: ADMIN_PANEL_STRINGS.en.callbackApprovalOff,
-    });
+    expect(off.kind).toBe('reply');
+    if (off.kind === 'reply') {
+      expect(off.toast).toBe(ADMIN_PANEL_STRINGS.en.callbackSaved);
+      expect(off.text).toContain('Mode: auto');
+    }
     expect((await readPublishingSettings(executor)).mode).toBe('auto');
   });
 
@@ -301,8 +303,8 @@ describe('the Schedule screen and clear queue (design §4)', () => {
     });
     expect(confirm.kind).toBe('reply');
     if (confirm.kind === 'reply') {
-      expect(confirm.text).toContain('Clear the publication queue?');
-      expect(confirm.text).toContain('The queue is already empty.');
+      expect(confirm.text).toContain('Clear the queue?');
+      expect(confirm.text).toContain('✅ Empty');
       expect(confirm.buttons).toBeUndefined();
     }
   });
@@ -351,12 +353,15 @@ describe('the Schedule screen and clear queue (design §4)', () => {
       telegramUserId: OWNER_ID,
       role: 'owner',
       uiLanguage: 'en',
-      token: tokenFor(confirm, 'Yes, clear queue'),
+      token: tokenFor(confirm, 'Yes, clear'),
     });
-    expect(done).toEqual({
-      kind: 'answer',
-      callbackText: ADMIN_PANEL_STRINGS.en.callbackClearQueueEmpty,
-    });
+    // v2: the drained confirm re-renders the schedule with the ✅ Empty
+    // toast (no dead confirm, no bare answer).
+    expect(done.kind).toBe('reply');
+    if (done.kind === 'reply') {
+      expect(done.toast).toBe(ADMIN_PANEL_STRINGS.en.callbackClearQueueEmpty);
+      expect(done.text).toContain('📅 Schedule');
+    }
   });
 
   it('cancels a due publication through the fenced disposition', async () => {
@@ -399,12 +404,14 @@ describe('the Schedule screen and clear queue (design §4)', () => {
         telegramUserId: OWNER_ID,
         role: 'owner',
         uiLanguage: 'en',
-        token: tokenFor(confirm, 'Yes, clear queue'),
+        token: tokenFor(confirm, 'Yes, clear'),
       });
-      expect(done).toEqual({
-        kind: 'answer',
-        callbackText: ADMIN_PANEL_STRINGS.en.callbackClearQueueDone(1, 0),
-      });
+      // v2: the clear re-renders the schedule with the ✅ Cleared toast.
+      expect(done.kind).toBe('reply');
+      if (done.kind === 'reply') {
+        expect(done.toast).toBe(ADMIN_PANEL_STRINGS.en.callbackClearQueueDone);
+        expect(done.text).toContain('📅 Schedule');
+      }
     }
     const row = await env.DB.prepare('SELECT status FROM publications WHERE id = ?')
       .bind('pub:clear:1')
@@ -436,7 +443,11 @@ describe('draft approve / reject (fenced, audited, idempotent)', () => {
     expect(detail.kind).toBe('reply');
     if (detail.kind === 'reply') {
       expect(detail.text).toContain('List me draft');
-      expect(detail.text).toContain('Draft preview is not available right now.');
+      // v2: the detail IS the preview — the seeded draft has no review
+      // render, so the fallback shows the fact-guard line + the honest
+      // ⚠️ Unavailable note (no fake "preview not available" copy).
+      expect(detail.text).toContain('Fact-guard: —');
+      expect(detail.text).toContain('⚠️ Unavailable');
       expect(detail.buttons?.flat().some((b) => b.text.includes('Approve'))).toBe(true);
       expect(detail.buttons?.flat().some((b) => b.text.includes('Reject'))).toBe(true);
     }
@@ -606,7 +617,7 @@ describe('draft approve / reject (fenced, audited, idempotent)', () => {
     expect(await auditCount('draft_rejected')).toBe(1);
   });
 
-  it('re-evaluate answers the honest-unavailable toast (the bridge owns that path)', async () => {
+  it('re-evaluate is real now (ADR-0085): the seeded draft is unchanged, stays ready', async () => {
     await seedReadyDraft('draft-reeval-1', 'Re-evaluate me draft');
     const panel = buildPanel();
     const drafts = await panel.screen({
@@ -623,15 +634,15 @@ describe('draft approve / reject (fenced, audited, idempotent)', () => {
     });
     expect(detail.kind).toBe('reply');
     if (detail.kind !== 'reply') return;
-    const unavailable = await panel.handleCallback({
+    const unchanged = await panel.handleCallback({
       telegramUserId: OWNER_ID,
       role: 'owner',
       uiLanguage: 'en',
       token: tokenFor(detail, 'Re-evaluate'),
     });
-    expect(unavailable).toEqual({
+    expect(unchanged).toEqual({
       kind: 'answer',
-      callbackText: ADMIN_PANEL_STRINGS.en.callbackDraftReevaluateUnavailable,
+      callbackText: ADMIN_PANEL_STRINGS.en.callbackReevaluateUnchanged,
     });
     expect(await draftStatus('draft-reeval-1')).toBe('ready');
   });
@@ -699,47 +710,8 @@ describe('the human approval store (fenced transitions)', () => {
   });
 });
 
-describe('the Manual Post screen (design §7)', () => {
-  it('says honestly when the inbound pipeline is not wired', async () => {
-    const panel = buildPanel({ inboundEnabled: false });
-    const manual = await panel.screen({
-      telegramUserId: OWNER_ID,
-      role: 'owner',
-      uiLanguage: 'en',
-      screen: 'manual',
-    });
-    expect(manual.text).toContain('Inbound approvals are not available right now.');
-    expect(manual.text).toContain('No owner posts yet.');
-  });
-
-  it('lists pending approvals with real inbound approve/reject buttons, plus recent posts', async () => {
-    const executor = createDbExecutor(env.DB);
-    await createInboundApproval(executor, {
-      id: 'inb-test-1',
-      sourceChatId: OWNER_ID,
-      sourceMessageId: 77,
-      sourceUpdateId: 1001,
-      createdByUserId: OWNER_ID,
-      contentJson: JSON.stringify({ parts: [{ text: 'Test owner post text' }] }),
-      fingerprint: 'f'.repeat(64),
-      category: 'news',
-      presentation: 'classic',
-      expiresAtMs: NOW + 6 * HOUR_MS,
-      nowMs: NOW,
-    });
-    await recordPublishedPost(executor, {
-      id: 'pub-post-1',
-      sourceChatId: OWNER_ID,
-      sourceMessageId: 78,
-      channelMessageIds: [1234],
-      kind: 'text',
-      mediaFileId: null,
-      category: 'news',
-      presentation: 'classic',
-      createdByUserId: OWNER_ID,
-      soulVersion: null,
-      nowMs: NOW,
-    });
+describe('the Manual Post screen (design §8)', () => {
+  it('shows the provider lanes, the 24 category triggers, and Dry run', async () => {
     const panel = buildPanel();
     const manual = await panel.screen({
       telegramUserId: OWNER_ID,
@@ -747,21 +719,77 @@ describe('the Manual Post screen (design §7)', () => {
       uiLanguage: 'en',
       screen: 'manual',
     });
-    expect(manual.text).toContain(
-      '#test-1 · news · classic · expires in 6h — Test owner post text',
-    );
-    expect(manual.text).toContain('#1234 · news · 2025-10-09');
+    expect(manual.text).toContain('Trigger an immediate post.');
+    expect(manual.text).toContain('─── By Provider ───');
+    expect(manual.text).toContain('─── By Category ───');
     const labels = manual.buttons?.flat().map((b) => b.text) ?? [];
-    expect(labels).toContain('✅ #test-1');
-    expect(labels).toContain('❌ #test-1');
-    // The tokens are real single-use tokens (the ingress dispatches them to
-    // the inbound service — the panel itself never consumes them).
-    expect(
-      manual.buttons
-        ?.flat()
-        .find((b) => b.text === '✅ #test-1')
-        ?.callbackData.startsWith('a:'),
-    ).toBe(true);
+    // No providers seeded — no provider rows; all 24 categories at 0.
+    expect(labels.some((label) => label.startsWith('📰'))).toBe(false);
+    expect(labels).toContain('Official News — 0 ready');
+    expect(labels).toContain('🧪 Dry run');
+    expect(labels).toContain('← Back');
+  });
+
+  it('a category trigger approves + enqueues the oldest ready draft (stock-based)', async () => {
+    await seedReadyDraft('draft-manual-1', 'Manual trigger draft');
+    const panel = buildPanel();
+    const manual = await panel.screen({
+      telegramUserId: OWNER_ID,
+      role: 'owner',
+      uiLanguage: 'en',
+      screen: 'manual',
+    });
+    expect(manual.text).toContain('─── By Category ───');
+    const labels = manual.buttons?.flat().map((b) => b.text) ?? [];
+    expect(labels).toContain('Official News — 1 ready');
+    const triggered = await panel.handleCallback({
+      telegramUserId: OWNER_ID,
+      role: 'owner',
+      uiLanguage: 'en',
+      token: tokenFor(manual, 'Official News'),
+    });
+    // No publisher is wired in this harness: the draft is approved +
+    // enqueued (pub:manual:…) and the honest answer is ⚠️ Queued — the
+    // tick (or a wired publishOne) sends it. Nothing is faked as sent.
+    expect(triggered).toEqual({
+      kind: 'answer',
+      callbackText: ADMIN_PANEL_STRINGS.en.callbackManualQueued,
+    });
+    expect(await draftStatus('draft-manual-1')).toBe('approved');
+    const pub = await env.DB.prepare('SELECT status FROM publications WHERE id = ?')
+      .bind('pub:manual:draft-manual-1')
+      .first<{ status: string }>();
+    expect(pub?.status).toBe('pending');
+  });
+
+  it('Dry run returns a ready_post result — preview, no publish, no queue', async () => {
+    await seedReadyDraft('draft-manual-2', 'Dry run draft');
+    const panel = buildPanel();
+    const manual = await panel.screen({
+      telegramUserId: OWNER_ID,
+      role: 'owner',
+      uiLanguage: 'en',
+      screen: 'manual',
+    });
+    const dryRun = await panel.handleCallback({
+      telegramUserId: OWNER_ID,
+      role: 'owner',
+      uiLanguage: 'en',
+      token: tokenFor(manual, 'Dry run'),
+    });
+    expect(dryRun).toEqual({
+      kind: 'ready_post',
+      publicationId: '',
+      draftId: 'draft-manual-2',
+      mode: 'auto',
+      dryRun: true,
+    });
+    // The draft is untouched — a dry run never approves or enqueues.
+    expect(await draftStatus('draft-manual-2')).toBe('ready');
+    const pubs = await env.DB.prepare('SELECT COUNT(*) AS n FROM publications').first<{
+      n: number;
+    }>();
+    expect(pubs?.n).toBe(0);
   });
 });
 
@@ -777,8 +805,8 @@ describe('AI & Soul / Settings / Stats / Admins / Debug / Help', () => {
     });
     expect(ai.text).toContain('Soul: v1 · current');
     expect(ai.text).toContain('Persona: The plague doctor of the dark room.');
-    expect(ai.text).toContain('Image generation: off');
-    expect(ai.text).toContain('Failover: off');
+    expect(ai.text).toContain('Image generation: OFF');
+    expect(ai.text).toContain('Failover: OFF · Backup token: not configured');
     const unavailable = await panel.handleCallback({
       telegramUserId: OWNER_ID,
       role: 'owner',
@@ -810,10 +838,11 @@ describe('AI & Soul / Settings / Stats / Admins / Debug / Help', () => {
       uiLanguage: 'en',
       screen: 'settings',
     });
-    expect(settings.text).toContain('Form #4 (approved 2026-11-22)');
+    expect(settings.text).toContain('Render form: #4');
     expect(settings.text).toContain('Fact-guard: strict (v1, digit folding)');
-    expect(settings.text).toContain('UI language: en');
-    expect(settings.text).toContain('Change it with /language (fa / en).');
+    expect(settings.text).toContain('UI language: English');
+    // v2: no /language hint line — the language picker is a button now.
+    expect(settings.text).toContain('Mode: auto · Daily cap: 15 · Event: off');
   });
 
   it('the Stats screen counts today, totals, and AI calls from D1', async () => {
@@ -828,13 +857,14 @@ describe('AI & Soul / Settings / Stats / Admins / Debug / Help', () => {
       uiLanguage: 'en',
       screen: 'stats',
     });
-    expect(stats.text).toContain('Published: 2 of 15');
-    expect(stats.text).toContain('Drafts: 1');
-    expect(stats.text).toContain('Version: 1.48.0');
+    expect(stats.text).toContain('📤 2 of 15');
+    expect(stats.text).toContain('Drafts 1');
+    expect(stats.text).toContain('1.48.0 · testcommit · schema 12 · live');
     expect(stats.text).toContain('Last published: none yet');
   });
 
   it('the Admins screen is owner-only: the list for the owner, a denial for a viewer', async () => {
+    // The beforeEach seeds owner + chief_editor + editor + viewer.
     const panel = buildPanel();
     const ownerAdmins = await panel.screen({
       telegramUserId: OWNER_ID,
@@ -842,7 +872,10 @@ describe('AI & Soul / Settings / Stats / Admins / Debug / Help', () => {
       uiLanguage: 'en',
       screen: 'admins',
     });
-    expect(ownerAdmins.text).toContain(String(OWNER_ID));
+    // v2: the owner row shows the name "Iliya", never the numeric id;
+    // other admins show their numeric id.
+    expect(ownerAdmins.text).toContain('Iliya');
+    expect(ownerAdmins.text).toContain('👑 Iliya — owner (You)');
     expect(ownerAdmins.text).toContain(String(CHIEF_EDITOR_ID));
     expect(ownerAdmins.text).toContain('Admin management is off');
     const viewerAdmins = await panel.screen({
@@ -864,12 +897,10 @@ describe('AI & Soul / Settings / Stats / Admins / Debug / Help', () => {
       uiLanguage: 'en',
       screen: 'debug',
     });
-    expect(debug.text).toContain('Version: 1.48.0');
-    expect(debug.text).toContain('Commit: testcommit');
-    expect(debug.text).toContain('Schema: 12');
-    expect(debug.text).toContain('AI_FAILOVER_ENABLED off');
-    expect(debug.text).toContain('ADMIN_POST_ENABLED ON');
-    expect(debug.text).toContain('Drafts: 1');
+    expect(debug.text).toContain('Worker: 1.48.0 · testcommit · schema 12');
+    expect(debug.text).toContain('Webhook: healthy');
+    expect(debug.text).toContain('Flags: panel ON · failover OFF · image OFF');
+    expect(debug.text).toContain('drafts 1');
   });
 
   it('the Help screen carries the short how-to', async () => {

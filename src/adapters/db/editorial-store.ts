@@ -216,6 +216,106 @@ export async function listReadyDrafts(
   return rows.rows;
 }
 
+/**
+ * ADR-0085 — the panel v2 manual trigger (By Category): the OLDEST ready
+ * draft of one story content type (bridge order — oldest first). One
+ * bounded query; an unclassifiable story never matches a type.
+ */
+export async function findOldestReadyDraftByContentType(
+  executor: DbExecutor,
+  input: { readonly contentType: string },
+): Promise<ReadyDraftRow | null> {
+  const row = await executor.first<ReadyDraftRow>({
+    sql: `SELECT d.id, d.story_id, d.document_json, d.created_at
+            FROM drafts d
+            JOIN stories s ON s.id = d.story_id
+           WHERE d.status = 'ready' AND s.content_type = ?
+           ORDER BY d.created_at ASC, d.id ASC
+           LIMIT 1`,
+    params: [input.contentType],
+  });
+  return row ?? null;
+}
+
+/**
+ * ADR-0085 — the panel v2 manual trigger (By Provider): the OLDEST ready
+ * draft attributed to one source through the ingestion linkage
+ * (`source_items → evidence → claims → stories → drafts` — the same
+ * linkage `listProvidersWithHealth` counts). A multi-source story
+ * matches EACH of its sources (attribution, not a partition).
+ */
+export async function findOldestReadyDraftBySource(
+  executor: DbExecutor,
+  input: { readonly sourceId: string },
+): Promise<ReadyDraftRow | null> {
+  const row = await executor.first<ReadyDraftRow>({
+    sql: `SELECT d.id, d.story_id, d.document_json, d.created_at
+            FROM drafts d
+            JOIN stories st ON st.id = d.story_id
+            JOIN claims c ON c.story_id = st.id
+            JOIN evidence e ON e.claim_id = c.id
+            JOIN source_items si ON si.id = e.source_item_id
+           WHERE d.status = 'ready' AND si.source_id = ?
+           ORDER BY d.created_at ASC, d.id ASC
+           LIMIT 1`,
+    params: [input.sourceId],
+  });
+  return row ?? null;
+}
+
+export interface StoryManualSourceRow {
+  readonly contentType: string;
+  readonly sourceId: string | null;
+  readonly sourceName: string | null;
+  readonly sourceItemId: string | null;
+  readonly canonicalUrl: string | null;
+}
+
+/**
+ * ADR-0085 — the manual-publish report's source line: the story's
+ * content type + its FIRST attributed source item (source name, item
+ * id, canonical URL) through the ingestion linkage (`claims →
+ * evidence → source_items → sources`). With `sourceId` the lookup is
+ * restricted to that provider (the manual By-Provider trigger's own
+ * item, never another source's). A story with no mapped source still
+ * returns its content type (the source fields are null — the report
+ * shows '—', never an invented URL).
+ */
+export async function findStorySourceForManual(
+  executor: DbExecutor,
+  input: { readonly storyId: string; readonly sourceId?: string },
+): Promise<StoryManualSourceRow | null> {
+  const row = await executor.first<{
+    readonly content_type: string;
+    readonly source_id: string | null;
+    readonly source_name: string | null;
+    readonly source_item_id: string | null;
+    readonly canonical_url: string | null;
+  }>({
+    sql: `SELECT st.content_type AS content_type, s.id AS source_id,
+                 s.name AS source_name, si.id AS source_item_id,
+                 si.canonical_url AS canonical_url
+            FROM stories st
+            LEFT JOIN claims c ON c.story_id = st.id AND c.claim_type = 'source_report'
+            LEFT JOIN evidence e ON e.claim_id = c.id
+            LEFT JOIN source_items si ON si.id = e.source_item_id
+            LEFT JOIN sources s ON s.id = si.source_id
+           WHERE st.id = ?${input.sourceId === undefined ? '' : ' AND si.source_id = ?'}
+           ORDER BY si.id ASC
+           LIMIT 1`,
+    params: input.sourceId === undefined ? [input.storyId] : [input.storyId, input.sourceId],
+  });
+  return row === null
+    ? null
+    : {
+        contentType: row.content_type,
+        sourceId: row.source_id,
+        sourceName: row.source_name,
+        sourceItemId: row.source_item_id,
+        canonicalUrl: row.canonical_url,
+      };
+}
+
 export interface DraftRow extends ReadyDraftRow {
   readonly status: string;
 }

@@ -381,6 +381,16 @@ describe('slice 9 — the wired autonomous chain', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejected: 0,
+      enqueuedPublications: [
+        {
+          publicationId: 'pub:auto:eddr_2c00aaf42a2fb18691f1fb8910c1ca71',
+          draftId: 'eddr_2c00aaf42a2fb18691f1fb8910c1ca71',
+        },
+        {
+          publicationId: 'pub:auto:eddr_bc203593293384d3671777ca9e1f5846',
+          draftId: 'eddr_bc203593293384d3671777ca9e1f5846',
+        },
+      ],
     });
     expect((await chain.listDrafts()).every((draft) => draft.status === 'auto_approved')).toBe(
       true,
@@ -541,6 +551,7 @@ describe('slice 9 — the wired autonomous chain', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejected: 0,
+      enqueuedPublications: [],
     });
     expect((await chain.listDrafts()).every((draft) => draft.status === 'ready')).toBe(true);
     const publications = await chain.executor.query<{ n: number }>({

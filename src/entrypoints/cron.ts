@@ -36,12 +36,24 @@ import { scheduleDueSources } from '../application/ingestion/scheduler';
 import { enqueueFreshSourceItems } from '../application/editorial/enqueue-fresh-items';
 import { bridgeReadyDrafts } from '../application/publishing/auto-publish-bridge';
 import {
+  createBotApiPublicationTransport,
   createPublicationScheduler,
   createStoriesPolicyContextProvider,
 } from '../application/publishing/scheduler';
+import {
+  createReadyPostService,
+  readyPublishedLine,
+} from '../application/admin-panel/ready-post-service';
+import { mintPanelToken } from '../application/admin-panel/panel-tokens';
+import { ADMIN_PANEL_STRINGS } from '../admin/panel-strings';
+import { DEFAULT_ADMIN_UI_LANGUAGE } from '../admin/ui-language';
+import { createAdminUiLanguageStore } from '../adapters/db/admin-ui-language-store';
+import { listPublicationMessages } from '../adapters/db/publication-outbox-store';
+import { composeTelegramHtml, escapeTelegramHtml, telegramBold } from '../admin/telegram-html';
 import { readExplicitPublishMode } from '../adapters/db/publishing-settings-store';
 import { createMediaAssetStore } from '../adapters/db/media-asset-store';
 import { parseTelegramPhase2Config } from '../shared/config/phase2';
+import { parseAdminReviewConfig } from '../shared/config/phase9';
 import { parseAiConfig } from '../shared/config/phase6';
 import { createWorkersAiImageAdapter } from '../adapters/ai/image/workers-ai-image-adapter';
 import { createImageGenerationService } from '../application/ai/image-generation-service';
@@ -49,7 +61,7 @@ import { createBotApiClient } from '../adapters/telegram/bot-api-client';
 import { createConnectorRegistry } from '../connectors/registry';
 import { createDbExecutor } from '../adapters/db/db-executor';
 import { systemClock } from '../shared/time/clock';
-import type { RichTextEnvelope } from '../domain/telegram/rich-text-envelope';
+import { tehranTimeHHMM } from '../shared/time/tehran-day';
 import type { PublishMode } from '../domain/publishing/publishing-settings';
 
 export async function handleScheduled(
@@ -187,6 +199,12 @@ export async function handleScheduled(
   if (destination === undefined) {
     logger.warn('cron.auto_publish_skipped', { reason: 'target_channel_missing' });
   } else {
+    // ADR-0085 — the publications created THIS pass, for the READY-post
+    // sender below (Link 4.5): only this pass's rows are previewed, once.
+    let bridgedPublications: readonly {
+      readonly publicationId: string;
+      readonly draftId: string;
+    }[] = [];
     try {
       const bridged = await bridgeReadyDrafts({
         executor,
@@ -200,6 +218,7 @@ export async function handleScheduled(
         logger,
       });
       if (bridged.kind === 'bridged') {
+        bridgedPublications = bridged.enqueuedPublications;
         logger.info('cron.auto_publish_bridged', {
           scanned: bridged.scanned,
           approved: bridged.approved,
@@ -220,6 +239,54 @@ export async function handleScheduled(
       }
     } catch {
       logger.warn('cron.auto_publish_bridge_failed', { errorCode: 'internal_error' });
+    }
+
+    // Link 4.5 (ADR-0085) — the READY-post sender: every publication the
+    // bridge created THIS pass is previewed to the owner's PV (rendered
+    // draft + Send Now / Cancel) BEFORE the scan below publishes it.
+    // At-most-once, no retry, no new tables; a failed preview is a
+    // logged warn — the publication still publishes on the scan. Gated
+    // on the panel flag (the preview exists only for the panel's owner);
+    // in approval mode the bridge enqueues nothing, so this is a no-op
+    // there by construction.
+    if (bridgedPublications.length > 0) {
+      try {
+        const panelEnabled = parseAdminReviewConfig(env as Readonly<Record<string, unknown>>).config
+          .panelEnabled;
+        const phase2 = parseTelegramPhase2Config(env as Readonly<Record<string, unknown>>);
+        const ownerTelegramId = phase2.config?.ownerTelegramId;
+        const botToken = phase2BotToken(env);
+        if (panelEnabled && ownerTelegramId !== undefined && botToken !== undefined) {
+          const botApi = createBotApiClient({ botToken, logger });
+          const preference =
+            await createAdminUiLanguageStore(executor).findPreference(ownerTelegramId);
+          const strings = ADMIN_PANEL_STRINGS[preference?.language ?? DEFAULT_ADMIN_UI_LANGUAGE];
+          const readyPost = createReadyPostService({
+            executor,
+            ownerChatId: ownerTelegramId,
+            ownerTelegramId,
+            botApi,
+            logger,
+            mintToken: (input) => mintPanelToken(executor, ownerTelegramId, input),
+          });
+          let sent = 0;
+          for (const row of bridgedPublications) {
+            const outcome = await readyPost.sendReadyPost({
+              publicationId: row.publicationId,
+              mode: mode === 'approval' ? 'approval' : 'auto',
+              strings,
+              nowMs: Date.now(),
+            });
+            if (outcome.kind === 'sent') sent += 1;
+          }
+          logger.info('cron.ready_posts_sent', {
+            attempted: bridgedPublications.length,
+            sent,
+          });
+        }
+      } catch {
+        logger.warn('cron.ready_posts_failed', { errorCode: 'internal_error' });
+      }
     }
   }
 
@@ -253,57 +320,7 @@ export async function handleScheduled(
       const scheduler = createPublicationScheduler({
         executor,
         destination,
-        transport:
-          botApi === undefined
-            ? undefined
-            : {
-                sendMessageRich: (input) =>
-                  botApi.sendMessageRich({
-                    chatId: input.chatId,
-                    // The scheduler's render envelope IS the rich-text
-                    // envelope the client validates; the cast only
-                    // bridges the scheduler's structural content shape.
-                    content: input.content as RichTextEnvelope,
-                  }),
-                // ADR-0068: the single-photo send rides the same client;
-                // the caption cast mirrors the message one above.
-                sendPhotoRich: (input) =>
-                  botApi.sendPhotoRich({
-                    chatId: input.chatId,
-                    photo: input.photo,
-                    caption:
-                      input.caption === undefined ? undefined : (input.caption as RichTextEnvelope),
-                  }),
-                // ADR-0071: the editorial album rides the same client —
-                // one media group, caption on the first photo only. The
-                // media reference splits the same way the client splits
-                // it for sendPhoto (https:// → URL, else file_id); the
-                // reply's per-item file_ids ride through for the
-                // ledger's reuse.
-                sendMediaGroupRich: (input) =>
-                  botApi.sendMediaGroupRich({
-                    chatId: input.chatId,
-                    items: input.items.map((item, ordinal) => ({
-                      type: 'photo' as const,
-                      ...(item.media.startsWith('https://')
-                        ? { url: item.media }
-                        : { fileId: item.media }),
-                      ...(ordinal === 0 && item.caption !== undefined
-                        ? { caption: item.caption as RichTextEnvelope }
-                        : {}),
-                    })),
-                  }),
-                // ADR-0072: the generated-image send rides the same
-                // client (multipart upload); the caption cast mirrors
-                // the message one above.
-                sendPhotoBytesRich: (input) =>
-                  botApi.sendPhotoBytesRich({
-                    chatId: input.chatId,
-                    photo: input.photo,
-                    caption:
-                      input.caption === undefined ? undefined : (input.caption as RichTextEnvelope),
-                  }),
-              },
+        transport: botApi === undefined ? undefined : createBotApiPublicationTransport(botApi),
         // ADR-0068 + ADR-0071: the ledger for the photo paths (the
         // DURABLE-album media seam stays unwired here — the ledger may
         // exist alone; the editorial album rides the channel transport
@@ -329,6 +346,45 @@ export async function handleScheduled(
         uncertainParked: report.uncertainParked,
         uncertaintyHealed: report.uncertaintyHealed,
       });
+      // ADR-0085 §7 — the tick publish report: one compact `✅ Published`
+      // message to the owner's PV per row THIS scan actually sent (heals
+      // excluded — they were already published earlier). Best-effort:
+      // a failed report never fails the scan. Gated on the panel flag.
+      try {
+        const panelEnabled = parseAdminReviewConfig(env as Readonly<Record<string, unknown>>).config
+          .panelEnabled;
+        const phase2 = parseTelegramPhase2Config(env as Readonly<Record<string, unknown>>);
+        const ownerTelegramId = phase2.config?.ownerTelegramId;
+        const sentDetails = report.details.filter((detail) => detail.outcome === 'sent');
+        if (panelEnabled && ownerTelegramId !== undefined && sentDetails.length > 0) {
+          const preference =
+            await createAdminUiLanguageStore(executor).findPreference(ownerTelegramId);
+          const strings = ADMIN_PANEL_STRINGS[preference?.language ?? DEFAULT_ADMIN_UI_LANGUAGE];
+          for (const detail of sentDetails) {
+            const messages = await listPublicationMessages(executor, detail.publicationId);
+            const messageId = messages[0]?.message_id;
+            const line =
+              messageId === undefined
+                ? `${tehranTimeHHMM(report.scannedAtMs)} · ${detail.publicationId}`
+                : readyPublishedLine(strings, {
+                    nowMs: report.scannedAtMs,
+                    messageId,
+                    publicationId: detail.publicationId,
+                  });
+            if (botApi !== undefined) {
+              await botApi.sendMessage({
+                chatId: ownerTelegramId,
+                text: composeTelegramHtml([
+                  telegramBold(strings.readyPublishedTitle),
+                  escapeTelegramHtml(line),
+                ]),
+              });
+            }
+          }
+        }
+      } catch {
+        logger.warn('cron.publish_reports_failed', { errorCode: 'internal_error' });
+      }
     }
   } catch {
     logger.warn('cron.publication_scan_failed', { errorCode: 'internal_error' });

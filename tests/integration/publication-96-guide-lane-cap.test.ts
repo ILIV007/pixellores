@@ -236,6 +236,7 @@ describe('bridge guide lane + category cap (ADR-0068)', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejected: 0,
+      enqueuedPublications: [{ publicationId: 'pub:auto:d-g1', draftId: 'd-g1' }],
     });
     // The one guide that rode the pass is P2 (60); the other stays ready.
     expect(await listPublicationPriorities()).toEqual([60]);
@@ -302,6 +303,11 @@ describe('bridge guide lane + category cap (ADR-0068)', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejected: 0,
+      enqueuedPublications: [
+        { publicationId: 'pub:auto:d-c1', draftId: 'd-c1' },
+        { publicationId: 'pub:auto:d-c2', draftId: 'd-c2' },
+        { publicationId: 'pub:auto:d-m1', draftId: 'd-m1' },
+      ],
     });
     expect(await listPublicationPriorities()).toEqual([80, 80, 80]);
     expect(await listDraftStatuses()).toEqual([
@@ -366,6 +372,7 @@ describe('bridge guide lane + category cap (ADR-0068)', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejected: 0,
+      enqueuedPublications: [{ publicationId: 'pub:auto:d-m1', draftId: 'd-m1' }],
     });
     expect(await listDraftStatuses()).toEqual([
       { id: 'd-c4', status: 'ready' },

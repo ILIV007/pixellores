@@ -138,6 +138,7 @@ import type { InboundPipelineService } from './inbound/inbound-pipeline-service'
 import type { AdminAlbumCaptureService } from './media/album-capture-service';
 import type { AdminManageService } from './admin-manage/admin-manage-service';
 import type { AdminPanelService } from './admin-panel/admin-panel-service';
+import type { ReadyPostService } from './admin-panel/ready-post-service';
 import type { PostManagementService } from './publishing/post-management-service';
 import { ADMIN_PANEL_STRINGS } from '../admin/panel-strings';
 import { QUEUE_CANCEL_TOKEN_ACTION } from '../domain/publishing/queue-disposition';
@@ -268,12 +269,19 @@ export interface TelegramIngressDeps {
   readonly adminManage?: AdminManageService;
   /**
    * Slice 3: the injected admin panel service that executes the typed
-   * `panel_main` / `panel_screen` actions the router emits while the
-   * `ADMIN_PANEL_ENABLED` gate is ON, and the `panel.*` token callbacks
-   * the dispatcher routes. Absent = retryable wiring failure, never a
-   * silent skip. Settings only — it never sends a post.
+   * `panel_start` / `panel_main` / `panel_screen` actions the router
+   * emits while the `ADMIN_PANEL_ENABLED` gate is ON, and the `panel.*`
+   * token callbacks the dispatcher routes. Absent = retryable wiring
+   * failure, never a silent skip. Settings only — it never sends a post.
    */
   readonly adminPanel?: AdminPanelService;
+  /**
+   * ADR-0085 — the injected READY-post sender that delivers the
+   * `ready_post` results the panel service returns (Manual trigger in
+   * approval mode, Manual dry run). Absent = the honest unavailable
+   * toast; the publication still publishes on the next tick.
+   */
+  readonly readyPost?: ReadyPostService;
   /**
    * Slice 6: the injected post-management service that owns the
    * `panel.*` posts callbacks and the in-place edit capture the
@@ -313,6 +321,7 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
     adminPost,
     adminManage,
     adminPanel,
+    readyPost,
     postManagement,
     inbound,
     clock,
@@ -649,27 +658,70 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
   async function executeAdminPanel(
     action:
       | Extract<TelegramAction, { readonly type: 'panel_main' }>
-      | Extract<TelegramAction, { readonly type: 'panel_screen' }>,
+      | Extract<TelegramAction, { readonly type: 'panel_screen' }>
+      | Extract<TelegramAction, { readonly type: 'panel_start' }>,
   ): Promise<void> {
     if (adminPanel === undefined) {
       logger.warn('telegram.action.admin_panel_unavailable', { action: action.type });
       throw new AppError('service_unavailable');
     }
     const result =
-      action.type === 'panel_main'
-        ? await adminPanel.main({
+      action.type === 'panel_start'
+        ? await adminPanel.start({
             telegramUserId: action.telegramUserId,
             role: action.role,
             uiLanguage: action.uiLanguage,
           })
-        : await adminPanel.screen({
-            telegramUserId: action.telegramUserId,
-            role: action.role,
-            uiLanguage: action.uiLanguage,
-            screen: action.screen,
-          });
+        : action.type === 'panel_main'
+          ? await adminPanel.main({
+              telegramUserId: action.telegramUserId,
+              role: action.role,
+              uiLanguage: action.uiLanguage,
+            })
+          : await adminPanel.screen({
+              telegramUserId: action.telegramUserId,
+              role: action.role,
+              uiLanguage: action.uiLanguage,
+              screen: action.screen,
+            });
     const buttons = result.buttons as AdminPostButtons | undefined;
     await sendSafely(action.chatId, result.text, 'admin_panel_reply', buttons);
+  }
+
+  /**
+   * ADR-0085 — edit a message in place (panel navigation + READY-post
+   * outcomes). Best-effort by design: the common failure is the no-op
+   * "message is not modified" on a Refresh with no changes, which is
+   * exactly correct to swallow — the caller still answers the
+   * callback, so the tap never hangs. Returns false on any failure
+   * (the caller degrades to the toast only).
+   */
+  async function editPanelMessage(
+    chatId: number,
+    messageId: number,
+    text: TelegramSafeHtml,
+    buttons?: AdminPostButtons,
+  ): Promise<boolean> {
+    const client = requireBotApi('panel_callback_edit');
+    if (!isSafeTelegramHtml(text)) {
+      logger.error('telegram.action.html_rejected', { action: 'panel_callback_edit' });
+      return false;
+    }
+    try {
+      return await client.editMessageText({
+        chatId,
+        messageId,
+        text,
+        ...(buttons !== undefined && buttons.length > 0
+          ? { replyMarkup: { inline_keyboard: buttons } }
+          : {}),
+      });
+    } catch {
+      logger.warn('telegram.action.panel_callback_edit_failed', {
+        action: 'panel_callback_edit',
+      });
+      return false;
+    }
   }
 
   /** Execute a routed action against the injected Bot API client. */
@@ -678,7 +730,7 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
       case 'noop':
         return;
       case 'send_message':
-        await sendSafely(action.chatId, action.text, 'send_message');
+        await sendSafely(action.chatId, action.text, 'send_message', action.buttons);
         return;
       case 'denied':
         await sendSafely(action.chatId, action.text, 'denied');
@@ -895,13 +947,16 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
           return;
         }
         if (tokenRow.action.startsWith('panel.')) {
-          // Slice 3: the admin-panel service owns these tokens; its own
-          // consume/validate flow applies (the token is NOT consumed
+          // ADR-0085 — the admin-panel service owns these tokens; its
+          // own consume/validate flow applies (the token is NOT consumed
           // through any other path). Absent service = the honest
-          // retryable wiring failure. A `show` callback answers with a
-          // FRESH screen message sent to the chat the button was attached
-          // to (no chat id = the toast-only fallback); a `set` callback
-          // answers with its toast.
+          // retryable wiring failure. Delivery is IN-PLACE: a `reply`
+          // result edits the panel message (text + buttons together) —
+          // an edit failure is swallowed with a warn (usually the no-op
+          // "not modified") and the callback is still answered. An
+          // `asNewMessage` reply goes out as a fresh message instead. A
+          // `ready_post` result is mediated to the READY-post sender.
+          // An `edit_message` result edits the READY message itself.
           if (adminPanel === undefined) {
             logger.warn('telegram.action.admin_panel_unavailable', {
               action: action.type,
@@ -913,20 +968,91 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
             role: action.role,
             uiLanguage: ui,
             token: action.token,
+            callbackMeta: {
+              ...(action.messageId !== undefined ? { messageId: action.messageId } : {}),
+              ...(action.messageDateMs !== undefined
+                ? { messageDateMs: action.messageDateMs }
+                : {}),
+              ...(action.updateId !== undefined ? { updateId: action.updateId } : {}),
+            },
           });
-          if (result.kind === 'reply') {
+          const panelBotApi = requireBotApi('action_token_callback');
+          if (result.kind === 'answer') {
+            await panelBotApi.answerCallbackQuery({
+              callbackQueryId: action.callbackQueryId,
+              text: result.callbackText,
+            });
+            return;
+          }
+          if (result.kind === 'ready_post') {
+            // The READY preview goes out through the injected sender; a
+            // missing sender is the honest unavailable toast (the
+            // publication still publishes on the next tick — nothing is
+            // lost).
+            if (readyPost === undefined) {
+              await panelBotApi.answerCallbackQuery({
+                callbackQueryId: action.callbackQueryId,
+                text: ADMIN_PANEL_STRINGS[ui].callbackReadyUnavailable,
+              });
+              return;
+            }
+            const sent =
+              result.dryRun === true
+                ? await readyPost.sendDryRunPreview({
+                    draftId: result.draftId,
+                    strings: ADMIN_PANEL_STRINGS[ui],
+                    nowMs: clock.now(),
+                  })
+                : await readyPost.sendReadyPost({
+                    publicationId: result.publicationId,
+                    mode: result.mode,
+                    strings: ADMIN_PANEL_STRINGS[ui],
+                    nowMs: clock.now(),
+                  });
+            const toast =
+              sent.kind === 'sent'
+                ? ADMIN_PANEL_STRINGS[ui].callbackManualPreviewSent
+                : sent.kind === 'failed'
+                  ? ADMIN_PANEL_STRINGS[ui].callbackReadySendFailed
+                  : sent.reason === 'render_failed'
+                    ? ADMIN_PANEL_STRINGS[ui].callbackReviewUnavailable
+                    : ADMIN_PANEL_STRINGS[ui].callbackReadyNotFound;
+            await panelBotApi.answerCallbackQuery({
+              callbackQueryId: action.callbackQueryId,
+              text: toast,
+            });
+            return;
+          }
+          if (result.kind === 'edit_message') {
+            // An edit of the READY message (not the panel message): a
+            // missing chat id degrades to the toast only — the tap's
+            // effect already happened; the message stays live.
+            if (action.chatId !== undefined) {
+              const buttons = result.buttons as AdminPostButtons | undefined;
+              await editPanelMessage(action.chatId, result.messageId, result.text, buttons);
+            }
+            await panelBotApi.answerCallbackQuery({
+              callbackQueryId: action.callbackQueryId,
+              ...(result.toast !== undefined ? { text: result.toast } : {}),
+            });
+            return;
+          }
+          if (
+            result.asNewMessage === true ||
+            action.chatId === undefined ||
+            action.messageId === undefined
+          ) {
             if (action.chatId !== undefined) {
               const buttons = result.buttons as AdminPostButtons | undefined;
               await sendSafely(action.chatId, result.text, 'panel_callback_reply', buttons);
             }
-            await requireBotApi('action_token_callback').answerCallbackQuery({
-              callbackQueryId: action.callbackQueryId,
-            });
-            return;
+          } else {
+            const buttons = result.buttons as AdminPostButtons | undefined;
+            await editPanelMessage(action.chatId, action.messageId, result.text, buttons);
           }
-          await requireBotApi('action_token_callback').answerCallbackQuery({
+          await panelBotApi.answerCallbackQuery({
             callbackQueryId: action.callbackQueryId,
-            text: result.callbackText,
+            ...(result.toast !== undefined ? { text: result.toast } : {}),
           });
           return;
         }
@@ -973,6 +1099,7 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
         return;
       case 'panel_main':
       case 'panel_screen':
+      case 'panel_start':
         await executeAdminPanel(action);
         return;
     }

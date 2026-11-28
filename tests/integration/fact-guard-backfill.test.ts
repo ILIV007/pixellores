@@ -189,6 +189,7 @@ describe('ADR-0082 — bridge backfills a report_absent draft', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejected: 0,
+      enqueuedPublications: [],
     });
 
     const stored = JSON.parse(await draftDocumentJson(executor)) as Record<string, unknown>;

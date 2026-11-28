@@ -1081,3 +1081,115 @@ describe('publishing-82 scheduler: the gate, the misconfiguration and the stale 
     expect(recordedTotal).toBe(1);
   });
 });
+
+describe('publishing-82 scheduler: publishOne (ADR-0085 §19.2 — the panel immediate path)', () => {
+  it('sends one pending row immediately — no scan, no policy timing decision', async () => {
+    await insertStory('s-one');
+    await insertDraft('d-one', 's-one');
+    await enqueuePublication(executor, {
+      publicationId: 'pub-one',
+      draftId: 'd-one',
+      destination: DESTINATION,
+      priorityScore: 62,
+      approvalMode: 'auto',
+      nowMs: clock.now(),
+    });
+    const transport = makeTransport(() => 777);
+    const scheduler = buildScheduler(transport, false);
+    const result = await scheduler.publishOne({ publicationId: 'pub-one' });
+    expect(result.detail).toMatchObject({ publicationId: 'pub-one', outcome: 'sent' });
+    expect(result.channelMessageId).toBe(777);
+    expect(transport.calls).toHaveLength(1);
+    const row = await findPublicationById(executor, 'pub-one');
+    expect(row?.status).toBe('published');
+    const messages = await listPublicationMessages(executor, 'pub-one');
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.message_id).toBe(777);
+  });
+
+  it('an unknown id is not_claimable — no send, no write', async () => {
+    const transport = makeTransport(() => 777);
+    const scheduler = buildScheduler(transport, true);
+    const result = await scheduler.publishOne({ publicationId: 'pub-missing' });
+    expect(result.detail).toMatchObject({ publicationId: 'pub-missing', outcome: 'not_claimable' });
+    expect(result.channelMessageId).toBeUndefined();
+    expect(transport.calls).toHaveLength(0);
+  });
+
+  it('a second publishOne on the published row is not_claimable — at-most-once', async () => {
+    await insertStory('s-once');
+    await insertDraft('d-once', 's-once');
+    await enqueuePublication(executor, {
+      publicationId: 'pub-once',
+      draftId: 'd-once',
+      destination: DESTINATION,
+      priorityScore: 62,
+      approvalMode: 'auto',
+      nowMs: clock.now(),
+    });
+    const transport = makeTransport(() => 777);
+    const scheduler = buildScheduler(transport, true);
+    const first = await scheduler.publishOne({ publicationId: 'pub-once' });
+    expect(first.detail.outcome).toBe('sent');
+    const second = await scheduler.publishOne({ publicationId: 'pub-once' });
+    expect(second.detail).toMatchObject({
+      publicationId: 'pub-once',
+      outcome: 'not_claimable',
+    });
+    expect(transport.calls).toHaveLength(1);
+  });
+
+  it('a draft that lost approval between enqueue and publishOne dead-letters, never sends', async () => {
+    await insertStory('s-lost');
+    await insertDraft('d-lost', 's-lost');
+    await enqueuePublication(executor, {
+      publicationId: 'pub-lost',
+      draftId: 'd-lost',
+      destination: DESTINATION,
+      priorityScore: 62,
+      approvalMode: 'auto',
+      nowMs: clock.now(),
+    });
+    await executor.run({
+      sql: `UPDATE drafts SET status = 'ready' WHERE id = ?`,
+      params: ['d-lost'],
+    });
+    const transport = makeTransport(() => 777);
+    const scheduler = buildScheduler(transport, true);
+    const result = await scheduler.publishOne({ publicationId: 'pub-lost' });
+    expect(result.detail).toMatchObject({
+      publicationId: 'pub-lost',
+      outcome: 'dead_lettered',
+      code: 'eligibility_lost',
+    });
+    expect(transport.calls).toHaveLength(0);
+    const row = await findPublicationById(executor, 'pub-lost');
+    expect(row?.status).toBe('dead_letter');
+  });
+
+  it('the daily cap still binds publishOne (auto rows): deferred_policy, no send', async () => {
+    const { recordPublication } = await import('../../src/adapters/db/publishing-settings-store');
+    for (let i = 0; i < 15; i++) {
+      await recordPublication(executor, { isP0: false, nowMs: clock.now() });
+    }
+    await insertStory('s-cap');
+    await insertDraft('d-cap', 's-cap');
+    await enqueuePublication(executor, {
+      publicationId: 'pub-cap',
+      draftId: 'd-cap',
+      destination: DESTINATION,
+      priorityScore: 62,
+      approvalMode: 'auto',
+      nowMs: clock.now(),
+    });
+    const transport = makeTransport(() => 777);
+    const scheduler = buildScheduler(transport, true);
+    const result = await scheduler.publishOne({ publicationId: 'pub-cap' });
+    expect(result.detail).toMatchObject({
+      publicationId: 'pub-cap',
+      outcome: 'deferred_policy',
+      code: 'cap_reached',
+    });
+    expect(transport.calls).toHaveLength(0);
+  });
+});
