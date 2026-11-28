@@ -27,7 +27,7 @@ import {
  */
 
 describe('publishing-82 scheduler policy: the content-type map is TOTAL', () => {
-  it('maps all 24 closed content_type labels onto the ten mix labels', () => {
+  it('maps all 23 closed content_type labels onto the ten mix labels (ADR-0086 §7: discount is gone)', () => {
     const allContentTypes = [
       'official_news',
       'breaking',
@@ -47,14 +47,13 @@ describe('publishing-82 scheduler policy: the content-type map is TOTAL', () => 
       'jailbreak',
       'indie',
       'free_game',
-      'discount',
       'mobile',
       'hardware',
       'esports',
       'analysis',
       'community',
     ];
-    expect(allContentTypes).toHaveLength(24);
+    expect(allContentTypes).toHaveLength(23);
     for (const contentType of allContentTypes) {
       const mapped = mapContentTypeToMixCategory(contentType);
       expect(mapped.ok).toBe(true);
@@ -114,8 +113,12 @@ describe('publishing-82 scheduler policy: the content-type map is TOTAL', () => 
     expect(mapContentTypeToMixCategory('free_game')).toMatchObject({
       category: 'free_discount_indie',
     });
-    expect(mapContentTypeToMixCategory('discount')).toMatchObject({
-      category: 'free_discount_indie',
+    // ADR-0086 §7: `discount` is NO LONGER a mix category — discount
+    // posts are a policy rejection, never a mix cell. A story still
+    // carrying content_type `discount` maps to unknown_content_type.
+    expect(mapContentTypeToMixCategory('discount')).toEqual({
+      ok: false,
+      reason: 'unknown_content_type',
     });
     expect(mapContentTypeToMixCategory('indie')).toMatchObject({ category: 'free_discount_indie' });
     expect(mapContentTypeToMixCategory('esports')).toMatchObject({ category: 'esports' });
@@ -141,7 +144,6 @@ describe('publishing-82 scheduler policy: the content-type map is TOTAL', () => 
       'jailbreak',
       'indie',
       'free_game',
-      'discount',
       'mobile',
       'hardware',
       'esports',

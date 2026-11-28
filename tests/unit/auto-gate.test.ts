@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateAutoPublishGate } from '../../src/domain/publishing/auto-gate';
+import {
+  countSummarySentences,
+  countSummaryWords,
+  evaluateAutoPublishGate,
+} from '../../src/domain/publishing/auto-gate';
 import {
   buildFactGuardReport,
   FACT_GUARD_LIMITATIONS,
@@ -7,7 +11,7 @@ import {
 } from '../../src/domain/editorial/fact-guard';
 
 /**
- * The AUTO-publish candidate gate (plan slice 3, `ag1`) — the PURE verdict
+ * The AUTO-publish candidate gate (plan slice 3, `ag2`) — the PURE verdict
  * matrix over a stored editorial draft's OWN data. The gate decides whether
  * a ready draft may ride AUTOMATED publishing (the final AUTO stage's
  * per-candidate decision) from MEASURABLE data only, never prose:
@@ -21,6 +25,15 @@ import {
  *  - the report must be TOTAL over the document's own model claims;
  *  - ANY non-benign finding (reviewRequired=true) on ANY claim ⇒ the human
  *    review path (the machine never publishes a claim it cannot ground);
+ *  - the TOPIC (ADR-0086 §7): a discount/deal/off-topic draft is a POLICY
+ *    rejection (`off_topic_discount`), decided BEFORE any substance
+ *    counting — a toaster with 3 grounded claims is still a toaster;
+ *  - the SUBSTANCE (ADR-0086 §2): at least 3 DISTINCT claims (three
+ *    copies of one fact are ONE fact), and a summary of at least 2
+ *    sentences and 100 words — a one-liner body is a thin draft,
+ *    whatever its claim count;
+ *  - the VERDICT (ADR-0086 §3): the document must carry a `verdict`
+ *    (model- or Soul-authored) — absent ⇒ human review;
  *  - zero findings on every claim ⇒ eligible_auto with the report's own
  *    limitation labels carried verbatim (the honesty is IN the verdict —
  *    "do not equate references alone with semantic proof").
@@ -28,6 +41,18 @@ import {
  * The gate NEVER reads the database, calls a provider, publishes anything
  * or mints an approval: it is a TOTAL pure function over the stored bytes.
  */
+
+/**
+ * An ag2-eligible summary: 5 sentences, 113 words (≥2 sentences, ≥100
+ * words), no discount/deal language. The word count is pinned by the
+ * `countSummaryWords` test below, so a drift here fails loud.
+ */
+const LONG_SUMMARY =
+  'این خبر از دنیای بازی‌ها می‌آید و چند نکتهٔ تازه دارد که برای بازیکنان اهمیت دارد. ' +
+  'نخست اینکه استودیوی سازنده تاریخ انتشار را تأیید کرده و جزئیات تازه‌ای از گیم‌پلی را نشان داده است که پیش‌تر دیده نشده بود. ' +
+  'دوم اینکه نسخهٔ تازه شامل مراحل تازه و شخصیت‌های تازه است و سازندگان می‌گویند تجربهٔ بازی روان‌تر و کامل‌تر شده است. ' +
+  'سوم اینکه منتقدان نخستین برداشت‌های خود را منتشر کرده‌اند و بیشتر آن‌ها از طراحی جهان بازی و موسیقی متن آن تعریف کرده‌اند. ' +
+  'در پایان باید گفت که این خبر نشان می‌دهد استودیو به بازخورد بازیکنان گوش داده و نسخهٔ تازه را با دقت بیشتری ساخته است و بازیکنان می‌توانند منتظر تجربه‌ای بهتر باشند.';
 
 /** The mapper-shaped document (schemaVersion 1, unverified claims). */
 function docWithClaims(
@@ -38,7 +63,8 @@ function docWithClaims(
   const document: Record<string, unknown> = {
     schemaVersion: 1,
     headlineFa: 'تیتر آزمون گیت',
-    summaryFa: 'خلاصهٔ آزمون گیت برای خوانندهٔ فارسی‌زبان.',
+    summaryFa: LONG_SUMMARY,
+    verdict: 'برداشت پایانی آزمون: خبر ارزش دنبال‌کردن دارد.',
     modelClaims: claims.map((claim) => ({
       text: claim.text,
       evidenceIds: [...claim.evidenceIds],
@@ -112,7 +138,7 @@ const ONE_GROUNDED_CLAIM: readonly {
   readonly evidenceIds: readonly string[];
 }[] = [GROUNDED_CLAIM_A];
 
-describe('auto-gate ag1 — the fail-closed refusal family', () => {
+describe('auto-gate ag2 — the fail-closed refusal family', () => {
   it('refuses report_absent when the factGuard key was never written (flag-off shape)', () => {
     const verdict = evaluateAutoPublishGate(docWithClaims(ONE_GROUNDED_CLAIM));
     expect(verdict.kind).toBe('refused');
@@ -198,7 +224,8 @@ describe('auto-gate ag1 — the fail-closed refusal family', () => {
     const document: Record<string, unknown> = {
       schemaVersion: 1,
       headlineFa: 'تیتر آزمون گیت',
-      summaryFa: 'خلاصهٔ آزمون گیت.',
+      summaryFa: LONG_SUMMARY,
+      verdict: 'برداشت پایانی آزمون: خبر ارزش دنبال‌کردن دارد.',
       modelClaims: [
         {
           text: 'ادعای آزمون 0 بر پایهٔ شواهد ثبت‌شده ارائه شد.',
@@ -248,7 +275,7 @@ describe('auto-gate ag1 — the fail-closed refusal family', () => {
   });
 });
 
-describe('auto-gate ag1 — the measurable review family', () => {
+describe('auto-gate ag2 — the measurable review family', () => {
   it('requires_review with the per-claim finding codes when ANY claim is ungrounded', () => {
     const verdict = evaluateAutoPublishGate(
       docWithClaims(ONE_GROUNDED_CLAIM, reportWithNumberFinding(1, 0)),
@@ -287,7 +314,7 @@ describe('auto-gate ag1 — the measurable review family', () => {
   });
 });
 
-describe('auto-gate ag1 — the eligible family', () => {
+describe('auto-gate ag2 — the eligible family', () => {
   it('eligible_auto on a fully grounded document with a clean TOTAL report', () => {
     // ADR-0079 §3.7a: the substance minimum is 3 claims — the eligible
     // document carries three grounded claims, not one.
@@ -326,7 +353,7 @@ describe('auto-gate ag1 — the eligible family', () => {
   });
 });
 
-describe('auto-gate ag1 — the substance minimum (ADR-0079 §3.7a)', () => {
+describe('auto-gate ag2 — the substance minimum (ADR-0079 §3.7a)', () => {
   it('a 1-claim draft with a clean report goes to human review (insufficient_claims), never auto-publish', () => {
     const verdict = evaluateAutoPublishGate(docWithClaims(ONE_GROUNDED_CLAIM, cleanReport(1)));
     expect(verdict.kind).toBe('requires_review');
@@ -360,7 +387,7 @@ describe('auto-gate ag1 — the substance minimum (ADR-0079 §3.7a)', () => {
     expect(verdict.kind).toBe('eligible_auto');
   });
 
-  it('the substance rule sits LAST: a thin draft without a report is still refused (report_absent), not reviewed', () => {
+  it('the substance rule sits AFTER the report basis, the totality, the grounding and the topic: a thin draft without a report is still refused (report_absent), not reviewed', () => {
     const verdict = evaluateAutoPublishGate(docWithClaims(ONE_GROUNDED_CLAIM));
     expect(verdict.kind).toBe('refused');
     if (verdict.kind === 'refused') {
@@ -368,13 +395,120 @@ describe('auto-gate ag1 — the substance minimum (ADR-0079 §3.7a)', () => {
     }
   });
 
-  it('the substance rule sits LAST: a thin draft with an ungrounded claim still reports its finding first', () => {
+  it('the substance rule sits AFTER the grounding: a thin draft with an ungrounded claim still reports its finding first', () => {
     const verdict = evaluateAutoPublishGate(
       docWithClaims(ONE_GROUNDED_CLAIM, reportWithNumberFinding(1, 0)),
     );
     expect(verdict.kind).toBe('requires_review');
     if (verdict.kind === 'requires_review') {
       expect(verdict.reason).toBe('fact_guard_findings');
+    }
+  });
+});
+
+describe('auto-gate ag2 — the substance depth, the verdict, the topic (ADR-0086)', () => {
+  const THREE_DISTINCT_CLAIMS = [
+    GROUNDED_CLAIM_A,
+    { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
+    { text: 'ادعای سوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-2'] },
+  ];
+
+  it('the summary floor pins the fixture: LONG_SUMMARY is 5 sentences and 113 words', () => {
+    expect(countSummarySentences(LONG_SUMMARY)).toBe(5);
+    expect(countSummaryWords(LONG_SUMMARY)).toBe(113);
+  });
+
+  it('a 3.79 decimal never splits a sentence: one terminator + a decimal is one sentence', () => {
+    expect(countSummarySentences('فروش 3.79 میلیارد دلار بود و رکورد تازه‌ای ثبت شد')).toBe(1);
+    expect(countSummarySentences('فروش 3.79 میلیارد دلار بود. رکورد تازه‌ای ثبت شد.')).toBe(2);
+  });
+
+  it('a 3-claim grounded draft with a one-sentence body goes to human review (insufficient_summary) — msg 31 passed the count with one sentence', () => {
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims(THREE_DISTINCT_CLAIMS, cleanReport(3), {
+        summaryFa: 'خلاصهٔ تک‌جمله‌ای آزمون گیت.',
+      }),
+    );
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('insufficient_summary');
+    }
+  });
+
+  it('a 3-claim grounded draft with 2 sentences but under 100 words goes to human review too', () => {
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims(THREE_DISTINCT_CLAIMS, cleanReport(3), {
+        summaryFa: 'جملهٔ نخست آزمون گیت. جملهٔ دوم آزمون گیت.',
+      }),
+    );
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('insufficient_summary');
+    }
+  });
+
+  it('three copies of ONE fact are ONE fact: a 3×-duplicated claim goes to human review (insufficient_claims)', () => {
+    const threeCopies = [GROUNDED_CLAIM_A, GROUNDED_CLAIM_A, GROUNDED_CLAIM_A];
+    const verdict = evaluateAutoPublishGate(docWithClaims(threeCopies, cleanReport(3)));
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('insufficient_claims');
+    }
+  });
+
+  it('a verdict-less draft with full substance goes to human review (missing_verdict), never to Gemini', () => {
+    // JSON.stringify drops the undefined-valued key, so the stored
+    // document honestly carries NO verdict at all.
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims(THREE_DISTINCT_CLAIMS, cleanReport(3), { verdict: undefined }),
+    );
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('missing_verdict');
+    }
+  });
+
+  it('a toaster-shape draft is a POLICY rejection (off_topic_discount) — decided BEFORE the substance count', () => {
+    const toasterClaims = [
+      { text: 'توستر تازه با ۵۰ درصد تخفیف عرضه شد.', evidenceIds: ['ev-0'] },
+      { text: 'قیمت توستر از ۸۰ دلار به ۴۰ دلار رسید.', evidenceIds: ['ev-1'] },
+      { text: 'فروش توستر در حراج آخر هفته آغاز شد.', evidenceIds: ['ev-2'] },
+    ];
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims(toasterClaims, cleanReport(3), {
+        headlineFa: 'توستر تازه با ۵۰٪ تخفیف',
+      }),
+    );
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('off_topic_discount');
+    }
+  });
+
+  it('a free game is NOT off-topic: «رایگان» never trips the filter, and the draft stays eligible', () => {
+    const freeGameClaims = [
+      { text: 'بازی تازه از امروز رایگان شد.', evidenceIds: ['ev-0'] },
+      { text: 'نسخهٔ رایگان شامل همهٔ مراحل است.', evidenceIds: ['ev-1'] },
+      { text: 'سازنده می‌گوید بازی برای همیشه رایگان می‌ماند.', evidenceIds: ['ev-2'] },
+    ];
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims(freeGameClaims, cleanReport(3), {
+        headlineFa: 'بازی تازه رایگان شد',
+      }),
+    );
+    expect(verdict.kind).toBe('eligible_auto');
+  });
+
+  it('the topic check sits BEFORE the substance count: a thin off-topic draft reports off_topic_discount, not insufficient_claims', () => {
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims(ONE_GROUNDED_CLAIM, cleanReport(1), {
+        headlineFa: 'توستر تازه با ۵۰٪ تخفیف',
+        summaryFa: 'خلاصهٔ تک‌جمله‌ای.',
+      }),
+    );
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('off_topic_discount');
     }
   });
 });

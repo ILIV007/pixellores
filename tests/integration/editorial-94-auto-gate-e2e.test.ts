@@ -23,6 +23,7 @@ import {
   createStoriesPolicyContextProvider,
   type PublicationChannelTransport,
 } from '../../src/application/publishing/scheduler';
+import { createMediaAssetStore } from '../../src/adapters/db/media-asset-store';
 import { contentTextHash } from '../../src/domain/publishing/publication-identity';
 import { sha256Hex } from '../../src/shared/ids/idempotency-key';
 
@@ -33,7 +34,7 @@ import { sha256Hex } from '../../src/shared/ids/idempotency-key';
  *
  *   REAL source snapshot -> REAL durable job -> REAL prepare-draft handler
  *   -> REAL budget authority + allowlist ladder + fenced commit (the
- *   fact-guard report riding the SAME commit) -> THE AUTO GATE (ag1) over
+ *   fact-guard report riding the SAME commit) -> THE AUTO GATE (ag2) over
  *   the STORED row -> THE FENCED auto_approved TRANSITION (the independent
  *   default-OFF gate flag) -> REAL idempotent enqueue (auto mode) -> REAL
  *   scheduler scan/claim/policy -> REAL rendered send through the FAKE
@@ -62,7 +63,11 @@ const ITEM_TITLE = 'استودیوی نمونه از عرضهٔ نسخهٔ تا�
 const ITEM_BODY =
   'استودیوی نمونه امروز اعلام کرد که نسخهٔ تازهٔ بازی نمونه با بخش داستانی گسترده و بهبود عملکرد منتشر شده است.';
 const DESTINATION = '@pixel_channel_e2e94';
-const AUTO_GATE_ACTOR = 'auto_gate:ag1';
+const AUTO_GATE_ACTOR = 'auto_gate:ag2';
+/** The e2e photo (ADR-0086 §5): the seeded source item carries this
+ * imageUrl in its raw_json, and the seeded media_assets row owns it
+ * (uploaded, official, with a file_id) — the send rides the photo path. */
+const E2E_PHOTO_URL = 'https://media.example/e2e94.jpg';
 
 const logger = createLogger({ level: 'error', sink: (() => {}) as unknown as LogSink });
 
@@ -92,6 +97,7 @@ async function freshE2eDb(executor: DbExecutor): Promise<void> {
     'sources',
     'jobs',
     'budgets',
+    'media_assets',
   ]) {
     await executor.run({ sql: `DELETE FROM ${table}` });
   }
@@ -109,8 +115,17 @@ async function seedSnapshot(executor: DbExecutor): Promise<void> {
   await executor.run({
     sql: `INSERT INTO source_items (id, source_id, external_id, canonical_url, title, body_excerpt,
             author, published_at, fetched_at, content_hash, raw_json, processing_status)
-          VALUES (?, ?, 'e2e94-ext-1', 'https://example.com/e2e94', ?, ?, 'نویسندهٔ آزمون', ?, ?, ?, '{}', 'new')`,
-    params: [ITEM_ID, SOURCE_ID, ITEM_TITLE, ITEM_BODY, NOW, NOW, contentHash],
+          VALUES (?, ?, 'e2e94-ext-1', 'https://example.com/e2e94', ?, ?, 'نویسندهٔ آزمون', ?, ?, ?, ?, 'new')`,
+    params: [
+      ITEM_ID,
+      SOURCE_ID,
+      ITEM_TITLE,
+      ITEM_BODY,
+      NOW,
+      NOW,
+      contentHash,
+      JSON.stringify({ imageUrl: E2E_PHOTO_URL }),
+    ],
   });
 }
 
@@ -250,13 +265,27 @@ async function createChain(options: ChainOptions): Promise<ChainHarness> {
 /** The traceable provider draft JSON (the SAME discipline as Phase 5A/6.4). */
 const EVIDENCE_HEADER_RE = /شواهد غیرقابل‌اعتماد — شناسه: ([^\n]+)\n<<<SHAHED_SHOROO>>>/;
 
+/**
+ * ADR-0086 §2/§3 — the traced draft is ag2-eligible: a 5-sentence,
+ * 109-word summary (≥2 sentences, ≥100 words) and a verdict. The
+ * summary stays under the 1024-unit caption cap, so the photo send's
+ * caption is the full text, untrimmed.
+ */
+const E2E_SUMMARY =
+  'خبر تازه از دنیای بازی‌ها می‌آید و چند نکتهٔ مهم دارد که برای بازیکنان اهمیت دارد. ' +
+  'نخست اینکه استودیوی سازنده نسخهٔ تازهٔ بازی نمونه را منتشر کرده و جزئیات تازه‌ای از گیم‌پلی را نشان داده است که پیش‌تر دیده نشده بود. ' +
+  'دوم اینکه نسخهٔ تازه شامل بخش داستانی گسترده است و سازندگان می‌گویند تجربهٔ بازی روان‌تر و کامل‌تر شده است. ' +
+  'سوم اینکه بهبود عملکرد در نسخهٔ تازه دیده می‌شود و بازیکنان می‌توانند انتظار تجربه‌ای پایدارتر را داشته باشند. ' +
+  'در پایان باید گفت که این خبر نشان می‌دهد استودیو به بازخورد بازیکنان گوش داده و نسخهٔ تازه را با دقت بیشتری ساخته است و بازیکنان می‌توانند منتظر تجربه‌ای بهتر باشند.';
+
 function tracedDraftJson(userContent: string | undefined, claimTexts: readonly string[]): string {
   const evidenceId =
     (userContent !== undefined ? EVIDENCE_HEADER_RE.exec(userContent)?.[1] : null) ??
     'missing-evidence-id';
   return JSON.stringify({
     headlineFa: 'تیتر زنجیرهٔ سرتاسری ۹۴',
-    summaryFa: 'خلاصهٔ زنجیرهٔ سرتاسری ۹۴ بر اساس شواهد ارائه‌شده.',
+    summaryFa: E2E_SUMMARY,
+    verdict: 'برداشت پایانی: نسخهٔ تازه ارزش دنبال‌کردن دارد.',
     claims: claimTexts.map((text) => ({
       text,
       evidenceIds: [evidenceId],
@@ -299,6 +328,12 @@ function makeTransport(
     calls,
     async sendMessageRich(input) {
       calls.push({ text: input.content.text });
+      return { messageId };
+    },
+    // ADR-0086 §5: the e2e send rides the photo path — the caption is
+    // the rendered text (untrimmed: the fixture summary fits the cap).
+    async sendPhotoRich(input) {
+      calls.push({ text: input.caption?.text ?? '' });
       return { messageId };
     },
   };
@@ -362,7 +397,7 @@ describe('slice 3 — the connected chain to a published AUTO-eligible draft', (
       gateVersion?: string;
       claimCount?: number;
     };
-    expect(metadata.gateVersion).toBe('ag1');
+    expect(metadata.gateVersion).toBe('ag2');
     expect(metadata.claimCount).toBe(3);
 
     // THE IDEMPOTENT ENQUEUE (auto mode agrees with auto_approved).
@@ -386,11 +421,21 @@ describe('slice 3 — the connected chain to a published AUTO-eligible draft', (
     expect(duplicate.kind).toBe('duplicate');
 
     // THE REAL SCHEDULER (the only artificial piece: the transport).
+    // ADR-0086 §5: the send rides the photo path — the seeded media
+    // row owns the source item's imageUrl (uploaded, official, with a
+    // file_id), and the scheduler is wired with the media-asset store.
+    await chain.executor.run({
+      sql: `INSERT INTO media_assets (id, type, canonical_url, mime_type, rights_status,
+              telegram_file_id, status, created_at, updated_at)
+            VALUES ('mda-e2e94', 'photo', ?, 'image/jpeg', 'official', 'file-e2e94', 'uploaded', ?, ?)`,
+      params: [E2E_PHOTO_URL, NOW_MORNING, NOW_MORNING],
+    });
     const transport = makeTransport(4242);
     const scheduler = createPublicationScheduler({
       executor: chain.executor,
       destination: DESTINATION,
       transport,
+      mediaAssets: createMediaAssetStore(chain.executor),
       sendGate: { enabled: true },
       contextProvider: createStoriesPolicyContextProvider(chain.executor),
       clock: fixedClock(NOW_MORNING),

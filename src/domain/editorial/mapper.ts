@@ -31,6 +31,7 @@ import type { CandidateAdjudicationReport } from './candidate-adjudication';
 import type { FactGuardReport } from './fact-guard';
 import type { EntityMentionsReport } from './entity-mentions';
 import type { EventRelationDecisionReport } from './event-relation-decision';
+import { hasCredibleAttribution } from './quote-credibility';
 
 /** Fixed draft layout id for this phase's renderer contract. */
 export const EDITORIAL_DRAFT_LAYOUT = 'news_v1' as const;
@@ -313,6 +314,9 @@ export function buildDraftDocument(input: {
       readonly attribution?: string;
     };
     readonly verdict?: string;
+    /** ADR-0086 §3: the model verdict the Soul rewrite overwrote — audit
+     * only, written ONLY by the rewrite commit (like rawHeadlineFa). */
+    readonly rawVerdict?: string;
     readonly gameName?: string;
     readonly evidenceGuard: EvidenceGuardReport;
     readonly candidateDiscovery: CandidateDiscoveryReport;
@@ -387,11 +391,17 @@ export function buildDraftDocument(input: {
       // ADR-0080 §3.8ii — prompt v4: the four structured fields ride
       // through ONLY when the model actually gave them. Absent is the
       // honest shape (the render composes their sections as absent);
-      // nothing is ever derived or invented here.
+      // nothing is ever derived or invented here. ADR-0086 §6: a quote
+      // whose attribution is not a credible NAMED source is stripped
+      // HERE (never stored) — the renderer drops it too, as the backstop
+      // for old stored drafts (the toaster's «the most-upvoted review»).
       ...(input.semanticDraft.figures !== undefined
         ? { figures: input.semanticDraft.figures }
         : {}),
-      ...(input.semanticDraft.quote !== undefined ? { quote: input.semanticDraft.quote } : {}),
+      ...(input.semanticDraft.quote !== undefined &&
+      hasCredibleAttribution(input.semanticDraft.quote.attribution)
+        ? { quote: input.semanticDraft.quote }
+        : {}),
       ...(input.semanticDraft.verdict !== undefined
         ? { verdict: input.semanticDraft.verdict }
         : {}),
@@ -450,7 +460,7 @@ export interface EditorialDraftRewriteBlock {
   readonly status: 'rewritten' | 'failed' | 'pending';
   /** Provider that authored the final text ('gemini' — never Workers AI). */
   readonly model: string;
-  /** Rewrite prompt version (pixel-news-rewrite-v1). */
+  /** Rewrite prompt version (pixel-news-rewrite-v2, ADR-0086 §3). */
   readonly promptVersion: string;
   /** Soul version the rewrite prompt encodes (v1). */
   readonly soulVersion: string;
@@ -502,6 +512,9 @@ export interface StoredDraftDocument {
     readonly attribution?: string;
   };
   readonly verdict?: string;
+  /** ADR-0086 §3: the model verdict the Soul rewrite overwrote — audit
+   * only, written ONLY by the rewrite commit (like rawHeadlineFa). */
+  readonly rawVerdict?: string;
   readonly gameName?: string;
   readonly soulForm?: {
     readonly categoryEmoji: string;
@@ -627,14 +640,17 @@ export function parseDraftDocumentForRewrite(documentJson: string): RewriteDraft
  * preserved for audit as `rawHeadlineFa`/`rawSummaryFa` (an existing
  * raw pair — a second rewrite — is kept, never overwritten with
  * already-rewritten text); the Soul form rides as `soulForm`; the
- * `rewrite` block records the proof. Claims and every sibling report
- * are untouched (object spread, not a rebuild).
+ * `rewrite` block records the proof. ADR-0086 §3: the rewritten
+ * `verdict` likewise REPLACES the model verdict, preserved for audit
+ * as `rawVerdict` (only when a verdict existed to overwrite). Claims
+ * and every sibling report are untouched (object spread, not a rebuild).
  */
 export function applyRewriteToDocument(
   document: StoredDraftDocument,
   rewrite: {
     readonly headlineFa: string;
     readonly summaryFa: string;
+    readonly verdict: string;
     readonly categoryEmoji: string;
     readonly trustLabel: string;
     readonly model: string;
@@ -648,6 +664,10 @@ export function applyRewriteToDocument(
     ...document,
     headlineFa: rewrite.headlineFa,
     summaryFa: rewrite.summaryFa,
+    verdict: rewrite.verdict,
+    ...(document.verdict !== undefined
+      ? { rawVerdict: document.rawVerdict ?? document.verdict }
+      : {}),
     rawHeadlineFa: document.rawHeadlineFa ?? document.headlineFa,
     rawSummaryFa: document.rawSummaryFa ?? document.summaryFa,
     soulForm: {

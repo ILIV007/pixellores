@@ -323,7 +323,7 @@ describe('publication-94 photo send (ADR-0068)', () => {
     expect(asset?.attribution).toBe('cdn.example.com');
   });
 
-  it('falls back to text when the story has no image', async () => {
+  it('never sends as text when the story has no image (ADR-0086 §5: photo-mandatory)', async () => {
     await insertStory('s-photo-3');
     await insertDraft('d-photo-3', 's-photo-3');
     await insertSourceItem('item-3', 's-photo-3', null, 'https://example.com/article-3');
@@ -338,13 +338,22 @@ describe('publication-94 photo send (ADR-0068)', () => {
     });
     const report = await buildScheduler(transport).scanDuePublications();
 
-    expect(report.details[0]).toMatchObject({ publicationId: 'pub-photo-3', outcome: 'sent' });
+    // ADR-0086 §5: the text fallback is GONE — no photo means no send.
+    // The row retries in 10 minutes (a photo may arrive) instead of
+    // shipping photo-less.
+    expect(report.details[0]).toMatchObject({
+      publicationId: 'pub-photo-3',
+      outcome: 'retry_scheduled',
+      code: 'photo_missing',
+    });
     expect(photoCalls).toHaveLength(0);
-    expect(messageCalls).toHaveLength(1);
-    expect(messageCalls[0]?.text).toContain('تیتر خبر گیمینگ');
+    expect(messageCalls).toHaveLength(0);
+    const row = await findPublicationById(executor, 'pub-photo-3');
+    expect(row?.status).toBe('retry_wait');
+    expect(row?.last_error).toBe('photo_missing');
   });
 
-  it('falls back to text when the asset rights are not publishable', async () => {
+  it('never sends as text when the asset rights are not publishable (ADR-0086 §5: photo-mandatory)', async () => {
     await insertStory('s-photo-4');
     await insertDraft('d-photo-4', 's-photo-4');
     await insertSourceItem('item-4', 's-photo-4', IMAGE_URL, 'https://example.com/article-4');
@@ -360,9 +369,18 @@ describe('publication-94 photo send (ADR-0068)', () => {
     });
     const report = await buildScheduler(transport).scanDuePublications();
 
-    expect(report.details[0]).toMatchObject({ publicationId: 'pub-photo-4', outcome: 'sent' });
+    // ADR-0086 §5: an unusable photo is the same as no photo — the
+    // post defers (photo_missing), never a text send.
+    expect(report.details[0]).toMatchObject({
+      publicationId: 'pub-photo-4',
+      outcome: 'retry_scheduled',
+      code: 'photo_missing',
+    });
     expect(photoCalls).toHaveLength(0);
-    expect(messageCalls).toHaveLength(1);
+    expect(messageCalls).toHaveLength(0);
+    const row = await findPublicationById(executor, 'pub-photo-4');
+    expect(row?.status).toBe('retry_wait');
+    expect(row?.last_error).toBe('photo_missing');
   });
 
   it('trims the caption to 1024 units and still sends the photo when the rendered text is too long for a caption (ADR-0071)', async () => {

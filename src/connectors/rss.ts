@@ -114,13 +114,19 @@ function parseCursor(cursor: string | null): FeedCursor {
 }
 
 /**
- * Resolve `og:image` for the freshest imageless items of one feed
- * (ADR-0068). At most `OG_IMAGE_MAX_PER_FEED` article fetches, in
- * feed order (newer-first). Every outcome is fail-soft: a failed
- * fetch skips that article, a budget denial or a transport throw
- * stops og:image for the feed — the parsed items always survive,
- * with or without an image. The request count is honestly carried
- * (each attempt charged exactly what the transport reports).
+ * Resolve `og:image` for the OLDEST imageless items of one feed
+ * (ADR-0068, ADR-0086 §5). At most `OG_IMAGE_MAX_PER_FEED` article
+ * fetches, OLDEST-first within the poll: the feed arrives newer-first,
+ * so the loop runs from the end — the freshest items already have the
+ * next poll to win an image, while the oldest are about to leave the
+ * feed window forever (msg 33: the VGC Simpsons item had NO image
+ * field and zero media_assets rows — freshest-first starved it).
+ * Every outcome is fail-soft: a failed fetch skips that article, a
+ * budget denial or a transport throw stops og:image for the feed —
+ * the parsed items always survive, with or without an image. The
+ * request count is honestly carried (each attempt charged exactly
+ * what the transport reports). The returned item ORDER is unchanged
+ * (feed order); only the FETCH order is oldest-first.
  */
 async function resolveOgImages(input: {
   readonly items: readonly ParsedFeedItem[];
@@ -130,7 +136,7 @@ async function resolveOgImages(input: {
   let requestCount = input.requestCount;
   let attempts = 0;
   const items = [...input.items];
-  for (let index = 0; index < items.length; index += 1) {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
     if (attempts >= OG_IMAGE_MAX_PER_FEED) break;
     const item = items[index]!;
     if (item.imageUrl !== null) continue;

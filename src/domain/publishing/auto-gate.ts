@@ -3,9 +3,10 @@ import {
   renderEditorialPostText,
   type EditorialPostRenderFailureReason,
 } from '../admin-post/editorial-post-render';
+import { classifyTopicText } from '../publishing/topic-filter';
 
 /**
- * THE AUTO-PUBLISH CANDIDATE GATE (`ag1`) — plan slice 3's measurable,
+ * THE AUTO-PUBLISH CANDIDATE GATE (`ag2`) — plan slice 3's measurable,
  * fail-closed AUTO gate for the final AUTO stage's per-candidate decision.
  *
  * WHAT IT DECIDES (from the STORED data only, never prose): whether a ready
@@ -39,11 +40,26 @@ import {
  *     DATA — it is never interpreted or obeyed; a claim it generated has no
  *     lexical basis in the stored excerpt and refuses here by CODE, not by
  *     any semantic detection claim).
- *  5. THE SUBSTANCE (ADR-0079 §3.7a): at least AUTO_GATE_MIN_CLAIMS claims —
- *     fewer go to human review, never auto-publish. It is checked LAST,
- *     after the no-claims refusal and after the report basis, the
- *     totality and the grounding — so the verdict names the FIRST failing
- *     rule in gate order.
+ *  5. THE TOPIC (ADR-0086 §7): a discount/deal/off-topic draft is a
+ *     POLICY rejection, not a thin draft — the deterministic topic filter
+ *     runs over the document's headline + summary + claim texts BEFORE
+ *     the substance count, and a trip is `requires_review` /
+ *     `off_topic_discount`. The bridge translates that reason into a
+ *     terminal retirement (the gate itself never writes).
+ *  6. THE SUBSTANCE (ADR-0079 §3.7a + ADR-0086 §2): at least
+ *     AUTO_GATE_MIN_CLAIMS DISTINCT claims — fewer go to human review,
+ *     never auto-publish. Three copies of one fact are ONE fact
+ *     (normalized-text dedupe). Then the summary floor: at least
+ *     AUTO_GATE_MIN_SUMMARY_SENTENCES sentences AND at least
+ *     AUTO_GATE_MIN_SUMMARY_WORDS words — a one-liner body is a thin
+ *     draft, whatever its claim count. Both sit AFTER the topic check
+ *     and after the report basis, the totality and the grounding — so
+ *     the verdict names the FIRST failing rule in gate order.
+ *  7. THE VERDICT (ADR-0086 §3): the document must carry a `verdict` —
+ *     model-authored (prompt v4) or Soul-authored (rewrite v2). Absent
+ *     ⇒ `requires_review` / `missing_verdict`. A verdict-less draft
+ *     never reaches Gemini (owner order (i): Gemini only for approved
+ *     posts) — it goes to human review.
  *
  * WHAT THE VERDICT CARRIES: the report's own limitation labels ride EVERY
  * verdict verbatim — the machine never claims semantic proof; the labels
@@ -61,7 +77,7 @@ import {
  */
 
 /** The gate's own version — bump ONLY with a documented contract change. */
-export const AUTO_GATE_VERSION = 'ag1' as const;
+export const AUTO_GATE_VERSION = 'ag2' as const;
 
 /**
  * Minimum substance for auto-publish (ADR-0079 §3.7a): a draft bridges
@@ -71,6 +87,16 @@ export const AUTO_GATE_VERSION = 'ag1' as const;
  * auto-publishes until ingestion improves — which is the point.
  */
 export const AUTO_GATE_MIN_CLAIMS = 3 as const;
+
+/**
+ * Minimum summary substance (ADR-0086 §2, the reference bar): a body
+ * under 2 sentences or under 100 words is a one-liner, whatever its
+ * claim count — msg 31 passed the claim count with one sentence.
+ * Sentences end on `[.!؟?]` followed by whitespace/end, so `3.79`
+ * decimals never split. Words are whitespace-separated tokens.
+ */
+export const AUTO_GATE_MIN_SUMMARY_SENTENCES = 2 as const;
+export const AUTO_GATE_MIN_SUMMARY_WORDS = 100 as const;
 
 /**
  * The typed refusal family: the gate found the stored basis UNUSABLE —
@@ -102,7 +128,12 @@ export type AutoGateVerdict =
     }
   | {
       readonly kind: 'requires_review';
-      readonly reason: 'fact_guard_findings' | 'insufficient_claims';
+      readonly reason:
+        | 'fact_guard_findings'
+        | 'insufficient_claims'
+        | 'off_topic_discount'
+        | 'insufficient_summary'
+        | 'missing_verdict';
       readonly claims: readonly AutoGateReviewClaim[];
       readonly limitationLabels: readonly string[];
     }
@@ -112,6 +143,54 @@ export type AutoGateVerdict =
       readonly factGuardVersion: number;
       readonly limitationLabels: readonly string[];
     };
+
+/** Count sentences: split on `[.!؟?]` followed by whitespace/end, so a
+ * `3.79` decimal never splits a sentence. An unterminated tail counts
+ * as one sentence; empty text counts zero. */
+export function countSummarySentences(text: string): number {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) {
+    return 0;
+  }
+  return trimmed
+    .split(/[.!؟?]+(?=\s|$)/u)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0).length;
+}
+
+/** Count whitespace-separated words; empty text counts zero. */
+export function countSummaryWords(text: string): number {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) {
+    return 0;
+  }
+  return trimmed.split(/\s+/u).length;
+}
+
+/** The claim texts of a stored document's modelClaims (strings only). */
+function readClaimTexts(claims: readonly unknown[]): readonly string[] {
+  const texts: string[] = [];
+  for (const claim of claims) {
+    if (typeof claim === 'object' && claim !== null && !Array.isArray(claim)) {
+      const text = (claim as Record<string, unknown>)['text'];
+      if (typeof text === 'string') {
+        texts.push(text);
+      }
+    }
+  }
+  return texts;
+}
+
+/** Normalize one claim text for distinctness: trim, lowercase, collapse
+ * internal whitespace. Three copies of one fact normalize to one. */
+function normalizeClaimText(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/gu, ' ');
+}
+
+/** Distinct claim count over normalized claim texts. */
+function countDistinctClaims(claimTexts: readonly string[]): number {
+  return new Set(claimTexts.map((text) => normalizeClaimText(text))).size;
+}
 
 /** The document-shape failure reasons (the strict reader's own family). */
 const DOCUMENT_SHAPE_FAILURES: ReadonlySet<string> = new Set([
@@ -124,9 +203,11 @@ const DOCUMENT_SHAPE_FAILURES: ReadonlySet<string> = new Set([
 /**
  * The gate order is FAIL-CLOSED and fixed: the document basis first (the
  * send path's own discipline), then the report basis, then the totality,
- * then the per-claim grounding, then the substance (a thin draft that is
- * otherwise fully grounded needs a human). The first failure wins —
- * nothing is repaired, guessed or partially evaluated.
+ * then the per-claim grounding, then the topic (a discount draft is a
+ * policy rejection, decided before any substance counting), then the
+ * substance (count, then distinct facts, then the summary floor), then
+ * the verdict. The first failure wins — nothing is repaired, guessed
+ * or partially evaluated.
  */
 export function evaluateAutoPublishGate(documentJson: string): AutoGateVerdict {
   // 1. THE DOCUMENT RE-READ through the send path's strict reader: the
@@ -235,19 +316,81 @@ export function evaluateAutoPublishGate(documentJson: string): AutoGateVerdict {
     };
   }
 
-  // 6. THE SUBSTANCE (ADR-0079 §3.7a): fewer than AUTO_GATE_MIN_CLAIMS
-  // claims go to human review, never auto-publish. It sits LAST, after
-  // the no_claims refusal AND after the report basis, the totality and
-  // the grounding — so the verdict names the FIRST failing rule in gate
-  // order: a thin draft without a report is refused (not reviewed), a
-  // thin draft with an ungrounded claim reports its finding, and only a
-  // thin draft that is otherwise fully grounded reports the count. The
-  // per-claim entries carry no findings — the COUNT is the reason, not
-  // any one claim — and the report's limitation labels ride verbatim.
+  // 6. THE TOPIC (ADR-0086 §7): a discount/deal/off-topic draft is a
+  // POLICY rejection, decided BEFORE the substance count — a toaster
+  // with 3 grounded claims is still a toaster. The classifier is
+  // deterministic over the document's own headline + summary + claim
+  // texts; the bridge translates this verdict into a terminal
+  // retirement (the gate itself never writes).
+  const claimTexts = readClaimTexts(modelClaims);
+  const topic = classifyTopicText({
+    title: typeof document['headlineFa'] === 'string' ? document['headlineFa'] : '',
+    excerpt: typeof document['summaryFa'] === 'string' ? document['summaryFa'] : undefined,
+    claimTexts,
+  });
+  if (topic.kind === 'off_topic_discount') {
+    return {
+      kind: 'requires_review',
+      reason: 'off_topic_discount',
+      claims: modelClaims.map((_, index) => ({ claimIndex: index, findings: [] })),
+      limitationLabels: report.limitations,
+    };
+  }
+
+  // 7. THE SUBSTANCE COUNT (ADR-0079 §3.7a): fewer than
+  // AUTO_GATE_MIN_CLAIMS claims go to human review, never auto-publish.
+  // It sits after the no_claims refusal AND after the report basis, the
+  // totality, the grounding and the topic — so the verdict names the
+  // FIRST failing rule in gate order: a thin draft without a report is
+  // refused (not reviewed), a thin draft with an ungrounded claim
+  // reports its finding, a discount draft reports its topic, and only
+  // a thin draft that is otherwise fully grounded and on-topic reports
+  // the count. The per-claim entries carry no findings — the COUNT is
+  // the reason, not any one claim — and the report's limitation labels
+  // ride verbatim.
   if (modelClaims.length < AUTO_GATE_MIN_CLAIMS) {
     return {
       kind: 'requires_review',
       reason: 'insufficient_claims',
+      claims: modelClaims.map((_, index) => ({ claimIndex: index, findings: [] })),
+      limitationLabels: report.limitations,
+    };
+  }
+
+  // 8. THE SUBSTANCE DEPTH (ADR-0086 §2): three copies of one fact are
+  // ONE fact (normalized-text dedupe), and a one-liner body is a thin
+  // draft whatever its claim count — msg 31 passed the count with one
+  // sentence. Both go to human review, never auto-publish.
+  if (countDistinctClaims(claimTexts) < AUTO_GATE_MIN_CLAIMS) {
+    return {
+      kind: 'requires_review',
+      reason: 'insufficient_claims',
+      claims: modelClaims.map((_, index) => ({ claimIndex: index, findings: [] })),
+      limitationLabels: report.limitations,
+    };
+  }
+  const summaryText = typeof document['summaryFa'] === 'string' ? document['summaryFa'] : '';
+  if (
+    countSummarySentences(summaryText) < AUTO_GATE_MIN_SUMMARY_SENTENCES ||
+    countSummaryWords(summaryText) < AUTO_GATE_MIN_SUMMARY_WORDS
+  ) {
+    return {
+      kind: 'requires_review',
+      reason: 'insufficient_summary',
+      claims: modelClaims.map((_, index) => ({ claimIndex: index, findings: [] })),
+      limitationLabels: report.limitations,
+    };
+  }
+
+  // 9. THE VERDICT (ADR-0086 §3): the document must carry a `verdict`
+  // — model-authored (prompt v4) or Soul-authored (rewrite v2). Absent
+  // ⇒ human review: a verdict-less draft never reaches Gemini (owner
+  // order (i) — Gemini only for approved posts).
+  const verdictText = document['verdict'];
+  if (typeof verdictText !== 'string' || verdictText.trim().length === 0) {
+    return {
+      kind: 'requires_review',
+      reason: 'missing_verdict',
       claims: modelClaims.map((_, index) => ({ claimIndex: index, findings: [] })),
       limitationLabels: report.limitations,
     };

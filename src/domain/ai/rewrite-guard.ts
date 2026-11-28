@@ -42,11 +42,14 @@ export function rewriteDigitSequences(text: string): readonly string[] {
 export type RewriteGuardRefusalCode = 'empty_rewrite' | 'number_not_in_raw';
 
 /**
- * Check a rewritten headline + summary against the raw fact basis.
- * Returns `ok: true` when every digit-sequence in the rewritten text
- * occurs in the folded raw text (raw headline + raw summary + claim
+ * Check a rewritten headline + summary + verdict against the raw fact
+ * basis. Returns `ok: true` when every digit-sequence in the rewritten
+ * text occurs in the folded raw text (raw headline + raw summary + claim
  * texts); otherwise the FIRST offending sequence is named (the folded
  * token only — never raw draft text) so the refusal stays log-safe.
+ * ADR-0086 §3: the rewritten verdict is checked too — a number the
+ * Soul invented in the closing takeaway refuses exactly like one in
+ * the body.
  */
 export function checkRewritePreservesNumbers(input: {
   readonly rawHeadlineFa: string;
@@ -54,19 +57,21 @@ export function checkRewritePreservesNumbers(input: {
   readonly rawClaimTexts: readonly string[];
   readonly rewrittenHeadlineFa: string;
   readonly rewrittenSummaryFa: string;
+  readonly rewrittenVerdictFa: string;
 }):
   | { readonly ok: true }
   | { readonly ok: false; readonly code: RewriteGuardRefusalCode; readonly token?: string } {
   if (
     input.rewrittenHeadlineFa.trim().length === 0 ||
-    input.rewrittenSummaryFa.trim().length === 0
+    input.rewrittenSummaryFa.trim().length === 0 ||
+    input.rewrittenVerdictFa.trim().length === 0
   ) {
     return { ok: false, code: 'empty_rewrite' };
   }
   const rawFolded = foldDigitsForRewriteGuard(
     [input.rawHeadlineFa, input.rawSummaryFa, ...input.rawClaimTexts].join('\n'),
   );
-  const rewritten = `${input.rewrittenHeadlineFa}\n${input.rewrittenSummaryFa}`;
+  const rewritten = `${input.rewrittenHeadlineFa}\n${input.rewrittenSummaryFa}\n${input.rewrittenVerdictFa}`;
   for (const token of rewriteDigitSequences(rewritten)) {
     if (!rawFolded.includes(token)) {
       return { ok: false, code: 'number_not_in_raw', token };

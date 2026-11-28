@@ -21,6 +21,7 @@ import type { DbExecutor } from '../../adapters/db/db-executor';
 import { findEditorialSourceItem } from '../../adapters/db/editorial-store';
 import type { JobsEngine, CreateDurableJobResult } from '../jobs/engine';
 import { editorialPrepareDraftIdempotencyKey } from '../../domain/editorial/identity';
+import { classifyTopicText } from '../../domain/publishing/topic-filter';
 
 export interface EnqueueEditorialPrepareDraftInput {
   readonly engine: JobsEngine;
@@ -30,7 +31,10 @@ export interface EnqueueEditorialPrepareDraftInput {
 
 export type EnqueueEditorialPrepareDraftResult =
   | { readonly kind: 'created' | 'existing' | 'conflict'; readonly jobId: string }
-  | { readonly kind: 'rejected'; readonly reason: 'source_item_missing' | 'invalid_input' };
+  | {
+      readonly kind: 'rejected';
+      readonly reason: 'source_item_missing' | 'invalid_input' | 'off_topic_discount';
+    };
 
 export async function enqueueEditorialPrepareDraft(
   input: EnqueueEditorialPrepareDraftInput,
@@ -40,6 +44,19 @@ export async function enqueueEditorialPrepareDraft(
   const item = await findEditorialSourceItem(input.executor, input.sourceItemId);
   if (item === null) {
     return { kind: 'rejected', reason: 'source_item_missing' };
+  }
+  // ADR-0086 §8 (owner order (h)) — the PRE-FILTER: a cheap
+  // deterministic topic check runs BEFORE any job (and therefore before
+  // any AI call) — discount/deal/off-topic items are rejected at
+  // intake with a named reason, zero AI tokens spent. The classifier
+  // reads the item's own stored title + body excerpt only; the drain
+  // marks such items terminally `rejected` (no job, no retry).
+  const topic = classifyTopicText({
+    title: item.title,
+    excerpt: item.body_excerpt ?? undefined,
+  });
+  if (topic.kind === 'off_topic_discount') {
+    return { kind: 'rejected', reason: 'off_topic_discount' };
   }
   const idempotencyKey = await editorialPrepareDraftIdempotencyKey(item.id, item.content_hash);
   const result: CreateDurableJobResult = await input.engine.createDurableJob({

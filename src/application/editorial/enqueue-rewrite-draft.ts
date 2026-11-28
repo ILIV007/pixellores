@@ -1,11 +1,13 @@
 /**
- * Rewrite-job enqueue boundary (ADR-0070 §5): the ONLY way an
- * `editorial.rewrite_draft` durable job is created at draft creation.
- * The prepare-draft handler calls this immediately after its fenced
- * commit succeeds, while `AI_GEMINI_REWRITE_ENABLED` is on.
+ * Rewrite-job enqueue boundary (ADR-0070 §5, ADR-0086 §4): the ONLY way
+ * an `editorial.rewrite_draft` durable job is created. The bridge calls
+ * this AFTER a draft passes the auto-gate (owner order (i) — Gemini
+ * Soul rewrites ONLY gate-approved drafts, as the last step before
+ * publish); the prepare-draft handler NEVER enqueues a rewrite at
+ * draft creation.
  *
  * The job row is inserted DIRECTLY through the job store (not through
- * the engine's `createDurableJob` — the handler has no engine
+ * the engine's `createDurableJob` — the caller has no engine
  * reference, and the engine is constructed AFTER the handlers): the
  * row lands `pending` with a deterministic id + idempotency key per
  * draft, and the engine's ordinary dispatch scan picks it up. The
@@ -19,10 +21,9 @@
  * engine's `conflict` outcome, surfaced verbatim, never swallowed.
  *
  * Best-effort by design: the caller treats an enqueue failure as a
- * WARN, never as a prepare-draft failure — the draft is already
- * committed, and failing the job would only replay into the
- * stable-result reuse path, which never re-enqueues. A missed enqueue
- * leaves the draft raw; the bridge defers it while the flag is on (see
+ * WARN, never as a bridge failure — the draft stays `ready` and the
+ * next bridge pass re-enqueues. A missed enqueue leaves the draft raw;
+ * the bridge defers it while the flag is on (see
  * docs/OPEN_DECISIONS.md — the backfill question for pre-existing raw
  * drafts).
  *

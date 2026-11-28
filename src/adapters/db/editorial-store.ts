@@ -152,6 +152,27 @@ export async function markSourceItemQueued(
 }
 
 /**
+ * ADR-0086 §8 — terminally reject a fresh item at the intake
+ * pre-filter. The fenced `processing_status = 'new'` predicate is the
+ * authority (same shape as `markSourceItemQueued`): only a still-new
+ * item flips to `rejected` — `rejected` is a migration-0001 CHECK
+ * value, and a rejected item never re-enters the drain (the drain
+ * scans `new` only). The caller counts the rejection; the item is
+ * never fed to AI.
+ */
+export async function markSourceItemRejected(
+  executor: DbExecutor,
+  input: { readonly sourceItemId: string },
+): Promise<boolean> {
+  const meta = await executor.run({
+    sql: `UPDATE source_items SET processing_status = 'rejected'
+           WHERE id = ? AND processing_status = 'new'`,
+    params: [input.sourceItemId],
+  });
+  return meta.changes === 1;
+}
+
+/**
  * ADR-0068: the durable provenance (`raw_json`) of one source item —
  * the carrier of the feed/og:image image URL (`imageUrl`). A missing
  * row or a missing value is null — never a throw.

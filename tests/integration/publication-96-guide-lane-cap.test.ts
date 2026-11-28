@@ -37,6 +37,17 @@ function silentLogger() {
   return createLogger({ level: 'error', sink: () => {} });
 }
 
+/**
+ * ADR-0086 §2/§3 — the eligible document: a 5-sentence, 110-word
+ * summary (≥2 sentences, ≥100 words) and a verdict.
+ */
+const LONG_SUMMARY =
+  'خبر تازه از دنیای بازی‌ها می‌آید و چند نکتهٔ مهم دارد که برای بازیکنان اهمیت دارد. ' +
+  'نخست اینکه استودیو بازی تازه را معرفی کرده و جزئیات تازه‌ای از گیم‌پلی را نشان داده است که پیش‌تر دیده نشده بود. ' +
+  'دوم اینکه بازی دوم هم معرفی شد و سازندگان می‌گویند تجربهٔ بازی روان‌تر و کامل‌تر شده است. ' +
+  'سوم اینکه بازی سوم نیز معرفی شد و منتقدان نخستین برداشت‌های خود را منتشر کرده‌اند و بیشتر آن‌ها از طراحی جهان بازی تعریف کرده‌اند. ' +
+  'در پایان باید گفت که این خبر نشان می‌دهد استودیو به بازخورد بازیکنان گوش داده و نسخهٔ تازه را با دقت بیشتری ساخته است و بازیکنان می‌توانند منتظر تجربه‌ای بهتر باشند.';
+
 function eligibleDocument(itemId: string, contentHash: string): string {
   // ADR-0079 §3.7a: the substance gate needs ≥3 grounded claims, so
   // the eligible document carries three — each witnessed verbatim in
@@ -52,7 +63,8 @@ function eligibleDocument(itemId: string, contentHash: string): string {
   return JSON.stringify({
     schemaVersion: 1,
     headlineFa: 'تیتر خبر گیمینگ',
-    summaryFa: 'خلاصهٔ خبر',
+    summaryFa: LONG_SUMMARY,
+    verdict: 'برداشت پایانی: خبر ارزش دنبال‌کردن دارد.',
     modelClaims: CLAIM_TEXTS.map((text) => ({ text, status: 'unverified' })),
     factGuard: report,
   });
@@ -235,6 +247,7 @@ describe('bridge guide lane + category cap (ADR-0068)', () => {
       deferredCategoryCap: 0,
       deferredRewrite: 0,
       failedRewrite: 0,
+      rejectedOffTopic: 0,
       rejected: 0,
       enqueuedPublications: [{ publicationId: 'pub:auto:d-g1', draftId: 'd-g1' }],
     });
@@ -302,6 +315,7 @@ describe('bridge guide lane + category cap (ADR-0068)', () => {
       deferredCategoryCap: 1,
       deferredRewrite: 0,
       failedRewrite: 0,
+      rejectedOffTopic: 0,
       rejected: 0,
       enqueuedPublications: [
         { publicationId: 'pub:auto:d-c1', draftId: 'd-c1' },
@@ -371,6 +385,7 @@ describe('bridge guide lane + category cap (ADR-0068)', () => {
       deferredCategoryCap: 1,
       deferredRewrite: 0,
       failedRewrite: 0,
+      rejectedOffTopic: 0,
       rejected: 0,
       enqueuedPublications: [{ publicationId: 'pub:auto:d-m1', draftId: 'd-m1' }],
     });

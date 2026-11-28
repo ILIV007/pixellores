@@ -10,11 +10,16 @@ import { readRichTextEnvelope } from '../../src/domain/telegram/rich-text-envelo
 
 /**
  * R1.22 Phase A — the v3 editorial→post render contract (ADR-0071):
- * the owner-approved msg-16 form — bold emoji title + Latin game name on
- * its own line, body, real-quote blockquote, ONE figures block (each
- * figure exactly once, Latin digits only, main figure bold+mono), an
- * unlabeled verdict, and the house footer — with NO trust label, NO ⏺
- * separator, NO unverified line, NO 'حرف آخر:' label, and NO source line.
+ * the owner-approved msg-16 form — bold emoji title, body, real-quote
+ * blockquote, ONE figures block (each figure exactly once, Latin digits
+ * only, main figure bold+mono), an unlabeled verdict, and the house
+ * footer — with NO trust label, NO ⏺ separator, NO unverified line,
+ * NO 'حرف آخر:' label, and NO source line.
+ *
+ * ADR-0086 §1 (owner order 2026-11-28): NO standalone game-name line
+ * at all — the stored `gameName` is validated but never rendered, and
+ * the Latin-alias fallback (`readLatinGameAlias`) is deleted. The
+ * title block is the bold title ONLY.
  */
 
 const LRI = '\u2066';
@@ -59,11 +64,13 @@ function gtaDocumentJson(overrides: Record<string, unknown> = {}): string {
 
 /** The exact v3 text for the GTA document (LRI/PDI written out). */
 const GTA_TITLE_LINE = `🏆 ${HEADLINE}`;
-const GTA_GAME_LINE = `${LRI}${GAME_NAME}${PDI}`;
 const GTA_QUOTE_BLOCK = `«${LRI}${QUOTE_TEXT}${PDI}»\n— ${LRI}${QUOTE_ATTRIBUTION}${PDI}`;
 const GTA_FIGURES_BLOCK = `فروش روز اول: ${LRI}$3.79B${PDI}\nپیش‌خرید: ${LRI}32.5M${PDI}`;
+// ADR-0086 §1: NO game-name line — the title block is the title only.
+// The game name survives exactly ONCE in the whole post: inside the
+// quote text itself («...release of Grand Theft Auto VI.»).
 const GTA_EXPECTED_TEXT = [
-  `${GTA_TITLE_LINE}\n${GTA_GAME_LINE}`,
+  GTA_TITLE_LINE,
   SUMMARY,
   GTA_QUOTE_BLOCK,
   GTA_FIGURES_BLOCK,
@@ -76,7 +83,7 @@ function countOccurrences(text: string, needle: string): number {
 }
 
 describe('v3 — renderEditorialPostText reproduces the approved msg-16 form', () => {
-  it('renders the full GTA form byte-for-byte: title+game line, body, quote, figures, verdict, footer', () => {
+  it('renders the full GTA form byte-for-byte: title only, body, quote, figures, verdict, footer', () => {
     const outcome = renderEditorialPostText(gtaDocumentJson());
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
@@ -84,25 +91,22 @@ describe('v3 — renderEditorialPostText reproduces the approved msg-16 form', (
     expect(outcome.envelope.kind).toBe('text');
     expect(outcome.envelope.text).toBe(outcome.text);
 
-    // Title bold; game name italic + text_link over exactly the name.
+    // Title bold over exactly the title line (ADR-0086 §1: no
+    // game-name line — the title block IS the title).
     const titleLen = GTA_TITLE_LINE.length;
-    const nameOffset = outcome.text.indexOf(GAME_NAME);
     expect(outcome.envelope.entities).toContainEqual({
       type: 'bold',
       offset: 0,
       length: titleLen,
     });
-    expect(outcome.envelope.entities).toContainEqual({
-      type: 'italic',
-      offset: nameOffset,
-      length: GAME_NAME.length,
-    });
-    expect(outcome.envelope.entities).toContainEqual({
-      type: 'text_link',
-      offset: nameOffset,
-      length: GAME_NAME.length,
-      url: GAME_URL,
-    });
+    // The game name appears exactly ONCE in the whole post — inside
+    // the quote text — never as a standalone line, never italic,
+    // never a link (the stored gamePageUrl is validated, never
+    // rendered).
+    expect(countOccurrences(outcome.text, GAME_NAME)).toBe(1);
+    expect(outcome.text).not.toContain(`${LRI}${GAME_NAME}${PDI}\n`);
+    expect(outcome.envelope.entities.some((entity) => entity.type === 'italic')).toBe(false);
+    expect(outcome.envelope.entities.some((entity) => entity.type === 'text_link')).toBe(false);
 
     // Quote blockquote over the whole quote block (attribution on its own
     // line INSIDE it); figures: main line bold with the mono value inside,
@@ -322,7 +326,7 @@ describe('v3 — renderEditorialPostText reproduces the approved msg-16 form', (
     );
   });
 
-  it('takes the game name from the longest Latin alias in the mentions report when no gameName is stored', () => {
+  it('ADR-0086 §1: never renders a game-name line from the mentions report — the Latin-alias fallback is deleted', () => {
     const outcome = renderEditorialPostText(
       JSON.stringify({
         schemaVersion: 1,
@@ -340,22 +344,48 @@ describe('v3 — renderEditorialPostText reproduces the approved msg-16 form', (
     );
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
-    expect(outcome.text).toContain(`${LRI}Grand Theft Auto VI${PDI}`);
+    expect(outcome.text).not.toContain('Grand Theft Auto VI');
+    expect(outcome.text).not.toContain('GTA VI');
     expect(outcome.text).not.toContain('جی‌تی‌ای');
+    expect(outcome.text).toBe([HEADLINE, SUMMARY, EDITORIAL_POST_LABELS.footer].join('\n\n'));
   });
 
-  it('renders a plain italic game name when no game-page URL is stored (link is optional, never required)', () => {
+  it('ADR-0086 §1: renders no game-name line whether or not a game-page URL is stored (the URL is validated, never rendered)', () => {
     const outcome = renderEditorialPostText(gtaDocumentJson({ gamePageUrl: undefined }));
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
     expect(outcome.text).toBe(GTA_EXPECTED_TEXT);
-    const nameOffset = outcome.text.indexOf(GAME_NAME);
-    expect(outcome.envelope.entities).toContainEqual({
-      type: 'italic',
-      offset: nameOffset,
-      length: GAME_NAME.length,
-    });
     expect(outcome.envelope.entities.some((entity) => entity.type === 'text_link')).toBe(false);
+    expect(outcome.envelope.entities.some((entity) => entity.type === 'italic')).toBe(false);
+  });
+
+  it('ADR-0086 §6: never renders a quote whose attribution is not a credible NAMED source — the toaster quote is dropped, never rendered', () => {
+    const outcome = renderEditorialPostText(
+      gtaDocumentJson({
+        quote: { text: 'I love this toaster', attribution: 'the most-upvoted review' },
+      }),
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.text).not.toContain('I love this toaster');
+    expect(outcome.text).not.toContain('most-upvoted');
+    expect(outcome.text).not.toContain('«');
+    // Everything else renders: the dropped quote leaves no hole.
+    expect(outcome.text).toContain(SUMMARY);
+    expect(outcome.text).toContain('$3.79B');
+    expect(outcome.text).toContain(VERDICT);
+  });
+
+  it('ADR-0086 §6: a quote from a credible NAMED source still renders — the drop is attribution-shaped, not quote-shaped', () => {
+    const outcome = renderEditorialPostText(
+      gtaDocumentJson({
+        quote: { text: 'A landmark release.', attribution: 'Sam Houser' },
+      }),
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.text).toContain('A landmark release.');
+    expect(outcome.text).toContain('Sam Houser');
   });
 
   it('renders no quote block and no verdict when the document carries neither (never invented)', () => {
@@ -384,13 +414,14 @@ describe('v3 — renderEditorialPostText reproduces the approved msg-16 form', (
     expect(outcome.envelope.entities.some((entity) => entity.type === 'blockquote')).toBe(true); // footer
   });
 
-  it('keeps a quote without attribution as a single-line blockquote', () => {
+  it('drops a quote without attribution (ADR-0086 §6: no named source = no quote)', () => {
     const outcome = renderEditorialPostText(gtaDocumentJson({ quote: { text: QUOTE_TEXT } }));
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
-    expect(outcome.text).toContain(`«${LRI}${QUOTE_TEXT}${PDI}»`);
-    // No attribution LINE (the body/verdict may still carry an em dash mid-sentence).
-    expect(outcome.text).not.toContain('\n— ');
+    // An attribution-less quote names nobody, so it is NOT credible —
+    // the post ships with NO quote at all, not a bare blockquote.
+    expect(outcome.text).not.toContain(QUOTE_TEXT);
+    expect(outcome.text).not.toContain('«');
   });
 
   it('renders a prompt-v1 document (no soulForm) with a plain headline and no emoji', () => {

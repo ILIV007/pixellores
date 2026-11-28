@@ -172,6 +172,7 @@ export async function handleScheduled(
         enqueued: drained.enqueued,
         alreadyQueued: drained.alreadyQueued,
         rejected: drained.rejected,
+        filteredOffTopic: drained.filteredOffTopic,
         conflicts: drained.conflicts,
       });
     } catch {
@@ -232,6 +233,7 @@ export async function handleScheduled(
           deferredCategoryCap: bridged.deferredCategoryCap,
           deferredRewrite: bridged.deferredRewrite,
           failedRewrite: bridged.failedRewrite,
+          rejectedOffTopic: bridged.rejectedOffTopic,
           rejected: bridged.rejected,
         });
       } else {
@@ -328,7 +330,10 @@ export async function handleScheduled(
         mediaAssets: createMediaAssetStore(executor),
         // ADR-0072: the image-generation service (undefined while the
         // flag is off or the binding is absent — the scheduler then
-        // degrades no-photo posts to text, never throws).
+        // has no generated fallback). ADR-0086 §5: with the media seam
+        // wired (above), a photo-less post is NEVER sent as text — it
+        // retries in 10 minutes (`photo_missing`) until its attempt
+        // budget is spent.
         imageGeneration,
         sendGate: { enabled: mode === 'auto' || mode === 'safe-auto' },
         contextProvider: createStoriesPolicyContextProvider(executor),

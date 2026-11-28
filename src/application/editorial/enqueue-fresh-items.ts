@@ -23,7 +23,10 @@
  *    job exists (or already existed — the idempotent `existing`
  *    outcome). A crash between the enqueue and the flip is absorbed by
  *    the next tick's `existing` outcome; a `conflict` or `rejected`
- *    outcome leaves the item `new` for a later honest retry.
+ *    outcome leaves the item `new` for a later honest retry — EXCEPT an
+ *    `off_topic_discount` rejection (ADR-0086 §8): the item flips
+ *    `new` → `rejected` terminally, never re-entering the drain and
+ *    never reaching AI.
  *  - GATE: the caller (cron) runs this ONLY while EDITORIAL_ENABLED is
  *    on — the drain never implies the editorial gate itself, and it
  *    never touches AI, budgets, or publishing.
@@ -33,7 +36,11 @@
  * kept for symmetry with the other cron steps).
  */
 import type { DbExecutor } from '../../adapters/db/db-executor';
-import { listFreshSourceItems, markSourceItemQueued } from '../../adapters/db/editorial-store';
+import {
+  listFreshSourceItems,
+  markSourceItemQueued,
+  markSourceItemRejected,
+} from '../../adapters/db/editorial-store';
 import type { JobsEngine } from '../jobs/engine';
 import { enqueueEditorialPrepareDraft } from './enqueue-prepare-draft';
 import type { Logger } from '../../observability/logger';
@@ -50,6 +57,9 @@ export interface EnqueueFreshSourceItemsReport {
   readonly alreadyQueued: number;
   /** Items whose enqueue was rejected (missing item — a race). */
   readonly rejected: number;
+  /** ADR-0086 §8: items the intake pre-filter rejected as
+   * discount/deal/off-topic — terminally `rejected`, zero AI tokens. */
+  readonly filteredOffTopic: number;
   /** Items whose deterministic job key conflicted (never expected). */
   readonly conflicts: number;
 }
@@ -66,6 +76,7 @@ export async function enqueueFreshSourceItems(input: {
   let enqueued = 0;
   let alreadyQueued = 0;
   let rejected = 0;
+  let filteredOffTopic = 0;
   let conflicts = 0;
   for (const item of fresh) {
     const outcome = await enqueueEditorialPrepareDraft({
@@ -87,6 +98,18 @@ export async function enqueueFreshSourceItems(input: {
         input.logger?.warn('editorial.drain.enqueue_conflict');
         break;
       case 'rejected':
+        if (outcome.reason === 'off_topic_discount') {
+          // ADR-0086 §8 — terminal: the item leaves `new` for
+          // `rejected` and never re-enters the drain; zero AI tokens.
+          // A lost fence (concurrent drain) still counts the filter —
+          // the item is gone from the fresh scan either way.
+          await markSourceItemRejected(input.executor, { sourceItemId: item.id });
+          filteredOffTopic += 1;
+          input.logger?.info('editorial.drain.filtered_off_topic', {
+            sourceItemId: item.id,
+          });
+          break;
+        }
         rejected += 1;
         input.logger?.warn('editorial.drain.enqueue_rejected', {
           reason: outcome.reason,
@@ -94,5 +117,12 @@ export async function enqueueFreshSourceItems(input: {
         break;
     }
   }
-  return { scanned: fresh.length, enqueued, alreadyQueued, rejected, conflicts };
+  return {
+    scanned: fresh.length,
+    enqueued,
+    alreadyQueued,
+    rejected,
+    filteredOffTopic,
+    conflicts,
+  };
 }

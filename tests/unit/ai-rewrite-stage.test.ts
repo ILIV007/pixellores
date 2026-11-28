@@ -46,21 +46,30 @@ import { msUntilNextTehranMidnight } from '../../src/shared/time/tehran-day';
 import { createLogger } from '../../src/observability/logger';
 
 /**
- * ADR-0070 — the Gemini-only Soul rewrite stage: prompt v1 byte-pin,
+ * ADR-0070 — the Gemini-only Soul rewrite stage: prompt v2 byte-pin,
  * output schema, claim-preservation guard, Gemini-only service, mapper
  * rewrite-block helpers, and the new identity/time helpers. Fully
  * offline; the service tests use the same injected-fake pattern as
  * ai-draft-service.test.ts (no native binding, no network, no real D1).
  */
 
-describe('rewrite prompt v1 (ADR-0070 §3)', () => {
+describe('rewrite prompt v2 (ADR-0070 §3, ADR-0086 §3)', () => {
   it('is deterministic and version-stamped', () => {
     const first = buildNewsRewriteSystemPrompt();
     const second = buildNewsRewriteSystemPrompt();
     expect(first).toBe(second);
     expect(first).toContain(AI_REWRITE_PROMPT_VERSION);
-    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v1');
+    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v2');
     expect(AI_REWRITE_SOUL_VERSION).toBe('v1');
+  });
+
+  it('ADR-0086 §3: prompt v2 demands a verdict, the rumor rule, the admin-voice aside and verbatim naming', () => {
+    const system = buildNewsRewriteSystemPrompt();
+    expect(system).toContain('"verdict"');
+    expect(system).toContain('برداشتِ بسته‌کننده');
+    expect(system).toContain('«احتمال» یا');
+    expect(system).toContain('«پ.ن: …»');
+    expect(system).toContain('عین شکل لاتینِ پیش‌نویس خام');
   });
 
   it('carries the Soul v1 voice rules that left the Workers AI draft prompt', () => {
@@ -116,10 +125,11 @@ describe('rewrite prompt v1 (ADR-0070 §3)', () => {
   });
 });
 
-describe('rewrite output schema (ADR-0070 §3)', () => {
+describe('rewrite output schema (ADR-0070 §3, ADR-0086 §3)', () => {
   const VALID = {
     headlineFa: 'تیتر بازنویسی‌شده',
     summaryFa: 'خلاصهٔ بازنویسی‌شده',
+    verdict: 'برداشت پایانی آزمون: خبر ارزش دنبال‌کردن دارد.',
     categoryEmoji: '🔵',
     trustLabel: '#گزارش‌شده',
   };
@@ -138,8 +148,22 @@ describe('rewrite output schema (ADR-0070 §3)', () => {
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
       expect(parsed.rewrite.headlineFa).toBe('تیتر بازنویسی‌شده');
+      expect(parsed.rewrite.verdict).toBe('برداشت پایانی آزمون: خبر ارزش دنبال‌کردن دارد.');
       expect(parsed.rewrite.trustLabel).toBe('#گزارش‌شده');
     }
+  });
+
+  it('ADR-0086 §3: a missing verdict is invalid_output (schema_mismatch), and an oversized verdict is too', () => {
+    const { verdict: _verdict, ...noVerdict } = VALID;
+    expect(rewriteRejectCode(JSON.stringify(noVerdict))).toBe('schema_mismatch');
+    expect(rewriteRejectCode(JSON.stringify({ ...VALID, verdict: 'ب'.repeat(301) }))).toBe(
+      'schema_mismatch',
+    );
+    expect(rewriteRejectCode(JSON.stringify({ ...VALID, verdict: '' }))).toBe('schema_mismatch');
+    // 300 chars is the bound, not 299.
+    expect(
+      parseAiRewriteOutputJson(JSON.stringify({ ...VALID, verdict: 'ب'.repeat(300) })).ok,
+    ).toBe(true);
   });
 
   it('rejects malformed, empty and schema-mismatched output', () => {
@@ -194,6 +218,7 @@ describe('claim-preservation guard (ADR-0070 §3, ADR-0066 digit folding)', () =
       rawClaimTexts: RAW_CLAIMS,
       rewrittenHeadlineFa: 'فروش 3.79 میلیارد دلار شد',
       rewrittenSummaryFa: 'استودیو از فروش 3.79 میلیارد دلاری خبر داد',
+      rewrittenVerdictFa: 'برداشت پایانی: فروش 3.79 میلیارد دلاری رکورد است.',
     });
     expect(outcome.ok).toBe(true);
   });
@@ -205,6 +230,7 @@ describe('claim-preservation guard (ADR-0070 §3, ADR-0066 digit folding)', () =
       rawClaimTexts: RAW_CLAIMS,
       rewrittenHeadlineFa: 'خبر فروش',
       rewrittenSummaryFa: 'استودیو از فروش 3.79 میلیارد دلاری خبر داد',
+      rewrittenVerdictFa: 'برداشت پایانی: خبر فروش است.',
     });
     expect(outcome.ok).toBe(true);
   });
@@ -216,11 +242,28 @@ describe('claim-preservation guard (ADR-0070 §3, ADR-0066 digit folding)', () =
       rawClaimTexts: RAW_CLAIMS,
       rewrittenHeadlineFa: 'فروش 3.80 میلیارد دلار شد',
       rewrittenSummaryFa: 'استودیو از فروش خبر داد',
+      rewrittenVerdictFa: 'برداشت پایانی: خبر فروش است.',
     });
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) {
       expect(outcome.code).toBe('number_not_in_raw');
       // The rejection names only the folded offending token — never raw text.
+      expect(outcome.token).toBe('3.80');
+    }
+  });
+
+  it('ADR-0086 §3: refuses a number invented in the verdict, exactly like one in the body', () => {
+    const outcome = checkRewritePreservesNumbers({
+      rawHeadlineFa: RAW_HEADLINE,
+      rawSummaryFa: RAW_SUMMARY,
+      rawClaimTexts: RAW_CLAIMS,
+      rewrittenHeadlineFa: 'فروش 3.79 میلیارد دلار شد',
+      rewrittenSummaryFa: 'استودیو از فروش خبر داد',
+      rewrittenVerdictFa: 'برداشت پایانی: فروش 3.80 میلیارد دلاری رکورد است.',
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.code).toBe('number_not_in_raw');
       expect(outcome.token).toBe('3.80');
     }
   });
@@ -232,6 +275,22 @@ describe('claim-preservation guard (ADR-0070 §3, ADR-0066 digit folding)', () =
       rawClaimTexts: RAW_CLAIMS,
       rewrittenHeadlineFa: '',
       rewrittenSummaryFa: '',
+      rewrittenVerdictFa: '',
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.code).toBe('empty_rewrite');
+    }
+  });
+
+  it('ADR-0086 §3: refuses an empty verdict even when headline and summary are fine', () => {
+    const outcome = checkRewritePreservesNumbers({
+      rawHeadlineFa: RAW_HEADLINE,
+      rawSummaryFa: RAW_SUMMARY,
+      rawClaimTexts: RAW_CLAIMS,
+      rewrittenHeadlineFa: 'فروش 3.79 میلیارد دلار شد',
+      rewrittenSummaryFa: 'استودیو از فروش خبر داد',
+      rewrittenVerdictFa: '   ',
     });
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) {
@@ -246,6 +305,7 @@ describe('claim-preservation guard (ADR-0070 §3, ADR-0066 digit folding)', () =
       rawClaimTexts: [],
       rewrittenHeadlineFa: 'تیتر تازه',
       rewrittenSummaryFa: 'خلاصهٔ تازه',
+      rewrittenVerdictFa: 'برداشت پایانی: خبر تازه‌ای است.',
     });
     expect(outcome.ok).toBe(true);
   });
@@ -386,11 +446,13 @@ describe('mapper: soulForm optional + rewrite block (ADR-0070 §4)', () => {
     const document = buildRawDocument({
       headlineFa: 'تیتر خام',
       summaryFa: 'خلاصهٔ خام',
+      verdict: 'برداشت خام مدل.',
       claims: [{ text: 'ادعای مدل', evidenceIds: [ITEM_ID] }],
     });
     const rewritten = applyRewriteToDocument(document, {
       headlineFa: 'تیتر بازنویسی‌شده',
       summaryFa: 'خلاصهٔ بازنویسی‌شده',
+      verdict: 'برداشت Soul: خبر ارزش دنبال‌کردن دارد.',
       categoryEmoji: '🔵',
       trustLabel: '#گزارش‌شده',
       model: 'gemini-3.5-flash-lite',
@@ -401,6 +463,9 @@ describe('mapper: soulForm optional + rewrite block (ADR-0070 §4)', () => {
     });
     expect(rewritten.headlineFa).toBe('تیتر بازنویسی‌شده');
     expect(rewritten.summaryFa).toBe('خلاصهٔ بازنویسی‌شده');
+    expect(rewritten.verdict).toBe('برداشت Soul: خبر ارزش دنبال‌کردن دارد.');
+    // ADR-0086 §3: the overwritten model verdict is preserved for audit.
+    expect(rewritten.rawVerdict).toBe('برداشت خام مدل.');
     expect(rewritten.rawHeadlineFa).toBe('تیتر خام');
     expect(rewritten.rawSummaryFa).toBe('خلاصهٔ خام');
     expect(rewritten.soulForm).toEqual({ categoryEmoji: '🔵', trustLabel: '#گزارش‌شده' });
@@ -416,6 +481,7 @@ describe('mapper: soulForm optional + rewrite block (ADR-0070 §4)', () => {
     const again = applyRewriteToDocument(rewritten, {
       headlineFa: 'تیتر دوم',
       summaryFa: 'خلاصهٔ دوم',
+      verdict: 'برداشت دوم Soul.',
       categoryEmoji: '🎮',
       trustLabel: '#رسمی',
       model: 'gemini-3.1-flash-lite',
@@ -426,11 +492,36 @@ describe('mapper: soulForm optional + rewrite block (ADR-0070 §4)', () => {
     });
     expect(again.rawHeadlineFa).toBe('تیتر خام');
     expect(again.rawSummaryFa).toBe('خلاصهٔ خام');
+    expect(again.rawVerdict).toBe('برداشت خام مدل.');
     expect(again.headlineFa).toBe('تیتر دوم');
+    expect(again.verdict).toBe('برداشت دوم Soul.');
     // And the parse sees the rewritten state with its spent count.
     const parsed = parseDraftDocumentForRewrite(JSON.stringify(again));
     expect(parsed?.alreadyRewritten).toBe(true);
     expect(parsed?.attemptsSpent).toBe(2);
+  });
+
+  it('applyRewrite on a verdict-less draft sets the verdict and leaves rawVerdict absent', () => {
+    const document = buildRawDocument({
+      headlineFa: 'تیتر خام',
+      summaryFa: 'خلاصهٔ خام',
+      claims: [{ text: 'ادعای مدل', evidenceIds: [ITEM_ID] }],
+    });
+    const rewritten = applyRewriteToDocument(document, {
+      headlineFa: 'تیتر بازنویسی‌شده',
+      summaryFa: 'خلاصهٔ بازنویسی‌شده',
+      verdict: 'برداشت Soul: خبر ارزش دنبال‌کردن دارد.',
+      categoryEmoji: '🔵',
+      trustLabel: '#گزارش‌شده',
+      model: 'gemini-3.5-flash-lite',
+      promptVersion: 'pixel-news-rewrite-v2',
+      soulVersion: 'v1',
+      attempts: 1,
+      rewrittenAtMs: 1_700_000_000_000,
+    });
+    expect(rewritten.verdict).toBe('برداشت Soul: خبر ارزش دنبال‌کردن دارد.');
+    expect(rewritten.rawVerdict).toBeUndefined();
+    expect('rawVerdict' in rewritten).toBe(false);
   });
 
   it('marks failed and pending, and parse rejects malformed documents', () => {
@@ -604,6 +695,7 @@ function createFakeClock(start = NOW): { now(): number } & { setNow(value: numbe
 const VALID_REWRITE_JSON = JSON.stringify({
   headlineFa: 'تیتر بازنویسی‌شده',
   summaryFa: 'خلاصهٔ بازنویسی‌شده',
+  verdict: 'برداشت Soul: خبر ارزش دنبال‌کردن دارد.',
   categoryEmoji: '🔵',
   trustLabel: '#گزارش‌شده',
 });
@@ -664,12 +756,13 @@ describe('rewrite service (ADR-0070 §3)', () => {
     expect(outcome.kind).toBe('rewritten');
     if (outcome.kind === 'rewritten') {
       expect(outcome.rewrite.headlineFa).toBe('تیتر بازنویسی‌شده');
+      expect(outcome.rewrite.verdict).toBe('برداشت Soul: خبر ارزش دنبال‌کردن دارد.');
       expect(outcome.rewrite.trustLabel).toBe('#گزارش‌شده');
       expect(outcome.modelId).toBe('gemini-3.5-flash-lite');
       expect(outcome.attempts).toHaveLength(1);
       expect(outcome.attempts[0]?.modelId).toBe('gemini-3.5-flash-lite');
       expect(outcome.attempts[0]?.outcome).toBe('succeeded');
-      expect(outcome.attempts[0]?.promptVersion).toBe('pixel-news-rewrite-v1');
+      expect(outcome.attempts[0]?.promptVersion).toBe('pixel-news-rewrite-v2');
     }
     expect(port.calls).toHaveLength(1);
     expect(port.calls[0]?.maxOutputTokens).toBe(AI_REWRITE_MAX_OUTPUT_TOKENS);

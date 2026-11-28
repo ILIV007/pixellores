@@ -91,6 +91,7 @@ import {
 import { recordQualityRejection } from '../../adapters/db/near-dup-store';
 import { checkPublishGate, recordPublication } from '../../adapters/db/publishing-settings-store';
 import {
+  POLICY_DEFER_REEVALUATE_MS,
   planReleaseAfterScheduleDecision,
   planRetryAfterProvedFailure,
 } from '../../domain/publishing/outbox-lifecycle';
@@ -2197,6 +2198,60 @@ export function createPublicationScheduler(deps: {
           photo = generated;
         }
       }
+    }
+    // ADR-0086 §5 — PHOTO-MANDATORY AT SEND (owner order 2026-11-28):
+    // a post with NO photo (source + generated both resolved to `none`)
+    // is NEVER sent as text. The claim is released to a 10-minute
+    // retry-wait (`photo_missing`) — the next pass re-resolves the
+    // photo (an og:image may have arrived since) — and the attempt
+    // budget bounds it: a spent budget dead-letters at the claim
+    // boundary instead. This runs BEFORE the send-started marker, so
+    // no network effect ever happens for a photo-less post.
+    //
+    // SCOPE: the refusal applies only when the photo resolution
+    // actually ran — i.e. the media seam is wired (production cron
+    // ALWAYS wires it, so the rule always bites in production). A
+    // seam-less scheduler (`photo_seam_absent`) cannot look for photos
+    // at all — it keeps its text-send contract instead of bricking
+    // every send in a configuration that never had photos.
+    if (photo.kind === 'none' && photo.reason !== 'photo_seam_absent') {
+      const retryPlan = planRetryAfterProvedFailure({
+        attempts: generation,
+        maxAttempts: row.max_attempts,
+        retryAfterMs: POLICY_DEFER_REEVALUATE_MS,
+        nowMs,
+      });
+      if (retryPlan.ok && retryPlan.action === 'retry_wait') {
+        const marked = await markClaimedRetryWait(deps.executor, {
+          publicationId: row.id,
+          generation,
+          errorCode: 'photo_missing',
+          runAfterMs: retryPlan.runAfterMs,
+          nowMs,
+        });
+        return marked.kind === 'written'
+          ? {
+              publicationId: row.id,
+              draftId: row.draft_id,
+              outcome: 'retry_scheduled',
+              code: 'photo_missing',
+            }
+          : { publicationId: row.id, draftId: row.draft_id, outcome: 'fence_rejected' };
+      }
+      const deadLetter = await markClaimedDeadLetter(deps.executor, {
+        publicationId: row.id,
+        generation,
+        errorCode: 'attempt_budget_spent',
+        nowMs,
+      });
+      return deadLetter.kind === 'written'
+        ? {
+            publicationId: row.id,
+            draftId: row.draft_id,
+            outcome: 'dead_lettered',
+            code: 'attempt_budget_spent',
+          }
+        : { publicationId: row.id, draftId: row.draft_id, outcome: 'fence_rejected' };
     }
     // THE DURABLE SEND-STARTED MARKER (the d65d811 P1-1 fix): the last
     // write BEFORE any network effect — the machine's `mark_send_started`

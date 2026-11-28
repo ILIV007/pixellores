@@ -125,11 +125,13 @@ export const AI_POLICY_VERSION = 'ai-policy-v2.3';
  * Gemini-only rewrite prompt v1. v2 prompts are still readable history
  * — the version is stamped on every ai_run, so a v2/v3 mix is always
  * attributable. */
-export const AI_PROMPT_VERSION = 'pixel-news-draft-v4';
+export const AI_PROMPT_VERSION = 'pixel-news-draft-v5';
 
 /** Rewrite-stage bounds (ADR-0070 §4–§5): Gemini-only, 1024 output
- * tokens (headline + summary + two enum fields); at most 2 rewrite
- * invocations per draft, then the document is marked rewrite.failed. */
+ * tokens (headline + summary + verdict + two enum fields — ADR-0086 §3
+ * keeps 1024: the one-sentence verdict fits the existing headroom);
+ * at most 2 rewrite invocations per draft, then the document is
+ * marked rewrite.failed. */
 export const AI_REWRITE_MAX_OUTPUT_TOKENS = 1024;
 export const AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT = 2;
 

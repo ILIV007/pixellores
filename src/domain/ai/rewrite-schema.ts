@@ -12,11 +12,14 @@ import { z } from 'zod';
 import { SOUL_CATEGORY_EMOJIS, SOUL_TRUST_LABELS } from './types';
 import type { AiRewriteOutput } from './rewrite-prompt';
 
-/** Shape Gemini must emit for the news-rewrite task (versioned v1). */
+/** Shape Gemini must emit for the news-rewrite task (versioned v2 —
+ * ADR-0086 §3: `verdict` is REQUIRED, one closing takeaway grounded
+ * only in the claims; missing = `invalid_output`). */
 export const aiRewriteOutputSchema = z
   .object({
     headlineFa: z.string().min(1).max(200),
     summaryFa: z.string().min(1).max(1000),
+    verdict: z.string().min(1).max(300),
     categoryEmoji: z.enum(SOUL_CATEGORY_EMOJIS),
     trustLabel: z.enum(SOUL_TRUST_LABELS),
   })

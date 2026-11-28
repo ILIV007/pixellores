@@ -692,7 +692,7 @@ describe('R1.17 — shared-entity candidate → evaluation → durable decision 
   it('proposes different_event_proposed and insufficient_evidence per the fixture', async () => {
     const harness = createHarness();
     harness.setRelationScript((script) =>
-      script.sideBEvidenceId === 'item-discount'
+      script.sideBEvidenceId === 'item-soundtrack'
         ? proposedBothSides('different_event_proposed', script)
         : insufficient(script),
     );
@@ -701,12 +701,12 @@ describe('R1.17 — shared-entity candidate → evaluation → durable decision 
     await seedAlias(harness.executor, { entityId: 'ent-er2', alias: 'ER Two' });
 
     await seedItem(harness.executor, {
-      id: 'item-discount',
+      id: 'item-soundtrack',
       sourceId: 'src-er-b',
-      title: 'ER Two store discount goes live this weekend',
-      body: 'The publisher store lists the game 40 percent off.',
+      title: 'ER Two soundtrack album arrives this Friday',
+      body: 'The publisher announced the original soundtrack album for the game.',
     });
-    await enqueueAndRun(harness, 'item-discount');
+    await enqueueAndRun(harness, 'item-soundtrack');
 
     const hashDate = await seedItem(harness.executor, {
       id: 'item-date',
@@ -719,7 +719,7 @@ describe('R1.17 — shared-entity candidate → evaluation → durable decision 
     const storyDateId = await storyIdForSnapshot('item-date', hashDate);
     const document = await readDraftDocument(harness.executor, storyDateId);
     const report = eventRelationOf(document!);
-    // The single pair evaluated against the discount-story candidate
+    // The single pair evaluated against the soundtrack-story candidate
     // resolves the fixture deterministically.
     expect(report.counts.pairsEvaluated).toBe(1);
     expect(report.pairs[0]?.verdict).toBe('different_event_proposed');
