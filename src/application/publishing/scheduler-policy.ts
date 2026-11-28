@@ -52,12 +52,16 @@ const CONTENT_TYPE_TO_MIX: Readonly<Record<string, MixCategory>> = {
   mobile: 'mobile',
   hardware: 'hardware',
   free_game: 'free_discount_indie',
-  discount: 'free_discount_indie',
   indie: 'free_discount_indie',
   esports: 'esports',
 };
 
-/** The closed 24-label `stories.content_type` vocabulary (migration 0001). */
+/** The closed 23-label `stories.content_type` vocabulary (migration 0001).
+ * ADR-0086 §7: `discount` is GONE — discount posts are a policy
+ * rejection (owner order 2026-11-28), never a mix category. A story
+ * still carrying content_type `discount` maps to `unknown_content_type`
+ * (the bridge skips its cap, the scheduler refuses its send) — it can
+ * never publish through either path. */
 export const STORY_CONTENT_TYPES: readonly string[] = Object.freeze(
   Object.keys(CONTENT_TYPE_TO_MIX).sort(),
 );

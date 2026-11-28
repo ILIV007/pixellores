@@ -384,7 +384,7 @@ describe('publication-97 image generation (ADR-0072)', () => {
     expect(messageCalls).toHaveLength(0);
   });
 
-  it('never replaces a refused real photo with a generated one (text fallback)', async () => {
+  it('never replaces a refused real photo with a generated one (ADR-0086 §5: defers instead of text fallback)', async () => {
     await insertStory('s-gen-3');
     await insertDraft('d-gen-3', 's-gen-3');
     await insertSourceItem('item-gen-3', 's-gen-3', IMAGE_URL_1, 'https://example.com/article-3');
@@ -394,14 +394,21 @@ describe('publication-97 image generation (ADR-0072)', () => {
     await enqueue('pub-gen-3', 'd-gen-3');
     const report = await buildScheduler(transport, imageService).scanDuePublications();
 
-    expect(report.details[0]).toMatchObject({ publicationId: 'pub-gen-3', outcome: 'sent' });
+    // ADR-0086 §5: a refused photo is still never replaced by a
+    // generated one — and the post no longer falls back to text
+    // either: it defers (photo_missing) until a usable photo exists.
+    expect(report.details[0]).toMatchObject({
+      publicationId: 'pub-gen-3',
+      outcome: 'retry_scheduled',
+      code: 'photo_missing',
+    });
     expect(imageService.calls).toBe(0);
     expect(bytesCalls).toHaveLength(0);
     expect(photoCalls).toHaveLength(0);
-    expect(messageCalls).toHaveLength(1);
+    expect(messageCalls).toHaveLength(0);
   });
 
-  it('degrades to text when generation fails (never blocks the post)', async () => {
+  it('defers when generation fails (ADR-0086 §5: never blocks the post with a text send)', async () => {
     await insertStory('s-gen-4');
     await insertDraft('d-gen-4', 's-gen-4');
     await insertSourceItem('item-gen-4', 's-gen-4', null, 'https://example.com/article-4');
@@ -410,12 +417,15 @@ describe('publication-97 image generation (ADR-0072)', () => {
     await enqueue('pub-gen-4', 'd-gen-4');
     const report = await buildScheduler(transport, imageService).scanDuePublications();
 
-    expect(report.details[0]).toMatchObject({ publicationId: 'pub-gen-4', outcome: 'sent' });
+    expect(report.details[0]).toMatchObject({
+      publicationId: 'pub-gen-4',
+      outcome: 'retry_scheduled',
+      code: 'photo_missing',
+    });
     expect(imageService.calls).toBe(1);
     expect(bytesCalls).toHaveLength(0);
     expect(photoCalls).toHaveLength(0);
-    expect(messageCalls).toHaveLength(1);
-    expect(messageCalls[0]?.text).toContain('تیتر خبر گیمینگ');
+    expect(messageCalls).toHaveLength(0);
     // No generated asset row was written (the ledger insert happens
     // only after a successful generation).
     const assets = await executor.query<{ id: string }>({
@@ -424,7 +434,7 @@ describe('publication-97 image generation (ADR-0072)', () => {
     expect(assets.rows).toHaveLength(0);
   });
 
-  it('degrades to text without spending generation when the caption cannot fit the disclosure', async () => {
+  it('defers without spending generation when the caption cannot fit the disclosure (ADR-0086 §5)', async () => {
     await insertStory('s-gen-5');
     await insertDraft('d-gen-5', 's-gen-5', 'خ'.repeat(1200));
     await insertSourceItem('item-gen-5', 's-gen-5', null, 'https://example.com/article-5');
@@ -433,15 +443,19 @@ describe('publication-97 image generation (ADR-0072)', () => {
     await enqueue('pub-gen-5', 'd-gen-5');
     const report = await buildScheduler(transport, imageService).scanDuePublications();
 
-    expect(report.details[0]).toMatchObject({ publicationId: 'pub-gen-5', outcome: 'sent' });
+    expect(report.details[0]).toMatchObject({
+      publicationId: 'pub-gen-5',
+      outcome: 'retry_scheduled',
+      code: 'photo_missing',
+    });
     // The caption envelope is validated BEFORE the service call: zero
     // generation spent on a post that cannot carry the disclosure.
     expect(imageService.calls).toBe(0);
     expect(bytesCalls).toHaveLength(0);
-    expect(messageCalls).toHaveLength(1);
+    expect(messageCalls).toHaveLength(0);
   });
 
-  it('sends text when the image service is not wired (the pre-0070 behavior)', async () => {
+  it('defers when the image service is not wired (ADR-0086 §5: no text send without a photo)', async () => {
     await insertStory('s-gen-6');
     await insertDraft('d-gen-6', 's-gen-6');
     await insertSourceItem('item-gen-6', 's-gen-6', null, 'https://example.com/article-6');
@@ -449,9 +463,13 @@ describe('publication-97 image generation (ADR-0072)', () => {
     await enqueue('pub-gen-6', 'd-gen-6');
     const report = await buildScheduler(transport, undefined).scanDuePublications();
 
-    expect(report.details[0]).toMatchObject({ publicationId: 'pub-gen-6', outcome: 'sent' });
+    expect(report.details[0]).toMatchObject({
+      publicationId: 'pub-gen-6',
+      outcome: 'retry_scheduled',
+      code: 'photo_missing',
+    });
     expect(bytesCalls).toHaveLength(0);
-    expect(messageCalls).toHaveLength(1);
+    expect(messageCalls).toHaveLength(0);
   });
 
   it('sends 2 source photos as ONE media group (real only, caption ordinal 0)', async () => {

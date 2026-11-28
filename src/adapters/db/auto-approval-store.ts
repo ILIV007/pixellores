@@ -46,7 +46,7 @@ export type ApproveDraftForAutoPublicationOutcome =
 
 /** The deterministic audit action (the query surface of the slice-3 suite). */
 export const AUTO_APPROVAL_AUDIT_ACTION = 'draft_auto_approved' as const;
-/** The system actor id — the gate identity, versioned (ag1). */
+/** The system actor id — the gate identity, versioned (ag2, ADR-0086). */
 export const AUTO_APPROVAL_ACTOR_ID = `auto_gate:${AUTO_GATE_VERSION}` as const;
 
 export async function approveDraftForAutoPublication(

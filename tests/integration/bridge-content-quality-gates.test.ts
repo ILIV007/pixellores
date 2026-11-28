@@ -36,26 +36,39 @@ function silentLogger() {
   return createLogger({ level: 'error', sink: () => {} });
 }
 
+/** ADR-0086 §2/§3 — the eligible document: a 5-sentence, 110-word
+ * summary (≥2 sentences, ≥100 words) and a verdict. */
+const LONG_SUMMARY =
+  'خبر تازه از دنیای بازی‌ها می‌آید و چند نکتهٔ مهم دارد که برای بازیکنان اهمیت دارد. ' +
+  'نخست اینکه استودیو بازی تازه را معرفی کرده و جزئیات تازه‌ای از گیم‌پلی را نشان داده است که پیش‌تر دیده نشده بود. ' +
+  'دوم اینکه بازی دوم هم معرفی شد و سازندگان می‌گویند تجربهٔ بازی روان‌تر و کامل‌تر شده است. ' +
+  'سوم اینکه بازی سوم نیز معرفی شد و منتقدان نخستین برداشت‌های خود را منتشر کرده‌اند و بیشتر آن‌ها از طراحی جهان بازی تعریف کرده‌اند. ' +
+  'در پایان باید گفت که این خبر نشان می‌دهد استودیو به بازخورد بازیکنان گوش داده و نسخهٔ تازه را با دقت بیشتری ساخته است و بازیکنان می‌توانند منتظر تجربه‌ای بهتر باشند.';
+
 function eligibleDocument(
   itemId: string,
   contentHash: string,
   claimTexts: readonly string[] = CLAIM_TEXTS,
   excerptText: string = EXCERPT,
+  headlineFa: string = 'تیتر خبر گیمینگ',
+  rewrite?: Record<string, unknown>,
 ): string {
   const report = buildFactGuardReport({
     snapshot: { sourceItemId: itemId, contentHash },
     evidence: { evidenceId: itemId, excerptText, excerptTruncated: false },
     draftClaims: claimTexts.map((text) => ({ text, evidenceIds: [itemId] })),
-    draftHeadlineFa: 'تیتر خبر گیمینگ',
+    draftHeadlineFa: headlineFa,
     draftSummaryFa: 'خلاصهٔ خبر',
     draftSourceItemId: itemId,
   });
   return JSON.stringify({
     schemaVersion: 1,
-    headlineFa: 'تیتر خبر گیمینگ',
-    summaryFa: 'خلاصهٔ خبر',
+    headlineFa,
+    summaryFa: LONG_SUMMARY,
+    verdict: 'برداشت پایانی: خبر ارزش دنبال‌کردن دارد.',
     modelClaims: claimTexts.map((text) => ({ text, status: 'unverified' })),
     factGuard: report,
+    ...(rewrite === undefined ? {} : { rewrite }),
   });
 }
 
@@ -75,7 +88,9 @@ async function seedReadyDraft(input: {
   readonly publishedAtMs: number | null;
   readonly claimTexts?: readonly string[];
   readonly excerptText?: string;
+  readonly headlineFa?: string;
   readonly createdAt?: number;
+  readonly rewrite?: Record<string, unknown>;
 }): Promise<void> {
   const contentHash = `hash-${input.itemId}`;
   await executor.run({
@@ -117,7 +132,14 @@ async function seedReadyDraft(input: {
     params: [
       input.draftId,
       input.storyId,
-      eligibleDocument(input.itemId, contentHash, input.claimTexts, input.excerptText ?? EXCERPT),
+      eligibleDocument(
+        input.itemId,
+        contentHash,
+        input.claimTexts,
+        input.excerptText ?? EXCERPT,
+        input.headlineFa,
+        input.rewrite,
+      ),
       input.createdAt ?? NOW,
       input.createdAt ?? NOW,
     ],
@@ -163,6 +185,7 @@ beforeEach(async () => {
     'sources',
     'settings',
     'quality_rejections',
+    'jobs',
   ]) {
     await db.prepare(`DELETE FROM ${table}`).run();
   }
@@ -259,5 +282,163 @@ describe('bridge freshness gate — stale drafts retire (ADR-0079 §3.3)', () =>
     expect(bridged.approved).toBe(1);
     expect(await readDraftStatus('d-fresh')).toBe('auto_approved');
     expect(await readQualityRejections()).toHaveLength(0);
+  });
+});
+
+describe('bridge off-topic gate — discount drafts retire (ADR-0086 §7)', () => {
+  it('retires a fresh toaster-shape draft terminally (off_topic_discount): a quality row + rejected, never enqueued, never deferred', async () => {
+    await seedReadyDraft({
+      storyId: 's-toaster',
+      draftId: 'd-toaster',
+      itemId: 'item-toaster',
+      articleUrl: 'https://example.com/toaster/',
+      publishedAtMs: NOW - 3_600_000,
+      headlineFa: 'توستر تازه با ۵۰٪ تخفیف',
+      claimTexts: ['توستر تازه با تخفیف عرضه شد', 'قیمت توستر کاهش یافت', 'فروش توستر آغاز شد'],
+      excerptText: 'توستر تازه با تخفیف عرضه شد. قیمت توستر کاهش یافت. فروش توستر آغاز شد.',
+    });
+    const bridged = await bridgeReadyDrafts({
+      executor,
+      destination: DESTINATION,
+      mode: 'auto',
+      nowMs: NOW,
+      logger: silentLogger(),
+    });
+    expect(bridged.kind).toBe('bridged');
+    if (bridged.kind !== 'bridged') return;
+    expect(bridged.scanned).toBe(1);
+    expect(bridged.rejectedOffTopic).toBe(1);
+    expect(bridged.enqueued).toBe(0);
+    expect(bridged.approved).toBe(0);
+    expect(bridged.requiresReview).toBe(0);
+    expect(await readDraftStatus('d-toaster')).toBe('rejected');
+    expect(await countPublications()).toBe(0);
+    const rejections = await readQualityRejections();
+    expect(rejections).toHaveLength(1);
+    expect(rejections[0]?.id).toBe('qr:offtopic:d-toaster');
+    expect(rejections[0]?.fingerprint).toBe('offtopic:hash-item-toaster');
+    expect(rejections[0]?.reason).toBe('off_topic_discount');
+  });
+
+  it('a second pass never re-enqueues the retired draft (the retirement is terminal)', async () => {
+    await seedReadyDraft({
+      storyId: 's-toaster-2',
+      draftId: 'd-toaster-2',
+      itemId: 'item-toaster-2',
+      articleUrl: 'https://example.com/toaster-2/',
+      publishedAtMs: NOW - 3_600_000,
+      headlineFa: 'توستر تازه با ۵۰٪ تخفیف',
+      claimTexts: ['توستر تازه با تخفیف عرضه شد', 'قیمت توستر کاهش یافت', 'فروش توستر آغاز شد'],
+      excerptText: 'توستر تازه با تخفیف عرضه شد. قیمت توستر کاهش یافت. فروش توستر آغاز شد.',
+    });
+    const first = await bridgeReadyDrafts({
+      executor,
+      destination: DESTINATION,
+      mode: 'auto',
+      nowMs: NOW,
+      logger: silentLogger(),
+    });
+    expect(first.kind).toBe('bridged');
+    const second = await bridgeReadyDrafts({
+      executor,
+      destination: DESTINATION,
+      mode: 'auto',
+      nowMs: NOW,
+      logger: silentLogger(),
+    });
+    expect(second.kind).toBe('bridged');
+    if (second.kind !== 'bridged') return;
+    expect(second.scanned).toBe(0);
+    expect(second.rejectedOffTopic).toBe(0);
+    expect(await readDraftStatus('d-toaster-2')).toBe('rejected');
+  });
+});
+
+describe('bridge rewrite seam — Gemini only after the gate (ADR-0086 §4, owner order (i))', () => {
+  const REWRITTEN_BLOCK = {
+    status: 'rewritten',
+    model: 'gemini',
+    promptVersion: 'pixel-news-rewrite-v2',
+    soulVersion: 'v1',
+    attempts: 1,
+    rewrittenAtMs: NOW,
+  };
+
+  async function countRewriteJobs(): Promise<number> {
+    const rows = await executor.query<{ n: number }>({
+      sql: "SELECT COUNT(*) AS n FROM jobs WHERE type = 'editorial.rewrite_draft'",
+    });
+    return rows.rows[0]?.n ?? 0;
+  }
+
+  async function bridgeWithRewrite() {
+    return bridgeReadyDrafts({
+      executor,
+      destination: DESTINATION,
+      mode: 'auto',
+      nowMs: NOW,
+      logger: silentLogger(),
+      rewriteRequired: true,
+    });
+  }
+
+  it('an eligible un-rewritten draft defers (deferredRewrite 1): the rewrite job is enqueued HERE, the draft stays ready, nothing publishes', async () => {
+    await seedReadyDraft({
+      storyId: 's-rw-defer',
+      draftId: 'd_rw_defer',
+      itemId: 'item-rw-defer',
+      articleUrl: 'https://www.videogameschronicle.com/news/rw-defer/',
+      publishedAtMs: NOW - 3_600_000,
+    });
+    const bridged = await bridgeWithRewrite();
+    expect(bridged.kind).toBe('bridged');
+    if (bridged.kind !== 'bridged') return;
+    expect(bridged.deferredRewrite).toBe(1);
+    expect(bridged.enqueued).toBe(0);
+    expect(bridged.approved).toBe(0);
+    expect(bridged.failedRewrite).toBe(0);
+    expect(await readDraftStatus('d_rw_defer')).toBe('ready');
+    expect(await countPublications()).toBe(0);
+    expect(await countRewriteJobs()).toBe(1);
+  });
+
+  it('a rewritten eligible draft bridges (enqueued 1): Soul already landed, no second rewrite job', async () => {
+    await seedReadyDraft({
+      storyId: 's-rw-done',
+      draftId: 'd_rw_done',
+      itemId: 'item-rw-done',
+      articleUrl: 'https://www.videogameschronicle.com/news/rw-done/',
+      publishedAtMs: NOW - 3_600_000,
+      rewrite: REWRITTEN_BLOCK,
+    });
+    const bridged = await bridgeWithRewrite();
+    expect(bridged.kind).toBe('bridged');
+    if (bridged.kind !== 'bridged') return;
+    expect(bridged.deferredRewrite).toBe(0);
+    expect(bridged.enqueued).toBe(1);
+    expect(bridged.approved).toBe(1);
+    expect(await readDraftStatus('d_rw_done')).toBe('auto_approved');
+    expect(await countRewriteJobs()).toBe(0);
+  });
+
+  it('a failed-rewrite draft is never bridged (failedRewrite 1): it waits for a human, no rewrite re-enqueue', async () => {
+    await seedReadyDraft({
+      storyId: 's-rw-failed',
+      draftId: 'd_rw_failed',
+      itemId: 'item-rw-failed',
+      articleUrl: 'https://www.videogameschronicle.com/news/rw-failed/',
+      publishedAtMs: NOW - 3_600_000,
+      rewrite: { ...REWRITTEN_BLOCK, status: 'failed', reason: 'provider_unavailable' },
+    });
+    const bridged = await bridgeWithRewrite();
+    expect(bridged.kind).toBe('bridged');
+    if (bridged.kind !== 'bridged') return;
+    expect(bridged.failedRewrite).toBe(1);
+    expect(bridged.enqueued).toBe(0);
+    expect(bridged.approved).toBe(0);
+    expect(bridged.deferredRewrite).toBe(0);
+    expect(await readDraftStatus('d_rw_failed')).toBe('ready');
+    expect(await countPublications()).toBe(0);
+    expect(await countRewriteJobs()).toBe(0);
   });
 });

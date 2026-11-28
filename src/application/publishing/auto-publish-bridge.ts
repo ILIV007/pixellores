@@ -7,7 +7,7 @@
  * callers), `evaluateAutoPublishGate` and the auto-approval transition
  * had zero callers at all. This bridge is the production route:
  *
- *   ready draft → ag1 AUTO GATE (stored bytes only) → fenced
+ *   ready draft → ag2 AUTO GATE (stored bytes only) → fenced
  *   `auto_approved` transition → idempotent `enqueuePublication`
  *   (the pidek1 key over draft + destination).
  *
@@ -40,7 +40,7 @@
  *    contract: every published post carries its `soul_version`).
  *
  * THE PRIORITY (P1, 80 — the documented breaking-news class): an
- * auto-approved draft is ag1-eligible (grounded, official/verified
+ * auto-approved draft is ag2-eligible (grounded, official/verified
  * claims), so it rides P1 — publish within 30–90 minutes (ADR-0079
  * §3.6), NOT quiet-gated (a P2/P3 draft would defer to the next
  * active Tehran window, stranding same-night breaking news until
@@ -73,15 +73,24 @@
  *   scanned five); an unreadable pool fails the pass with zero
  *   writes, like an unreadable history.
  *
- * ADR-0070 — REWRITE SEAM: when the caller threads `rewriteRequired`
- * (the AI_GEMINI_REWRITE_ENABLED flag, resolved once per cron pass),
- * a ready draft bridges ONLY after its Soul rewrite landed
- * (`document.rewrite.status === 'rewritten'`). Anything else is
- * DEFERRED — an un-rewritten draft stays `ready` for a later pass
- * (`deferredRewrite`), and a `rewrite.status = 'failed'` draft is
- * NEVER bridged (`failedRewrite`) until a human reviews it. When the
- * flag is OFF the bridge behaves exactly as today (raw drafts
- * publish) — the flag is the kill-switch.
+ * ADR-0070 — REWRITE SEAM (ADR-0086 §4, owner order (i)): when the
+ * caller threads `rewriteRequired` (the AI_GEMINI_REWRITE_ENABLED
+ * flag, resolved once per cron pass), Gemini Soul rewrites ONLY
+ * gate-approved drafts — Soul is the LAST step before publish. The
+ * seam runs AFTER the gate passes (after the eligible verdict is
+ * recorded, before lane/cap): an un-rewritten draft gets its rewrite
+ * job enqueued HERE and defers this pass (`deferredRewrite`, left
+ * `ready`) — the rewrite lands, the next pass re-gates the rewritten
+ * bytes and bridges. A `rewrite.status = 'failed'` draft is NEVER
+ * bridged (`failedRewrite`) until a human reviews it. When the flag
+ * is OFF the bridge behaves exactly as today (raw drafts publish) —
+ * the flag is the kill-switch.
+ *
+ * ADR-0086 §7 — OFF-TOPIC RETIREMENT: a `requires_review` verdict
+ * with reason `off_topic_discount` is a POLICY rejection, not a thin
+ * draft — it is terminally retired (a `quality_rejections` row +
+ * the draft leaves `ready` for `rejected`, mirroring the stale
+ * path), never deferred. The gate itself never writes.
  *
  * ADR-0074 — RE-EVALUATION + PROGRESS: the gate reads STORED reports
  * only, and a stored pre-ADR-0066 report keeps its false numbers
@@ -124,6 +133,7 @@ import {
   type EnqueueOutcome,
 } from '../../adapters/db/publication-outbox-store';
 import { getCurrentSoulVersion } from '../../adapters/db/soul-store';
+import { enqueueRewriteDraftForDraft } from '../editorial/enqueue-rewrite-draft';
 import { evaluateAutoPublishGate } from '../../domain/publishing/auto-gate';
 import {
   CATEGORY_ROLLING_WINDOW,
@@ -205,6 +215,10 @@ export type AutoPublishBridgeReport =
       /** ADR-0070: drafts NEVER bridged — their rewrite failed and a
        * human must review them first (left `ready`). */
       readonly failedRewrite: number;
+      /** ADR-0086 §7: discount/deal/off-topic drafts terminally
+       * retired this pass (quality_rejections row + draft left `ready`
+       * for `rejected`) — a policy rejection, never a deferral. */
+      readonly rejectedOffTopic: number;
       /** Drafts that failed the transition or the enqueue. */
       readonly rejected: number;
     };
@@ -269,9 +283,11 @@ export async function bridgeReadyDrafts(input: {
   readonly nowMs: number;
   readonly limit?: number;
   /**
-   * ADR-0070: true while AI_GEMINI_REWRITE_ENABLED is on — a draft
-   * bridges only after its Soul rewrite landed. False/absent ⇒ the
-   * bridge behaves exactly as today (raw drafts publish).
+   * ADR-0070 + ADR-0086 §4: true while AI_GEMINI_REWRITE_ENABLED is
+   * on — a gate-eligible draft bridges only after its Soul rewrite
+   * landed; the bridge enqueues the rewrite job for eligible drafts
+   * that have none yet. False/absent ⇒ the bridge behaves exactly as
+   * today (raw drafts publish).
    */
   readonly rewriteRequired?: boolean;
   readonly logger?: Logger;
@@ -330,6 +346,7 @@ export async function bridgeReadyDrafts(input: {
   let deferredCategoryCap = 0;
   let deferredRewrite = 0;
   let failedRewrite = 0;
+  let rejectedOffTopic = 0;
   let rejected = 0;
   let guidesApproved = 0;
   // The categories approved in THIS pass ride the rolling window with
@@ -337,24 +354,6 @@ export async function bridgeReadyDrafts(input: {
   const approvedCategories: MixCategory[] = [];
   const approvalMode = input.mode === 'safe-auto' ? 'safe_auto' : 'auto';
   for (const draft of drafts) {
-    // ADR-0070 — the rewrite seam runs FIRST: a draft whose Soul
-    // rewrite has not landed cannot bridge this pass, whatever the
-    // gate would say. Failed rewrites are never bridged; anything else
-    // un-rewritten is deferred (left `ready`) for a later pass.
-    if (input.rewriteRequired === true) {
-      const rewriteStatus = readRewriteStatus(draft.document_json);
-      if (rewriteStatus === 'failed') {
-        failedRewrite += 1;
-        input.logger?.warn('publishing.bridge.rewrite_failed_skipped', {
-          draftId: draft.id,
-        });
-        continue;
-      }
-      if (rewriteStatus !== 'rewritten') {
-        deferredRewrite += 1;
-        continue;
-      }
-    }
     // ADR-0079 §3.3 — the freshness gate runs BEFORE the auto gate: a
     // stale draft is RETIRED, never bridged, never deferred (a deferral
     // would re-evaluate forever — the livelock family). The primary
@@ -488,6 +487,44 @@ export async function bridgeReadyDrafts(input: {
       }
     }
     if (verdict.kind === 'requires_review') {
+      if (verdict.reason === 'off_topic_discount') {
+        // ADR-0086 §7 — terminal retirement, mirroring the stale path:
+        // a discount/deal/off-topic draft is a POLICY rejection, not a
+        // thin draft — it never re-enters the queue. The quality row
+        // needs a primary reference (fingerprint + source item); without
+        // one the fenced status update alone retires it. A failure
+        // between the row and the fence leaves the draft `ready` and
+        // the next pass retries (convergent, never lost).
+        let retired = false;
+        try {
+          if (primaryReference !== undefined) {
+            await recordQualityRejection(input.executor, {
+              id: `qr:offtopic:${draft.id}`,
+              fingerprint: `offtopic:${primaryReference.content_hash}`,
+              reason: 'off_topic_discount',
+              sourceItemId: primaryReference.id,
+              nowMs: input.nowMs,
+            });
+          }
+          const fence = await input.executor.run({
+            sql: `UPDATE drafts SET status = 'rejected' WHERE id = ? AND status = 'ready'`,
+            params: [draft.id],
+          });
+          retired = fence.changes === 1;
+        } catch {
+          retired = false;
+        }
+        await recordGateEvaluationQuietly(input, draft.id, 'requires_review', verdict.reason);
+        if (retired) {
+          rejectedOffTopic += 1;
+          continue;
+        }
+        rejected += 1;
+        input.logger?.warn('publishing.bridge.off_topic_retirement_failed', {
+          draftId: draft.id,
+        });
+        continue;
+      }
       requiresReview += 1;
       await recordGateEvaluationQuietly(input, draft.id, 'requires_review', verdict.reason);
       continue;
@@ -501,6 +538,47 @@ export async function bridgeReadyDrafts(input: {
     // consecutive-failure count) BEFORE the lane/cap deferrals: the
     // verdict is final whatever the lane and cap decide.
     await recordGateEvaluationQuietly(input, draft.id, 'eligible_auto', null);
+    // ADR-0086 §4 (owner order (i)) — the rewrite seam runs AFTER the
+    // gate passes: Gemini Soul rewrites ONLY gate-approved drafts, and
+    // Soul is the LAST step before publish. A `rewrite.status =
+    // 'failed'` draft is NEVER bridged until a human reviews it.
+    // Anything else un-rewritten gets its rewrite job enqueued HERE
+    // and defers this pass (left `ready`) — the rewrite lands, the
+    // next pass re-gates the rewritten bytes and bridges. An enqueue
+    // failure defers the draft with a warning, never a bridge.
+    if (input.rewriteRequired === true) {
+      const rewriteStatus = readRewriteStatus(documentJson);
+      if (rewriteStatus === 'failed') {
+        failedRewrite += 1;
+        input.logger?.warn('publishing.bridge.rewrite_failed_skipped', {
+          draftId: draft.id,
+        });
+        continue;
+      }
+      if (rewriteStatus !== 'rewritten') {
+        let rewriteEnqueued = false;
+        try {
+          const enqueuedRewrite = await enqueueRewriteDraftForDraft({
+            executor: input.executor,
+            draftId: draft.id,
+            nowMs: input.nowMs,
+            logger: input.logger,
+          });
+          rewriteEnqueued = enqueuedRewrite.kind !== 'rejected';
+        } catch {
+          rewriteEnqueued = false;
+        }
+        if (!rewriteEnqueued) {
+          rejected += 1;
+          input.logger?.warn('publishing.bridge.rewrite_enqueue_failed', {
+            draftId: draft.id,
+          });
+          continue;
+        }
+        deferredRewrite += 1;
+        continue;
+      }
+    }
     // ADR-0068 — lane + cap (both leave the draft `ready` on defer).
     // A lane/cap read failure rejects the draft for this pass —
     // never an approval on an unevaluated cap.
@@ -610,6 +688,7 @@ export async function bridgeReadyDrafts(input: {
     deferredCategoryCap,
     deferredRewrite,
     failedRewrite,
+    rejectedOffTopic,
     rejected,
   };
 }

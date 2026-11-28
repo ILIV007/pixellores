@@ -362,13 +362,9 @@ export function resolveJobsEngine(env: WorkerEnv, logger?: Logger): EngineResolu
           // EDITORIAL_ENABLED or AI_ENABLED.
           enabled: true,
         },
-        rewrite: {
-          // ADR-0070: the rewrite job is enqueued at draft creation ONLY
-          // while the independent stage flag is on. OFF (the shipped
-          // default) ⇒ no rewrite job is ever created and the handler
-          // keeps its exact prior behavior.
-          enabled: ai.config.AI_GEMINI_REWRITE_ENABLED,
-        },
+        // ADR-0086 §4 (owner order (i)): NO rewrite wiring here — the
+        // rewrite job is enqueued by the bridge AFTER the gate passes,
+        // never at draft creation (Gemini only for approved posts).
         nowMs: () => clock.now(),
         logger,
       }) as never,

@@ -728,6 +728,7 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
           rawClaimTexts: claimTexts,
           rewrittenHeadlineFa: parsed.headlineFa,
           rewrittenSummaryFa: parsed.summaryFa,
+          rewrittenVerdictFa: parsed.verdict,
         }),
       buildSuccess: ({ parsed, modelId, usage, attempts }) => ({
         kind: 'rewritten' as const,

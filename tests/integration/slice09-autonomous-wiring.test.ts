@@ -26,6 +26,7 @@ import { effectiveRegistry } from '../../src/domain/source/dead-sources';
 import { withAdditionalSources } from '../../src/domain/source/additional-sources';
 import { seedSourcesFromRegistry } from '../../src/adapters/db/source-registry-store';
 import { readExplicitPublishMode } from '../../src/adapters/db/publishing-settings-store';
+import { createMediaAssetStore } from '../../src/adapters/db/media-asset-store';
 import { sha256Hex } from '../../src/shared/ids/idempotency-key';
 
 /**
@@ -35,7 +36,7 @@ import { sha256Hex } from '../../src/shared/ids/idempotency-key';
  *
  *   REAL source snapshots -> drain (Link 2) -> REAL durable jobs ->
  *   REAL prepare-draft handler (fact-guard riding the commit) -> bridge
- *   (Link 4: ag1 gate -> fenced auto_approved -> idempotent enqueue
+ *   (Link 4: ag2 gate -> fenced auto_approved -> idempotent enqueue
  *   with the Soul stamp) -> REAL scheduler scan (Link 5) -> REAL
  *   rendered send through the FAKE transport -> REAL at-most-once
  *   ledger -> published.
@@ -94,6 +95,7 @@ async function freshDb(executor: DbExecutor): Promise<void> {
     'sources',
     'jobs',
     'budgets',
+    'media_assets',
   ]) {
     await executor.run({ sql: `DELETE FROM ${table}` });
   }
@@ -114,7 +116,7 @@ async function seedSnapshot(executor: DbExecutor): Promise<void> {
     await executor.run({
       sql: `INSERT INTO source_items (id, source_id, external_id, canonical_url, title, body_excerpt,
               author, published_at, fetched_at, content_hash, raw_json, processing_status)
-            VALUES (?, ?, ?, ?, ?, ?, 'نویسندهٔ آزمون', ?, ?, ?, '{}', 'new')`,
+            VALUES (?, ?, ?, ?, ?, ?, 'نویسندهٔ آزمون', ?, ?, ?, ?, 'new')`,
       params: [
         itemId,
         SOURCE_ID,
@@ -125,6 +127,7 @@ async function seedSnapshot(executor: DbExecutor): Promise<void> {
         publishedAt,
         NOW,
         contentHash,
+        JSON.stringify({ imageUrl: `https://media.example/${itemId}.jpg` }),
       ],
     });
   }
@@ -167,9 +170,18 @@ async function createChain(
         )?.[1] ?? 'missing-evidence-id';
       const outcome: AiCallOutcome = {
         kind: 'ok',
+        // ADR-0086 §2/§3 — the traced draft is ag2-eligible: a
+        // 5-sentence, 109-word summary (≥2 sentences, ≥100 words)
+        // and a verdict.
         rawText: JSON.stringify({
           headlineFa: 'تیتر زنجیرهٔ سرتاسری ۰۹',
-          summaryFa: 'خلاصهٔ زنجیرهٔ سرتاسری ۰۹ بر اساس شواهد ارائه‌شده.',
+          summaryFa:
+            'خبر تازه از دنیای بازی‌ها می‌آید و چند نکتهٔ مهم دارد که برای بازیکنان اهمیت دارد. ' +
+            'نخست اینکه استودیوی سازنده نسخهٔ تازهٔ بازی نمونه را منتشر کرده و جزئیات تازه‌ای از گیم‌پلی را نشان داده است که پیش‌تر دیده نشده بود. ' +
+            'دوم اینکه نسخهٔ تازه شامل بخش داستانی گسترده است و سازندگان می‌گویند تجربهٔ بازی روان‌تر و کامل‌تر شده است. ' +
+            'سوم اینکه بهبود عملکرد در نسخهٔ تازه دیده می‌شود و بازیکنان می‌توانند انتظار تجربه‌ای پایدارتر را داشته باشند. ' +
+            'در پایان باید گفت که این خبر نشان می‌دهد استودیو به بازخورد بازیکنان گوش داده و نسخهٔ تازه را با دقت بیشتری ساخته است و بازیکنان می‌توانند منتظر تجربه‌ای بهتر باشند.',
+          verdict: 'برداشت پایانی: نسخهٔ تازه ارزش دنبال‌کردن دارد.',
           claims: claimsByCallIndex(callIndex).map((text) => ({
             text,
             evidenceIds: [evidenceId],
@@ -299,6 +311,13 @@ function makeTransport(
       calls.push({ text: input.content.text });
       return { messageId: next++ };
     },
+    // ADR-0086 §5: the full-chain send rides the photo path — the
+    // caption is the rendered text (untrimmed: the fixture summary
+    // fits the cap).
+    async sendPhotoRich(input) {
+      calls.push({ text: input.caption?.text ?? '' });
+      return { messageId: next++ };
+    },
   };
 }
 
@@ -320,6 +339,7 @@ describe('slice 9 — the wired autonomous chain', () => {
       enqueued: 2,
       alreadyQueued: 0,
       rejected: 0,
+      filteredOffTopic: 0,
       conflicts: 0,
     });
     const statuses = await chain.executor.query<{ processing_status: string }>({
@@ -337,6 +357,82 @@ describe('slice 9 — the wired autonomous chain', () => {
     });
     expect(second.scanned).toBe(0);
     expect(second.enqueued).toBe(0);
+  });
+
+  it('drain intake pre-filter (ADR-0086 §8): a toaster-shape item is rejected terminally with zero AI tokens; a free-game item is NOT filtered', async () => {
+    const chain = await createChain(() => GROUNDED_CLAIMS_A);
+    const toasterId = 'e2e09-item-toaster';
+    const freeId = 'e2e09-item-free';
+    for (const [itemId, title, body, publishedAt] of [
+      [
+        toasterId,
+        'توستر تازه با ۵۰٪ تخفیف',
+        'توستر تازه با تخفیف عرضه شد و قیمت آن کاهش یافت.',
+        NOW - 600,
+      ],
+      [
+        freeId,
+        'بازی نمونه رایگان شد',
+        'استودیو اعلام کرد بازی نمونه از امروز رایگان است و همه می‌توانند آن را دانلود کنند.',
+        NOW - 500,
+      ],
+    ] as const) {
+      const contentHash = await sha256Hex(`${itemId}\u001f${title}\u001f${body}`);
+      await chain.executor.run({
+        sql: `INSERT INTO source_items (id, source_id, external_id, canonical_url, title, body_excerpt,
+                author, published_at, fetched_at, content_hash, raw_json, processing_status)
+              VALUES (?, ?, ?, ?, ?, ?, 'نویسندهٔ آزمون', ?, ?, ?, ?, 'new')`,
+        params: [
+          itemId,
+          SOURCE_ID,
+          `${itemId}-ext`,
+          `https://example.com/${itemId}`,
+          title,
+          body,
+          publishedAt,
+          NOW,
+          contentHash,
+          JSON.stringify({}),
+        ],
+      });
+    }
+    const report = await enqueueFreshSourceItems({
+      executor: chain.executor,
+      engine: chain.engine,
+      logger,
+    });
+    expect(report).toEqual({
+      scanned: 4,
+      enqueued: 3,
+      alreadyQueued: 0,
+      rejected: 0,
+      filteredOffTopic: 1,
+      conflicts: 0,
+    });
+    const statuses = await chain.executor.query<{ id: string; processing_status: string }>({
+      sql: `SELECT id, processing_status FROM source_items ORDER BY published_at ASC`,
+    });
+    expect(statuses.rows).toEqual([
+      { id: ITEM_A_ID, processing_status: 'queued' },
+      { id: ITEM_B_ID, processing_status: 'queued' },
+      { id: toasterId, processing_status: 'rejected' },
+      { id: freeId, processing_status: 'queued' },
+    ]);
+    // Zero jobs for the toaster — it never reached the queue, so no AI
+    // tokens were ever spent on it.
+    const toasterJobs = await chain.executor.query<{ n: number }>({
+      sql: `SELECT COUNT(*) AS n FROM jobs WHERE aggregate_id = ?`,
+      params: [toasterId],
+    });
+    expect(toasterJobs.rows[0]?.n).toBe(0);
+    // A second drain pass sees nothing fresh — the toaster never re-enters.
+    const second = await enqueueFreshSourceItems({
+      executor: chain.executor,
+      engine: chain.engine,
+      logger,
+    });
+    expect(second.scanned).toBe(0);
+    expect(second.filteredOffTopic).toBe(0);
   });
 
   it('full chain: drain -> drafts -> bridge (Soul-stamped) -> scheduler scan -> published', async () => {
@@ -380,6 +476,7 @@ describe('slice 9 — the wired autonomous chain', () => {
       deferredCategoryCap: 0,
       deferredRewrite: 0,
       failedRewrite: 0,
+      rejectedOffTopic: 0,
       rejected: 0,
       enqueuedPublications: [
         {
@@ -413,12 +510,30 @@ describe('slice 9 — the wired autonomous chain', () => {
     }
 
     // THE REAL SCHEDULER (the only artificial piece: the transport).
+    // ADR-0086 §5: the send rides the photo path — the seeded media
+    // rows own the source items' imageUrls (uploaded, official, with
+    // file_ids), and the scheduler is wired with the media-asset store.
+    for (const itemId of [ITEM_A_ID, ITEM_B_ID] as const) {
+      await chain.executor.run({
+        sql: `INSERT INTO media_assets (id, type, canonical_url, mime_type, rights_status,
+                telegram_file_id, status, created_at, updated_at)
+              VALUES (?, 'photo', ?, 'image/jpeg', 'official', ?, 'uploaded', ?, ?)`,
+        params: [
+          `mda-${itemId}`,
+          `https://media.example/${itemId}.jpg`,
+          `file-${itemId}`,
+          NOW_MORNING,
+          NOW_MORNING,
+        ],
+      });
+    }
     const transport = makeTransport(9001);
     const scanClock = fixedClock(NOW_MORNING);
     const scheduler = createPublicationScheduler({
       executor: chain.executor,
       destination: DESTINATION,
       transport,
+      mediaAssets: createMediaAssetStore(chain.executor),
       sendGate: { enabled: true },
       contextProvider: createStoriesPolicyContextProvider(chain.executor),
       clock: scanClock,
@@ -550,6 +665,7 @@ describe('slice 9 — the wired autonomous chain', () => {
       deferredCategoryCap: 0,
       deferredRewrite: 0,
       failedRewrite: 0,
+      rejectedOffTopic: 0,
       rejected: 0,
       enqueuedPublications: [],
     });

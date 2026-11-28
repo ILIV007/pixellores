@@ -431,6 +431,47 @@ describe('conservative mapping (ADR-0042 §2)', () => {
     expect(document.document.gameName).toBeUndefined();
   });
 
+  it('ADR-0086 §6: a quote whose attribution is not a credible NAMED source is stripped at creation — the toaster quote never reaches storage', () => {
+    const document = buildDraftDocument({
+      sourceItemId: ITEM_ID,
+      sourceName: 'منبع رسمی',
+      excerpt,
+      semanticDraft: {
+        headlineFa: 'تیتر مدل',
+        summaryFa: 'خلاصه مدل',
+        claims: [{ text: 'ادعای مدل', evidenceIds: [ITEM_ID] }],
+        quote: { text: 'I love this toaster', attribution: 'the most-upvoted review' },
+      },
+      evidenceGuard: GUARD_REPORT,
+      candidateDiscovery: NO_CANDIDATES_REPORT,
+      candidateAssessment: NO_CANDIDATES_ASSESSMENT,
+      entityMentions: NO_MENTIONS_REPORT,
+      eventRelation: DISABLED_EVENT_RELATION_REPORT,
+    });
+    expect(document.document.quote).toBeUndefined();
+    expect('quote' in document.document).toBe(false);
+  });
+
+  it('ADR-0086 §6: a quote without any attribution is also stripped at creation (an anonymous quote is not a quote)', () => {
+    const document = buildDraftDocument({
+      sourceItemId: ITEM_ID,
+      sourceName: 'منبع رسمی',
+      excerpt,
+      semanticDraft: {
+        headlineFa: 'تیتر مدل',
+        summaryFa: 'خلاصه مدل',
+        claims: [{ text: 'ادعای مدل', evidenceIds: [ITEM_ID] }],
+        quote: { text: 'A real quote.' },
+      },
+      evidenceGuard: GUARD_REPORT,
+      candidateDiscovery: NO_CANDIDATES_REPORT,
+      candidateAssessment: NO_CANDIDATES_ASSESSMENT,
+      entityMentions: NO_MENTIONS_REPORT,
+      eventRelation: DISABLED_EVENT_RELATION_REPORT,
+    });
+    expect(document.document.quote).toBeUndefined();
+  });
+
   it('embeds the versioned Evidence Guard report additively (R1.12, 5B)', () => {
     const document = buildDraftDocument({
       sourceItemId: ITEM_ID,

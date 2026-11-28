@@ -11,6 +11,7 @@ import { findDraftById } from '../../src/adapters/db/editorial-store';
 import type { AiCallOutcome, AiProviderPort } from '../../src/domain/ai/types';
 import { buildDraftDocument, EDITORIAL_DRAFT_LAYOUT } from '../../src/domain/editorial/mapper';
 import { buildEvidenceGuardReport } from '../../src/domain/editorial/evidence-guard';
+import { buildFactGuardReport } from '../../src/domain/editorial/fact-guard';
 import { buildCandidateDiscoveryReport } from '../../src/domain/editorial/candidate-discovery';
 import { buildCandidateAssessmentReport } from '../../src/domain/editorial/candidate-assessment';
 import { emptyEntityMentionsReport } from '../../src/domain/editorial/entity-mentions';
@@ -71,6 +72,54 @@ const DISABLED_EVENT_RELATION_REPORT = disabledEventRelationReport({
   contentHash: HASH,
 });
 
+/**
+ * ADR-0086 §2/§3 — the ag2-eligible summary (5 sentences, 110 words)
+ * shared by the eligible raw draft and the rewritten text: the gate
+ * needs ≥2 sentences and ≥100 words, so both the raw and the Soul
+ * text must carry it for a draft to genuinely reach the publish seam.
+ */
+const LONG_SUMMARY =
+  'خبر تازه از دنیای بازی‌ها می‌آید و چند نکتهٔ مهم دارد که برای بازیکنان اهمیت دارد. ' +
+  'نخست اینکه استودیو بازی تازه را معرفی کرده و جزئیات تازه‌ای از گیم‌پلی را نشان داده است که پیش‌تر دیده نشده بود. ' +
+  'دوم اینکه بازی دوم هم معرفی شد و سازندگان می‌گویند تجربهٔ بازی روان‌تر و کامل‌تر شده است. ' +
+  'سوم اینکه بازی سوم نیز معرفی شد و منتقدان نخستین برداشت‌های خود را منتشر کرده‌اند و بیشتر آن‌ها از طراحی جهان بازی تعریف کرده‌اند. ' +
+  'در پایان باید گفت که این خبر نشان می‌دهد استودیو به بازخورد بازیکنان گوش داده و نسخهٔ تازه را با دقت بیشتری ساخته است و بازیکنان می‌توانند منتظر تجربه‌ای بهتر باشند.';
+
+/** Three distinct number-less claims: the gate's grounding is a number
+ * lens, so number-less claims never require review — the same
+ * relationship to the excerpt as the old single «ادعای مدل» claim. */
+const ELIGIBLE_CLAIMS = [
+  { text: 'ادعای مدل یک', evidenceIds: [ITEM_ID] },
+  { text: 'ادعای مدل دو', evidenceIds: [ITEM_ID] },
+  { text: 'ادعای مدل سه', evidenceIds: [ITEM_ID] },
+];
+
+const ELIGIBLE_GUARD_REPORT = buildEvidenceGuardReport({
+  snapshot: { sourceItemId: ITEM_ID, contentHash: HASH },
+  evidence: { evidenceId: ITEM_ID, excerptText: 'متن شاهد آزمایشی', excerptTruncated: false },
+  draftClaims: ELIGIBLE_CLAIMS,
+  draftHeadlineFa: 'تیتر خام',
+  draftSummaryFa: LONG_SUMMARY,
+  draftSourceItemId: ITEM_ID,
+});
+
+/**
+ * ADR-0086 §2 — the fact-guard report the auto-gate reads. The
+ * evidence-guard alone is NOT enough: the gate's report basis reads
+ * `document.factGuard`, and a draft without one is `refused`
+ * (`report_absent`) — the bridge's ADR-0082 rebuild would have to
+ * rescue it. Production drafts carry the fact-guard from the
+ * prepare-draft commit, so the eligible fixture carries it too.
+ */
+const ELIGIBLE_FACT_GUARD_REPORT = buildFactGuardReport({
+  snapshot: { sourceItemId: ITEM_ID, contentHash: HASH },
+  evidence: { evidenceId: ITEM_ID, excerptText: 'متن شاهد آزمایشی', excerptTruncated: false },
+  draftClaims: ELIGIBLE_CLAIMS,
+  draftHeadlineFa: 'تیتر خام',
+  draftSummaryFa: LONG_SUMMARY,
+  draftSourceItemId: ITEM_ID,
+});
+
 function buildRawDraftJson(): string {
   // The REAL stored shape: the bare inner document, exactly what the
   // prepare-draft handler stores (canonicalizeJson(document.document)).
@@ -93,9 +142,40 @@ function buildRawDraftJson(): string {
   );
 }
 
+function buildEligibleRawDraftJson(): string {
+  // The ag2-eligible raw draft for the BRIDGE tests only: 3 distinct
+  // claims, the long summary, and a verdict — so the gate passes and
+  // the draft actually reaches the rewrite seam. The handler tests
+  // keep the thin `buildRawDraftJson` (they pin its raw values).
+  return JSON.stringify(
+    buildDraftDocument({
+      sourceItemId: ITEM_ID,
+      sourceName: 'منبع رسمی',
+      excerpt: { text: 'متن شاهد آزمایشی', truncated: false },
+      semanticDraft: {
+        headlineFa: 'تیتر خام',
+        summaryFa: LONG_SUMMARY,
+        verdict: 'برداشت پایانی: خبر ارزش دنبال‌کردن دارد.',
+        claims: ELIGIBLE_CLAIMS,
+      },
+      evidenceGuard: ELIGIBLE_GUARD_REPORT,
+      candidateDiscovery: NO_CANDIDATES_REPORT,
+      candidateAssessment: NO_CANDIDATES_ASSESSMENT,
+      entityMentions: NO_MENTIONS_REPORT,
+      eventRelation: DISABLED_EVENT_RELATION_REPORT,
+      factGuard: ELIGIBLE_FACT_GUARD_REPORT,
+    }).document,
+  );
+}
+
 const VALID_REWRITE_JSON = JSON.stringify({
   headlineFa: 'تیتر بازنویسی‌شده',
-  summaryFa: 'خلاصهٔ بازنویسی‌شده',
+  // ADR-0086 §2: the rewritten summary stays ag2-eligible (5 sentences,
+  // 110 words) so a rewritten draft genuinely passes the gate — a thin
+  // rewritten summary would fail the summary floor and never reach the
+  // publish seam, and the bridge test would pass vacuously.
+  summaryFa: LONG_SUMMARY,
+  verdict: 'برداشت Soul: خبر ارزش دنبال‌کردن دارد.',
   categoryEmoji: '🔵',
   trustLabel: '#گزارش‌شده',
 });
@@ -322,14 +402,18 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     expect(draft?.title).toBe('تیتر بازنویسی‌شده');
     const document = parseStoredDocument(draft?.documentJson ?? '');
     expect(document['headlineFa']).toBe('تیتر بازنویسی‌شده');
-    expect(document['summaryFa']).toBe('خلاصهٔ بازنویسی‌شده');
+    expect(document['summaryFa']).toBe(LONG_SUMMARY);
     expect(document['rawHeadlineFa']).toBe('تیتر خام');
     expect(document['rawSummaryFa']).toBe('خلاصهٔ خام');
+    // ADR-0086 §3: the Soul verdict lands on the document; the seed
+    // carried no verdict, so there is no rawVerdict to preserve.
+    expect(document['verdict']).toBe('برداشت Soul: خبر ارزش دنبال‌کردن دارد.');
+    expect(document['rawVerdict']).toBeUndefined();
     expect(document['soulForm']).toEqual({ categoryEmoji: '🔵', trustLabel: '#گزارش‌شده' });
     const rewrite = document['rewrite'] as Record<string, unknown>;
     expect(rewrite['status']).toBe('rewritten');
     expect(rewrite['model']).toBe('gemini-3.5-flash-lite');
-    expect(rewrite['promptVersion']).toBe('pixel-news-rewrite-v1');
+    expect(rewrite['promptVersion']).toBe('pixel-news-rewrite-v2');
     expect(rewrite['soulVersion']).toBe('v1');
     expect(rewrite['attempts']).toBe(1);
     // Claims are untouched: the rewrite re-voices, it never re-extracts.
@@ -348,7 +432,7 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     });
     expect(run?.status).toBe('succeeded');
     expect(run?.model).toBe('gemini-3.5-flash-lite');
-    expect(run?.prompt_version).toBe('pixel-news-rewrite-v1');
+    expect(run?.prompt_version).toBe('pixel-news-rewrite-v2');
     expect(run?.error_code).toBeNull();
   });
 
@@ -454,6 +538,13 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
   });
 
   it('a safety refusal marks the draft failed and the bridge never bridges it', async () => {
+    // The bridge gates BEFORE the rewrite seam, so the draft must be
+    // ag2-eligible first — a thin draft would fail the gate and never
+    // reach the failedRewrite count this test pins.
+    await harness.executor.run({
+      sql: `UPDATE drafts SET document_json = ? WHERE id = ?`,
+      params: [buildEligibleRawDraftJson(), DRAFT_ID],
+    });
     const outcome = await harness.runHandler({ portOutcomes: [{ kind: 'refused' }] });
     expect(outcome.kind).toBe('success');
     const draft = await harness.readDraft();
@@ -487,7 +578,7 @@ describe('bridge rewrite seam over real D1 (ADR-0070 §4)', () => {
 
   beforeEach(async () => {
     harness = await createHarness();
-    await seedStoryAndDraft(harness.executor);
+    await seedStoryAndDraft(harness.executor, { documentJson: buildEligibleRawDraftJson() });
     await seedSoulPointer(harness.executor);
   });
 

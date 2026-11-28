@@ -18,12 +18,19 @@
  * If D1's active Soul ever moves to v2, THIS prompt must be bumped to
  * v2 with the new rules — the `soulVersion` stamped on the rewrite
  * block always names the Soul version THIS prompt encodes.
+ *
+ * Rewrite v2 (ADR-0086 §3): the output gains a REQUIRED `verdict` —
+ * one closing takeaway grounded ONLY in the claims — plus the rumor
+ * rule (headline carries «احتمال»/«شایعه» for #شایعه/#لیک), the
+ * admin-voice aside (one-line «پ.ن: …» closing the summary), and the
+ * verbatim naming rule (the game name exactly as the raw draft wrote
+ * it, Latin form only).
  */
 
 import type { SoulCategoryEmoji, SoulTrustLabel } from './types';
 
 /** Version marker for the shipped rewrite prompt contract. */
-export const AI_REWRITE_PROMPT_VERSION = 'pixel-news-rewrite-v1';
+export const AI_REWRITE_PROMPT_VERSION = 'pixel-news-rewrite-v2';
 
 /** Soul version encoded by this prompt version (see module header). */
 export const AI_REWRITE_SOUL_VERSION = 'v1';
@@ -46,7 +53,7 @@ export function buildNewsRewriteSystemPrompt(): string {
     'قواعد الزامی:',
     '1. فقط و فقط یک شیء JSON معتبر مطابق الگوی زیر برگردان؛ بدون متن اضافه،',
     '   بدون code fence، بدون توضیح:',
-    '   {"headlineFa": string, "summaryFa": string, "categoryEmoji": "🔴|🚨|🏆|🎮|🟢|🔵", "trustLabel": "#رسمی|#تأییدشده|#گزارش‌شده|#شایعه|#لیک|#تکذیب‌شده"}',
+    '   {"headlineFa": string, "summaryFa": string, "verdict": string, "categoryEmoji": "🔴|🚨|🏆|🎮|🟢|🔵", "trustLabel": "#رسمی|#تأییدشده|#گزارش‌شده|#شایعه|#لیک|#تکذیب‌شده"}',
     '2. headlineFa تیتر یک‌خطیِ بازنویسی‌شده و summaryFa خلاصهٔ بازنویسی‌شدهٔ',
     '   همان خبر است — با همان فکت‌ها، همان ترتیب اهمیت، بدون فکت تازه،',
     '   بدون عدد/تاریخ/نامِ تازه یا تغییریافته. ادعاها را دست نزن: خروجی',
@@ -75,6 +82,18 @@ export function buildNewsRewriteSystemPrompt(): string {
     '   (`👾 @pixellores`) را تو اضافه نکن — رندر اضافه می‌کند. هشتگ',
     '   نزن (جز برچسب اعتماد که خودش برچسب است). چیزی منتشر نکن و قصد',
     '   انتشار نداشته باش.',
+    '7. verdict و نام بازی و شایعه —',
+    '   verdict یک جملهٔ پایانی است: یک برداشتِ بسته‌کننده که فقط از',
+    '   ادعاهای خام می‌آید، بدون فکت تازه، بدون عدد تازه؛ اگر ادعاها',
+    '   ارزیابی ندارند، verdict یک جمع‌بندی خنثی از همان فکت‌هاست، نه',
+    '   قضاوت تازه.',
+    '   نام بازی را هرجا می‌آوری عین شکل لاتینِ پیش‌نویس خام بنویس —',
+    '   هرگز ترجمهٔ فارسی و هرگز بسط انگلیسیِ دیگر.',
+    '   اگر trustLabel تو #شایعه یا #لیک است، تیتر باید «احتمال» یا',
+    '   «شایعه» داشته باشد (مثل «احتمال ریمیک…»)؛ هرگز شایعه را خبر',
+    '   قطعی ننویس.',
+    '   می‌توانی خلاصه را با یک خطِ «پ.ن: …» ببندی — یک جملهٔ کوتاه به',
+    '   صدای ادمین، فقط وقتی چیزی برای گفتن داری؛ اجباری نیست.',
   ].join('\n');
 }
 
@@ -115,6 +134,7 @@ export function buildNewsRewriteUserPrompt(input: {
 export interface AiRewriteOutput {
   readonly headlineFa: string;
   readonly summaryFa: string;
+  readonly verdict: string;
   readonly categoryEmoji: SoulCategoryEmoji;
   readonly trustLabel: SoulTrustLabel;
 }

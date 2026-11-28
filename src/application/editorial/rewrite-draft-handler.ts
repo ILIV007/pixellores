@@ -22,8 +22,8 @@
  *   raw and bridgeable while the flag is off. (Recorded decision:
  *   the ADR does not specify this case. The job completes rather than
  *   burning bounded engine retries waiting for a flag flip; a missed
- *   rewrite is re-enqueued only by a fresh draft creation — see
- *   docs/OPEN_DECISIONS.md.)
+ *   rewrite is re-enqueued by the next bridge pass that finds the
+ *   draft gate-eligible — see ADR-0086 §4 and docs/OPEN_DECISIONS.md.)
  * - provider SAFETY REFUSAL → the document is marked
  *   `rewrite.status = 'failed'` (reason `provider_safety_refusal`)
  *   and the job SUCCEEDS: terminal, no model hopping, and the bridge
@@ -357,6 +357,7 @@ export function createEditorialRewriteDraftHandler(
       const rewritten = applyRewriteToDocument(parsed.document, {
         headlineFa: outcome.rewrite.headlineFa,
         summaryFa: outcome.rewrite.summaryFa,
+        verdict: outcome.rewrite.verdict,
         categoryEmoji: outcome.rewrite.categoryEmoji,
         trustLabel: outcome.rewrite.trustLabel,
         model: outcome.modelId,

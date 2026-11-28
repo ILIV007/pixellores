@@ -1,0 +1,89 @@
+/**
+ * Deterministic topic / discount filter (ADR-0086 §7, owner orders
+ * 2026-11-28 17:56 + 20:05 (h)): discount/deal/off-topic items are
+ * rejected with a NAMED reason (`off_topic_discount`) BEFORE any AI
+ * work — at intake (`enqueueEditorialPrepareDraft`) and again pre-gate
+ * (the auto-gate, before claims counting). PURE: no I/O, no provider
+ * calls, deterministic over the input text. The refusal carries the
+ * matched pattern KEY (never source text), so it stays log-safe.
+ *
+ * SCOPE (deliberate): deal/commerce language + a small household-product
+ * denylist — the observed junk class (the toaster: an Amazon Black
+ * Friday discount post). It is NOT a general topic classifier: a
+ * non-gaming post with no commerce language is outside its scope and
+ * stays the substance gate's / human review's problem.
+ *
+ * Deliberate NON-matches (false-positive guards):
+ * - «sales» is never matched — only the word «sale» (`\bsale\b`):
+ *   sales FIGURES («GTA 6 sales hit $3.79B») are legitimate news.
+ * - No standalone «black friday» / «cyber monday» pattern: a «Black
+ *   Friday sales record» story is legitimate sales-figures news; the
+ *   deal words around a sale are the signal, not the event name.
+ * - «free» / «رایگان» never matches, and %-off excludes 100: «100%
+ *   off» is how FREE games are described — a free-game announcement is
+ *   a YES pillar, never filtered.
+ */
+
+/** One matchable pattern: a stable key + a test over the text. */
+interface TopicPattern {
+  readonly key: string;
+  readonly test: (text: string) => boolean;
+}
+
+/** Deal/commerce language, tested over title + excerpt + claim texts. */
+const DEAL_PATTERNS: readonly TopicPattern[] = [
+  { key: 'discount', test: (text) => /discount/i.test(text) },
+  // 1–99% off (or «N percent off»); 100% off is a FREE game, never a deal.
+  {
+    key: 'percent_off',
+    test: (text) => /\b(?:[1-9]|[1-9]\d)\s*(?:%|percent|per\s+cent)\s*off/i.test(text),
+  },
+  { key: 'coupon', test: (text) => /coupon/i.test(text) },
+  { key: 'promo_code', test: (text) => /promo\s*code/i.test(text) },
+  // The word «sale» only — «sales» (figures) never matches.
+  { key: 'sale', test: (text) => /\bsale\b/i.test(text) },
+  { key: 'price_drop', test: (text) => /price\s+(drop|cut|slash)/i.test(text) },
+  { key: 'price_off', test: (text) => /\$\s?\d+\s*off/i.test(text) },
+  { key: 'takhfif', test: (text) => /تخفیف|حراج/.test(text) },
+];
+
+/** Title-only patterns: in a title, these words almost always mean commerce. */
+const TITLE_PATTERNS: readonly TopicPattern[] = [
+  { key: 'deal', test: (title) => /\bdeals?\b/i.test(title) },
+  // Household products that are never gaming news (the toaster class).
+  {
+    key: 'non_gaming_product',
+    test: (title) =>
+      /\b(toaster|toaster oven|blender|microwave|vacuum( cleaner)?|air fryer|coffee maker|kettle|hair dryer|dishwasher|washing machine|refrigerator|fridge)\b/i.test(
+        title,
+      ),
+  },
+];
+
+export type TopicClassification =
+  { readonly kind: 'ok' } | { readonly kind: 'off_topic_discount'; readonly matched: string };
+
+/**
+ * Classify one item/draft by its text. Checks in a FIXED order, so the
+ * reported pattern key is deterministic for the same input. The FIRST
+ * match wins — one key is enough to name the refusal.
+ */
+export function classifyTopicText(input: {
+  readonly title: string;
+  readonly excerpt?: string;
+  readonly claimTexts?: readonly string[];
+}): TopicClassification {
+  const title = input.title;
+  for (const pattern of TITLE_PATTERNS) {
+    if (pattern.test(title)) {
+      return { kind: 'off_topic_discount', matched: pattern.key };
+    }
+  }
+  const joined = [title, input.excerpt ?? '', ...(input.claimTexts ?? [])].join('\n');
+  for (const pattern of DEAL_PATTERNS) {
+    if (pattern.test(joined)) {
+      return { kind: 'off_topic_discount', matched: pattern.key };
+    }
+  }
+  return { kind: 'ok' };
+}

@@ -45,7 +45,7 @@ import { canonicalizeJson } from '../../src/domain/jobs/payloads';
  *   URL) → fixture `same_event_proposed` with BOTH-side citations → the
  *   versioned ledger is stored INSIDE the same fenced draft INSERT and
  *   re-read from D1;
- * - a release-date announcement vs the store-discount item of the SAME
+ * - a release-date announcement vs the soundtrack item of the SAME
  *   game → fixture `different_event_proposed`;
  * - a too-thin follow-up → fixture `insufficient_evidence` (the explicit
  *   zero-citation contract).
@@ -208,10 +208,10 @@ describe('event relations demo — offline runner (R1.17 Phase 5E-1)', () => {
         body: 'ناشر بازی از برگزاری آخر هفتهٔ دسترسی رایگان خبر داد.',
       },
       {
-        id: 'demo-er-discount',
+        id: 'demo-er-soundtrack',
         sourceId: SOURCE_C,
-        title: 'Astra Blade store discount drops 40 percent',
-        body: 'The publisher store lists the game at 40 percent off this weekend.',
+        title: 'Astra Blade soundtrack album arrives this Friday',
+        body: 'The publisher announced the original soundtrack album for the game.',
       },
       {
         id: 'demo-er-thin',
@@ -492,7 +492,7 @@ describe('event relations demo — offline runner (R1.17 Phase 5E-1)', () => {
     console.log(JSON.stringify(summary, null, 2));
 
     // ---- The demo's OWN assertions.
-    const [, faTranslate, discount, thin] = summaryItems;
+    const [, faTranslate, soundtrack, thin] = summaryItems;
 
     // The Persian rewrite's candidate came through the SHARED-ENTITY link
     // (the texts and URLs are entirely different) — not a shared URL.
@@ -505,10 +505,10 @@ describe('event relations demo — offline runner (R1.17 Phase 5E-1)', () => {
     expect(faPairs[0]!.canonicalInputHash).toMatch(/^[0-9a-f]{64}$/);
     expect(faPairs[0]!.aiRunIds).toHaveLength(1);
 
-    // The discount item: a DIFFERENT event of the same game.
-    const discountPairs = discount!.pairs as PairSummary[];
-    expect(discountPairs.length).toBeGreaterThanOrEqual(1);
-    expect(discountPairs.some((pair) => pair.verdict === 'different_event_proposed')).toBe(true);
+    // The soundtrack item: a DIFFERENT event of the same game.
+    const soundtrackPairs = soundtrack!.pairs as PairSummary[];
+    expect(soundtrackPairs.length).toBeGreaterThanOrEqual(1);
+    expect(soundtrackPairs.some((pair) => pair.verdict === 'different_event_proposed')).toBe(true);
 
     // The thin follow-up: the explicit insufficient contract (no citations).
     const thinPairs = thin!.pairs as PairSummary[];

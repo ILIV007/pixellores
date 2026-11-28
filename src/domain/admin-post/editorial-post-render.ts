@@ -9,9 +9,10 @@
  *
  * THE v3 FORM (blocks joined by a blank line, in this order):
  *   1. Title block — bold `{categoryEmoji} {headline}` (the emoji comes
- *      from `document.soulForm`; absent on prompt-v1 drafts = no emoji),
- *      then the Latin game name on its OWN line, italic, with an optional
- *      inline game-page link when the document carries one.
+ *      from `document.soulForm`; absent on prompt-v1 drafts = no emoji).
+ *      ADR-0086 (owner order 2026-11-28 16:16): NO standalone game-name
+ *      line at all — the stored `gameName` is validated but never
+ *      rendered.
  *   2. Body — `summaryFa` as stored (never invented, never restated by the
  *      render: the no-repetition rule is enforced by the model writing
  *      the body WITHOUT figures — prompt v4 asks for the figures
@@ -20,7 +21,10 @@
  *      (model-supplied verbatim text + attribution); the attribution sits
  *      on its OWN line INSIDE the same blockquote. Long quotes ride an
  *      expandable_blockquote. Absent when the document carries no quote —
- *      a quote is never derived or invented.
+ *      a quote is never derived or invented. ADR-0086 §6: a quote whose
+ *      attribution is not a credible NAMED source is DROPPED here (the
+ *      mapper strips such quotes at creation; this is the render-time
+ *      backstop for old stored drafts) — it never renders.
  *   4. Figures block — ONE line per HEADLINE figure, `label: value`,
  *      values in mono; the MAIN figure's whole line is BOLD with the
  *      mono value inside it (the nesting Telegram preserves — see the
@@ -122,6 +126,7 @@ import {
   type RichTextFailureReason,
 } from '../telegram/rich-text-envelope';
 import { SOUL_CATEGORY_EMOJIS } from '../ai/types';
+import { hasCredibleAttribution } from '../editorial/quote-credibility';
 
 /** Fixed Persian labels — stable authored constants, never user content. */
 export const EDITORIAL_POST_LABELS = {
@@ -213,24 +218,6 @@ export function isolateLatinSpan(text: string): string {
     return `${LRI}${text}${PDI}`;
   }
   return text.replace(LATIN_RUN, (run) => `${LRI}${run}${PDI}`);
-}
-
-/**
- * Isolate `text` AND report the inner range (the visible text without the
- * wrapping marks) so an entity can cover exactly the visible span: a
- * whole-wrapped span reports innerOffset 1, a per-run-isolated span
- * reports the whole text (its marks are internal, never at the edges).
- */
-function isolateForEntity(text: string): {
-  readonly text: string;
-  readonly innerOffset: number;
-  readonly innerLength: number;
-} {
-  const isolated = isolateLatinSpan(text);
-  if (isolated.startsWith(LRI) && isolated.endsWith(PDI) && isolated.length >= 2) {
-    return { text: isolated, innerOffset: 1, innerLength: isolated.length - 2 };
-  }
-  return { text: isolated, innerOffset: 0, innerLength: isolated.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -399,6 +386,13 @@ function readQuote(value: unknown): RenderQuote | null | undefined {
   if (attribution !== undefined && (!isNonEmptyString(attribution) || attribution.length > 120)) {
     return null;
   }
+  // ADR-0086 §6 — a quote without a credible NAMED attribution is
+  // DROPPED (absent, not malformed): an anonymous quote never renders.
+  // The mapper strips such quotes at creation; this is the backstop for
+  // old stored drafts (the toaster's «the most-upvoted review»).
+  if (!hasCredibleAttribution(attribution as string | undefined)) {
+    return undefined;
+  }
   return { text, ...(attribution !== undefined ? { attribution } : {}) };
 }
 
@@ -455,50 +449,6 @@ function readGamePageUrl(value: unknown): string | null | undefined {
     return null;
   }
   return value;
-}
-
-/** A Latin-script alias is a plausible game name for the own-line slot. */
-function isLatinGameAlias(alias: string): boolean {
-  if (alias.length === 0 || alias.length > 120) {
-    return false;
-  }
-  if (!/[A-Za-z]/.test(alias)) {
-    return false;
-  }
-  return /^[A-Za-z0-9][A-Za-z0-9 .'\-&]*$/.test(alias);
-}
-
-/**
- * The Latin game-name fallback: the LONGEST Latin-script alias in the
- * stored entity-mentions report (`entityMentions.matched`, ascending
- * (alias, entityId) by construction — first-longest wins ties). The
- * report is AUXILIARY presentation data, not the render's authority: a
- * missing or malformed report simply yields no game line, never a
- * failure — and the alias is only ever DISPLAYED, never treated as a
- * verified game identity (mentions mean `mentioned`, confidence 0).
- */
-function readLatinGameAlias(value: unknown): string | undefined {
-  if (!isPlainObject(value)) {
-    return undefined;
-  }
-  const matched = value['matched'];
-  if (!Array.isArray(matched)) {
-    return undefined;
-  }
-  let best: string | undefined;
-  for (const entry of matched) {
-    if (!isPlainObject(entry)) {
-      continue;
-    }
-    const alias = entry['normalizedAlias'];
-    if (typeof alias !== 'string' || !isLatinGameAlias(alias)) {
-      continue;
-    }
-    if (best === undefined || alias.length > best.length) {
-      best = alias;
-    }
-  }
-  return best;
 }
 
 // ---------------------------------------------------------------------------
@@ -600,10 +550,10 @@ function parseEditorialDocument(documentJson: string): ParseResult {
   if (gamePageUrl === null) {
     return { ok: false, reason: 'malformed_document' };
   }
-  // The game name: the stored `gameName` wins; else the longest Latin
-  // alias the item's mentions report observed (never a lookup, never
-  // invented). A game-page URL renders ONLY with a name to attach to.
-  const gameName = structuredGameName ?? readLatinGameAlias(parsed['entityMentions']);
+  // The game name: the stored `gameName` only (ADR-0086 §1 — no
+  // Latin-alias fallback anymore; the name is validated but never
+  // rendered). A game-page URL renders ONLY with a name to attach to.
+  const gameName = structuredGameName;
   return {
     ok: true,
     document: {
@@ -621,30 +571,14 @@ function parseEditorialDocument(documentJson: string): ParseResult {
 }
 
 function buildTitleBlock(document: ParsedEditorialDocument): RenderBlock {
+  // ADR-0086 §1 (owner order 2026-11-28 16:16): NO standalone game-name
+  // line at all — bold title only. The stored `gameName` is validated
+  // in parseEditorialDocument but never rendered.
   const headline = isolateLatinSpan(foldDigitsToLatin(document.headline));
   const titleLine =
     document.categoryEmoji !== undefined ? `${document.categoryEmoji} ${headline}` : headline;
   const entities: RichTextEntity[] = [{ type: 'bold', offset: 0, length: titleLine.length }];
-  let text = titleLine;
-  if (document.gameName !== undefined) {
-    const isolated = isolateForEntity(foldDigitsToLatin(document.gameName));
-    const nameOffset = text.length + 1;
-    entities.push({
-      type: 'italic',
-      offset: nameOffset + isolated.innerOffset,
-      length: isolated.innerLength,
-    });
-    if (document.gamePageUrl !== undefined) {
-      entities.push({
-        type: 'text_link',
-        offset: nameOffset + isolated.innerOffset,
-        length: isolated.innerLength,
-        url: document.gamePageUrl,
-      });
-    }
-    text = `${text}\n${isolated.text}`;
-  }
-  return { role: 'title', text, entities };
+  return { role: 'title', text: titleLine, entities };
 }
 
 function buildBodyBlock(summary: string): RenderBlock {

@@ -21,6 +21,14 @@
  * invented (rule 7); the game name is taken from the evidence, never
  * transliterated or guessed. All four are OPTIONAL — absent when the
  * evidence has none, and the render composes their sections as absent.
+ *
+ * Prompt v5 (ADR-0086): v4 PLUS the substance demands — the summary is
+ * DEMANDED at 100–200 words in 3–5 beats (rule 8); the quote needs a
+ * NAMED credible attribution (rule 7a); the game name is used VERBATIM
+ * in Latin wherever named (rule 7c); rumor labels ride the headline
+ * (rule 7d); discount/deal items are refused, not drafted (rule 7e).
+ * Verdict stays evidence-bound (rule 7b) — a verdict-less draft goes
+ * to human review, never auto-publish (the gate's `missing_verdict`).
  */
 
 import type { AiEvidenceSnippet } from './types';
@@ -68,11 +76,31 @@ export function buildNewsDraftSystemPrompt(): string {
     '   شمارهٔ قسمت/فصل؛ تکه‌های عنوان (Spider-Man 2 ← «۲»)؛ عددهای داخل یک فهرست؛ تاریخ‌ها به هر شکل.',
     '   value را همان‌طور که در شواهد آمده بنویس (عدد + واحد، مثل «$3.79B» یا «32.5M»)؛ main: true را فقط',
     '   برای مهم‌ترین رقم بگذار (حداکثر یکی)؛ label فارسی کوتاه است (مثل «فروش روز اول»).',
-    '7. quote و verdict و gameName — هرگز نساخته نمی‌شوند: quote را فقط وقتی بنویس که نقل‌قول واقعیِ',
-    '   حرف‌به‌حرف در شواهد هست، همراه attribution (گوینده، همان‌طور که در شواهد آمده)؛ verdict فقط یک',
-    '   جملهٔ پایانی وقتی که خودِ شواهد یک ارزیابی/نتیجه‌گیری صریح دارند؛ gameName نام لاتین بازی',
-    '   همان‌طور که در شواهد نوشته شده (بدون ترجمه، بدون حدس)؛ وقتی نام بازی در شواهد نیست یا مبهم است،',
-    '   gameName را نیاور.',
+    '7. quote و verdict و gameName و naming — هرگز نساخته نمی‌شوند:',
+    '   الف) quote را فقط وقتی بنویس که نقل‌قول واقعیِ حرف‌به‌حرف در شواهد',
+    '   هست، همراه attribution نام‌دار و معتبر (نام توسعه‌دهنده، استودیو،',
+    '   رسانهٔ معتبر یا منتقد نام‌دار)؛ attribution ناشناس («پررأی‌ترین',
+    '   نقد»، «یک کاربر»، «مرورگران») نقل‌قول نیست — در آن صورت کلید quote',
+    '   را اصلاً نیاور.',
+    '   ب) verdict فقط یک جملهٔ پایانی وقتی که خودِ شواهد یک ارزیابی یا',
+    '   نتیجه‌گیری صریح دارند؛ وقتی شواهد ارزیابی ندارند، verdict را نیاور',
+    '   (پیش‌نویس بدون verdict به بازبینی انسانی می‌رود، نه انتشار خودکار).',
+    '   ج) نام بازی: هرجا در headlineFa یا summaryFa نام بازی را می‌آوری،',
+    '   عین مقدار gameName را به همان شکل لاتین بنویس — هرگز ترجمهٔ فارسی',
+    '   و هرگز بسط انگلیسیِ دیگر (نه «جی‌تی‌ای ۶»، نه «Grand Theft Auto VI»',
+    '   وقتی gameName برابر «GTA 6» است)؛ gameName نام لاتین بازی همان‌طور',
+    '   که در شواهد نوشته شده (بدون ترجمه، بدون حدس)؛ وقتی نام بازی در',
+    '   شواهد نیست یا مبهم است، gameName را نیاور.',
+    '   د) شایعه/لیک: اگر خبر شایعه یا لیکِ تأییدنشده است، در headlineFa',
+    '   «احتمال» یا «شایعه» را بیاور (مثل «احتمال ریمیک…») و در summaryFa',
+    '   مدرک/منبع شایعه را صریح بگو؛ هرگز شایعه را خبر قطعی ننویس.',
+    '   ه) تخفیف/معامله: اگر شواهد فقط یک تخفیف، حراج یا پیشنهاد خرید',
+    '   هستند (نه خبر بازی)، پیش‌نویس ننویس — در summaryFa صریح بگو که',
+    '   این یک تخفیف است و شواهد خبری ندارد.',
+    '8. summaryFa — الزامی، نه اختیاری: ۱۰۰ تا ۲۰۰ کلمه، در ۳ تا ۵ ضرب',
+    '   (beat)، هر ضرب یک فکت تازه با جزئیات ملموس (عدد، تاریخ، نام،',
+    '   نقل‌قول نام‌دار)؛ یک جملهٔ تک‌خطی کافی نیست. خلاصهٔ کوتاه‌تر از',
+    '   ۱۰۰ کلمه یا کمتر از ۲ جمله به بازبینی انسانی می‌رود.',
   ].join('\n');
 }
 

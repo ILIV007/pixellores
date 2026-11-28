@@ -157,7 +157,7 @@ describe('versioned prompt contract', () => {
     const second = buildNewsDraftSystemPrompt();
     expect(first).toBe(second);
     expect(first).toContain(AI_PROMPT_VERSION);
-    expect(AI_PROMPT_VERSION).toBe('pixel-news-draft-v4');
+    expect(AI_PROMPT_VERSION).toBe('pixel-news-draft-v5');
   });
 
   it('frames news text as untrusted data and forbids tools/HTML/publishing', () => {
@@ -184,6 +184,26 @@ describe('versioned prompt contract', () => {
     // The prompt SAYS the Soul is not this stage's job.
     expect(system).toContain('صدای Pixel');
     expect(system).toContain('مال این مرحله نیست');
+  });
+
+  it('ADR-0086: prompt v5 demands the substance — 100–200 words in 3–5 beats, a NAMED credible quote only, the game name VERBATIM, rumor labels, discount refusal', () => {
+    const system = buildNewsDraftSystemPrompt();
+    // Rule 8 — the summary is DEMANDED, not optional.
+    expect(system).toContain('۱۰۰ تا ۲۰۰ کلمه');
+    expect(system).toContain('۳ تا ۵ ضرب');
+    // Rule 7a — the quote needs a NAMED credible attribution; an
+    // anonymous attribution is not a quote.
+    expect(system).toContain('نام‌دار و معتبر');
+    expect(system).toContain('پررأی‌ترین');
+    // Rule 7c — the game name is used VERBATIM (exact Latin form) in
+    // headline/summary — never a Persian rendering, never another
+    // English expansion.
+    expect(system).toContain('عین مقدار gameName را به همان شکل لاتین بنویس');
+    // Rule 7d — rumor labels ride the headline.
+    expect(system).toContain('«احتمال» یا «شایعه»');
+    // Rule 7e — discount/deal items are refused, not drafted.
+    expect(system).toContain('تخفیف/معامله');
+    expect(system).toContain('پیش‌نویس ننویس');
   });
 
   it('ADR-0080 §3.8ii: prompt v4 asks for figures/quote/verdict/gameName, with the significance criterion VERBATIM', () => {

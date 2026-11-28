@@ -692,8 +692,8 @@ describe('publication-85 album wiring: the typed content refusals', () => {
   });
 });
 
-describe('publication-85 album wiring: the text path is untouched', () => {
-  it('a text publication rides the text transport and never the media port', async () => {
+describe('publication-85 album wiring: photo-mandatory at send (ADR-0086 §5)', () => {
+  it('a photo-less text publication sends on NEITHER port — it defers (photo_missing) instead of falling back to text', async () => {
     await insertStory('s1');
     await insertTextDraft('d-text', 's1');
     await enqueueAlbumPublication('pub-text', 'd-text');
@@ -702,8 +702,16 @@ describe('publication-85 album wiring: the text path is untouched', () => {
     const scheduler = buildScheduler({ transport: text, mediaTransport: media, gateEnabled: true });
 
     const report = await scheduler.scanDuePublications();
-    expect(report.details[0]!.outcome).toBe('sent');
-    expect(text.calls).toBe(1);
+    // ADR-0086 §5: the text fallback is GONE — a post with no photo
+    // never sends as text. The media port stays untouched (0 calls)
+    // AND the text transport stays untouched (0 calls); the row
+    // retries in 10 minutes for a photo that may arrive later.
+    expect(report.details[0]).toMatchObject({
+      publicationId: 'pub-text',
+      outcome: 'retry_scheduled',
+      code: 'photo_missing',
+    });
+    expect(text.calls).toBe(0);
     expect(media.calls).toHaveLength(0);
   });
 });

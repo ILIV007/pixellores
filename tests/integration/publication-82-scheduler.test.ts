@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { MIGRATIONS, applyMigrations } from '../helpers/migrations';
 import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
+import { createMediaAssetStore } from '../../src/adapters/db/media-asset-store';
 import {
   claimPublication,
   enqueuePublication,
@@ -1191,5 +1192,182 @@ describe('publishing-82 scheduler: publishOne (ADR-0085 §19.2 — the panel imm
       code: 'cap_reached',
     });
     expect(transport.calls).toHaveLength(0);
+  });
+});
+
+describe('publishing-82 scheduler: photo-mandatory at send (ADR-0086 §5)', () => {
+  // The media seam is WIRED here (production cron always wires it) —
+  // these tests prove the gate that the seam-less suites above cannot
+  // see: a photo-less post is never sent as text.
+  const PHOTO_URL = 'https://media.example/photo-gate.jpg';
+
+  // The daily cap counts live in `budgets` (not cleared by this file's
+  // top-level beforeEach) and the cap test earlier in the file records
+  // 15 publications for the same Tehran day — without a fresh count,
+  // the cap deferral would fire BEFORE the photo gate and these tests
+  // would pin the wrong refusal.
+  async function clearDailyCounts(): Promise<void> {
+    await executor.run({ sql: `DELETE FROM budgets` });
+  }
+
+  function buildPhotoScheduler(transport: PublicationChannelTransport, gateEnabled = true) {
+    return createPublicationScheduler({
+      executor,
+      destination: DESTINATION,
+      transport,
+      mediaAssets: createMediaAssetStore(executor),
+      sendGate: { enabled: gateEnabled },
+      contextProvider: createStoriesPolicyContextProvider(executor),
+      clock,
+      logger: silentLogger(),
+      scanLimit: 10,
+    });
+  }
+
+  function makePhotoTransport(): PublicationChannelTransport & {
+    readonly textCalls: readonly SendCall[];
+    readonly photoCalls: readonly { photo: string; captionText: string }[];
+  } {
+    const textCalls: SendCall[] = [];
+    const photoCalls: { photo: string; captionText: string }[] = [];
+    return {
+      textCalls,
+      photoCalls,
+      async sendMessageRich(input) {
+        textCalls.push({
+          chatId: input.chatId,
+          text: input.content.text,
+          entityCount: input.content.entities.length,
+        });
+        return { messageId: 9001 };
+      },
+      async sendPhotoRich(input) {
+        photoCalls.push({ photo: input.photo, captionText: input.caption?.text ?? '' });
+        return { messageId: 9002 };
+      },
+    };
+  }
+
+  async function seedSourceItemWithPhoto(storyId: string, itemId: string): Promise<void> {
+    // The source_items FK needs its sources row (this file's beforeEach
+    // never seeds sources — no other test here touches source_items).
+    await executor.run({
+      sql: `INSERT INTO sources (id, name, connector, lane, trust_tier, enabled, interval_seconds,
+              priority, daily_request_budget, approval_policy, config_json, created_at, updated_at)
+            VALUES ('src-photo', 'Photo Source', 'rss', 'official', 30, 1, 3600, 50, 100, 'threshold', '{}', ?, ?)`,
+      params: [NOW_MORNING, NOW_MORNING],
+    });
+    await executor.run({
+      sql: `INSERT INTO source_items (id, source_id, external_id, canonical_url, title, body_excerpt,
+              author, published_at, fetched_at, content_hash, raw_json, processing_status)
+            VALUES (?, 'src-photo', ?, 'https://example.com/photo-gate', 'Photo item', ?, NULL, ?, ?, ?, ?, 'processed')`,
+      params: [
+        itemId,
+        `ext-${itemId}`,
+        'بدنهٔ خبر',
+        NOW_MORNING,
+        NOW_MORNING,
+        `hash-${itemId}`,
+        JSON.stringify({ imageUrl: PHOTO_URL }),
+      ],
+    });
+    await executor.run({
+      sql: `INSERT INTO claims (id, story_id, claim_type, subject, predicate, object_text,
+              normalized_value, confidence, status, created_at, updated_at)
+            VALUES (?, ?, 'source_report', 'game', 'announced', 'a game', NULL, 80, 'supported', ?, ?)`,
+      params: [`claim-${itemId}`, storyId, NOW_MORNING, NOW_MORNING],
+    });
+    await executor.run({
+      sql: `INSERT INTO evidence (id, claim_id, source_item_id, stance, confidence, excerpt, created_at)
+            VALUES (?, ?, ?, 'supports', 80, NULL, ?)`,
+      params: [`ev-${itemId}`, `claim-${itemId}`, itemId, NOW_MORNING],
+    });
+  }
+
+  async function enqueueReady(
+    storyId: string,
+    draftId: string,
+    publicationId: string,
+  ): Promise<void> {
+    await insertStory(storyId);
+    await insertDraft(draftId, storyId);
+    await enqueuePublication(executor, {
+      publicationId,
+      draftId,
+      destination: DESTINATION,
+      priorityScore: 62,
+      approvalMode: 'safe_auto',
+      nowMs: clock.now(),
+    });
+  }
+
+  it('a photo-less publication is never sent as text — retry_scheduled / photo_missing, zero sends', async () => {
+    await clearDailyCounts();
+    await enqueueReady('s-photo-none', 'd-photo-none', 'pub-photo-none');
+    const transport = makePhotoTransport();
+    const scheduler = buildPhotoScheduler(transport);
+    const report = await scheduler.scanDuePublications();
+    expect(report.details[0]).toMatchObject({
+      publicationId: 'pub-photo-none',
+      outcome: 'retry_scheduled',
+      code: 'photo_missing',
+    });
+    expect(transport.textCalls).toHaveLength(0);
+    expect(transport.photoCalls).toHaveLength(0);
+    const row = await findPublicationById(executor, 'pub-photo-none');
+    expect(row?.status).toBe('retry_wait');
+    expect(row?.attempts).toBe(1);
+    expect(row?.last_error).toBe('photo_missing');
+    expect(row?.run_after).toBe(NOW_MORNING + 600_000);
+  });
+
+  it('three photo-less passes exhaust the attempt budget — dead_lettered, still zero sends', async () => {
+    await clearDailyCounts();
+    await enqueueReady('s-photo-dead', 'd-photo-dead', 'pub-photo-dead');
+    const transport = makePhotoTransport();
+    const scheduler = buildPhotoScheduler(transport);
+    const first = await scheduler.scanDuePublications();
+    expect(first.details[0]).toMatchObject({ outcome: 'retry_scheduled', code: 'photo_missing' });
+    clock.advance(601_000);
+    const second = await scheduler.scanDuePublications();
+    expect(second.details[0]).toMatchObject({ outcome: 'retry_scheduled', code: 'photo_missing' });
+    expect((await findPublicationById(executor, 'pub-photo-dead'))?.attempts).toBe(2);
+    clock.advance(601_000);
+    const third = await scheduler.scanDuePublications();
+    expect(third.details[0]).toMatchObject({
+      publicationId: 'pub-photo-dead',
+      outcome: 'dead_lettered',
+      code: 'attempt_budget_spent',
+    });
+    expect(transport.textCalls).toHaveLength(0);
+    expect(transport.photoCalls).toHaveLength(0);
+    const finalRow = await findPublicationById(executor, 'pub-photo-dead');
+    expect(finalRow?.status).toBe('dead_letter');
+    expect(finalRow?.last_error).toBe('attempt_budget_spent');
+    expect(finalRow?.attempts).toBe(3);
+    clock.advance(601_000);
+    const fourth = await scheduler.scanDuePublications();
+    expect(fourth.dueCount).toBe(0);
+    expect(transport.textCalls).toHaveLength(0);
+    expect(transport.photoCalls).toHaveLength(0);
+  });
+
+  it('a publication WITH a source photo sends via the photo path, never as text', async () => {
+    await clearDailyCounts();
+    await enqueueReady('s-photo-ok', 'd-photo-ok', 'pub-photo-ok');
+    await seedSourceItemWithPhoto('s-photo-ok', 'item-photo-ok');
+    const transport = makePhotoTransport();
+    const scheduler = buildPhotoScheduler(transport);
+    const report = await scheduler.scanDuePublications();
+    expect(report.details[0]).toMatchObject({
+      publicationId: 'pub-photo-ok',
+      outcome: 'sent',
+    });
+    expect(transport.textCalls).toHaveLength(0);
+    expect(transport.photoCalls).toHaveLength(1);
+    expect(transport.photoCalls[0]?.photo).toBe(PHOTO_URL);
+    expect(transport.photoCalls[0]?.captionText).toContain('تیتر خبر گیمینگ');
+    const row = await findPublicationById(executor, 'pub-photo-ok');
+    expect(row?.status).toBe('published');
   });
 });
