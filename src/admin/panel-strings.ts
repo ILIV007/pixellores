@@ -87,6 +87,11 @@ export interface AdminPanelUiStrings {
   readonly mainCapPendingLine: (cap: number, effectiveFrom: string) => string;
   readonly botOnButton: string;
   readonly botOffButton: string;
+  /** Phase 62 — grouped main menu: one button per hub (was 15 buttons). */
+  readonly publishingButton: string;
+  readonly contentButton: string;
+  readonly statusButton: string;
+  readonly siteButton: string;
   readonly scheduleButton: string;
   readonly draftsButton: string;
   readonly postsButton: string;
@@ -413,6 +418,10 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     mainCapPendingLine: (cap, effectiveFrom) => `New cap from tomorrow: ${cap} (${effectiveFrom})`,
     botOnButton: '🟢 Bot: ON',
     botOffButton: '🔴 Bot: OFF',
+    publishingButton: '📅 Publishing',
+    contentButton: '📝 Content',
+    statusButton: '📊 Status',
+    siteButton: '🌐 Site',
     scheduleButton: '📅 Schedule',
     draftsButton: '📚 Drafts & Queue',
     postsButton: '📝 Posts',
@@ -711,6 +720,10 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     mainCapPendingLine: (cap, effectiveFrom) => `سقف جدید از فردا: ${cap} (${effectiveFrom})`,
     botOnButton: '🟢 بات: روشن',
     botOffButton: '🔴 بات: خاموش',
+    publishingButton: '📅 انتشار',
+    contentButton: '📝 محتوا',
+    statusButton: '📊 وضعیت',
+    siteButton: '🌐 سایت',
     scheduleButton: '📅 زمان‌بندی',
     draftsButton: '📚 درفت‌ها و صف',
     postsButton: '📝 پست‌ها',

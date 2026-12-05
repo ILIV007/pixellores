@@ -110,6 +110,33 @@ export interface TelegramSentMessage {
    */
   readonly photoFileId?: string;
 }
+
+/**
+ * One inline-keyboard button (Phase 62 — Web App entry): either the
+ * existing opaque callback (`a:<token>` contract) or a Telegram Web App
+ * launch (`web_app: {url}`). A button is exactly one of the two — a
+ * web_app button never carries callback_data, and a callback button
+ * never carries a URL.
+ */
+export type TelegramInlineButton =
+  | { readonly text: string; readonly callbackData: string }
+  | { readonly text: string; readonly webAppUrl: string };
+
+export type TelegramInlineKeyboard = ReadonlyArray<ReadonlyArray<TelegramInlineButton>>;
+
+/** Wire form of one inline-keyboard row (callback_data | web_app). */
+export function toTelegramInlineKeyboard(
+  keyboard: TelegramInlineKeyboard,
+): ReadonlyArray<ReadonlyArray<Record<string, unknown>>> {
+  return keyboard.map((row) =>
+    row.map((button) =>
+      'webAppUrl' in button
+        ? { text: button.text, web_app: { url: button.webAppUrl } }
+        : { text: button.text, callback_data: button.callbackData },
+    ),
+  );
+}
+
 export interface TelegramSendMessageInput {
   /**
    * Numeric chat id, or an operator-configured @username target (Telegram
@@ -124,9 +151,7 @@ export interface TelegramSendMessageInput {
    * data strings are the opaque `a:<token>` contract only.
    */
   readonly replyMarkup?: {
-    readonly inline_keyboard: ReadonlyArray<
-      ReadonlyArray<{ readonly text: string; readonly callbackData: string }>
-    >;
+    readonly inline_keyboard: TelegramInlineKeyboard;
   };
 }
 
@@ -144,9 +169,7 @@ export interface TelegramEditMessageInput {
    * Absent = identical payload as before (text only).
    */
   readonly replyMarkup?: {
-    readonly inline_keyboard: ReadonlyArray<
-      ReadonlyArray<{ readonly text: string; readonly callbackData: string }>
-    >;
+    readonly inline_keyboard: TelegramInlineKeyboard;
   };
 }
 
@@ -201,9 +224,7 @@ export interface TelegramSendRichInput {
    * before. Callback data strings are the opaque `a:<token>` contract only.
    */
   readonly replyMarkup?: {
-    readonly inline_keyboard: ReadonlyArray<
-      ReadonlyArray<{ readonly text: string; readonly callbackData: string }>
-    >;
+    readonly inline_keyboard: TelegramInlineKeyboard;
   };
   /**
    * Explicit trusted capability authorizing custom_emoji OUTPUT for this
@@ -211,6 +232,77 @@ export interface TelegramSendRichInput {
    * with ZERO fetch calls.
    */
   readonly customEmojiEligible?: boolean;
+}
+
+// -------------------------------------------------------------------------
+// Phase 62 (ADR-0091) — Bot API 10.1 `sendRichMessage` blocks transport.
+//
+// The panel renders its screens as rich blocks (heading, blockquote,
+// table, details, divider) instead of plain HTML. The block shapes are
+// the Bot API 10.1 `rich_message` dialect, proven live by the Void Ads
+// posts (Dec 5): `is_rtl` is OMITTED (auto-detect), text is a plain
+// string or typed spans, list items carry BLOCKS (not text), and the
+// `buttons` block is URL-only — panel navigation stays in
+// `reply_markup` (callback buttons), never in a `buttons` block.
+// -------------------------------------------------------------------------
+
+/** One inline span inside a rich block's text. */
+export type TelegramRichBlockSpan =
+  | { readonly type: 'bold'; readonly text: string }
+  | { readonly type: 'italic'; readonly text: string }
+  | { readonly type: 'code'; readonly text: string }
+  | { readonly type: 'url'; readonly text: string; readonly url: string };
+
+/** A rich block's text: a plain string or a list of typed spans. */
+export type TelegramRichBlockText = string | readonly TelegramRichBlockSpan[];
+
+/**
+ * One Bot API 10.1 rich block. Only the shapes the panel uses are
+ * typed; anything else is a compile-time error, not a runtime surprise.
+ */
+export type TelegramRichBlock =
+  | { readonly type: 'heading'; readonly text: TelegramRichBlockText; readonly size?: number }
+  | { readonly type: 'paragraph'; readonly text: TelegramRichBlockText }
+  | { readonly type: 'blockquote'; readonly blocks: readonly TelegramRichBlock[] }
+  | { readonly type: 'expandable_blockquote'; readonly blocks: readonly TelegramRichBlock[] }
+  | {
+      readonly type: 'details';
+      readonly summary: string;
+      readonly blocks: readonly TelegramRichBlock[];
+    }
+  | {
+      readonly type: 'table';
+      readonly cells: readonly (readonly {
+        readonly text: TelegramRichBlockText;
+        readonly is_header?: boolean;
+      }[])[];
+      readonly is_bordered?: boolean;
+      readonly is_striped?: boolean;
+    }
+  | { readonly type: 'divider' }
+  | {
+      readonly type: 'list';
+      readonly items: readonly { readonly blocks: readonly TelegramRichBlock[] }[];
+      readonly ordered?: boolean;
+    };
+
+/** Bot API 10.1 `sendRichMessage`: blocks + the panel's inline keyboard. */
+export interface TelegramSendRichBlocksInput {
+  readonly chatId: number | string;
+  readonly blocks: readonly TelegramRichBlock[];
+  readonly replyMarkup?: {
+    readonly inline_keyboard: TelegramInlineKeyboard;
+  };
+}
+
+/** Bot API 10.1 rich edit: `editMessageText` carrying `rich_message`. */
+export interface TelegramEditRichBlocksInput {
+  readonly chatId: number | string;
+  readonly messageId: number;
+  readonly blocks: readonly TelegramRichBlock[];
+  readonly replyMarkup?: {
+    readonly inline_keyboard: TelegramInlineKeyboard;
+  };
 }
 
 /**
@@ -333,6 +425,10 @@ export interface TelegramEditCaptionRichInput {
  */
 export interface TelegramRichTextClient {
   sendMessageRich(input: TelegramSendRichInput): Promise<TelegramSentMessage>;
+  /** Phase 62 (ADR-0091): Bot API 10.1 `sendRichMessage` blocks send. */
+  sendRichMessageBlocks(input: TelegramSendRichBlocksInput): Promise<TelegramSentMessage>;
+  /** Phase 62 (ADR-0091): Bot API 10.1 rich edit (`editMessageText` + `rich_message`). */
+  editRichMessageBlocks(input: TelegramEditRichBlocksInput): Promise<boolean>;
   /** R1.21: the single-photo channel/preview send (sendPhoto, no parse_mode). */
   sendPhotoRich(input: TelegramSendPhotoRichInput): Promise<TelegramSentMessage>;
   /** ADR-0072: the generated-image photo send (sendPhoto multipart upload, no parse_mode). */
@@ -752,6 +848,77 @@ export function createBotApiClient(
     return validated.envelope;
   }
 
+  /**
+   * Phase 62 (ADR-0091) — validate Bot API 10.1 rich blocks BEFORE any
+   * fetch: a bounded block count, bounded text per block, and only the
+   * typed shapes. A malformed block fails typed with ZERO network calls.
+   * The wire shape is the blocks verbatim (no `is_rtl` — auto-detect).
+   */
+  function requireRichBlocks(blocks: readonly TelegramRichBlock[]): readonly TelegramRichBlock[] {
+    if (!Array.isArray(blocks) || blocks.length === 0 || blocks.length > 480) {
+      throw new TelegramRichContentError('invalid_content');
+    }
+    const checkText = (text: TelegramRichBlockText): void => {
+      const plain = typeof text === 'string' ? text : text.map((span) => span.text).join('');
+      if (plain.length === 0 || plain.length > 4096) {
+        throw new TelegramRichContentError('invalid_content');
+      }
+      if (Array.isArray(text)) {
+        for (const span of text) {
+          if (
+            (span.type === 'url' &&
+              (typeof span.url !== 'string' || !span.url.startsWith('https://'))) ||
+            span.text.length === 0
+          ) {
+            throw new TelegramRichContentError('invalid_content');
+          }
+        }
+      }
+    };
+    const checkBlock = (block: TelegramRichBlock): void => {
+      switch (block.type) {
+        case 'heading':
+        case 'paragraph':
+          checkText(block.text);
+          return;
+        case 'blockquote':
+        case 'expandable_blockquote':
+          if (block.blocks.length === 0) throw new TelegramRichContentError('invalid_content');
+          block.blocks.forEach(checkBlock);
+          return;
+        case 'details':
+          if (block.summary.length === 0 || block.blocks.length === 0) {
+            throw new TelegramRichContentError('invalid_content');
+          }
+          block.blocks.forEach(checkBlock);
+          return;
+        case 'table': {
+          if (block.cells.length === 0) throw new TelegramRichContentError('invalid_content');
+          const width = block.cells[0]?.length ?? 0;
+          if (width === 0) throw new TelegramRichContentError('invalid_content');
+          for (const row of block.cells) {
+            if (row.length !== width) throw new TelegramRichContentError('invalid_content');
+            row.forEach((cell) => checkText(cell.text));
+          }
+          return;
+        }
+        case 'divider':
+          return;
+        case 'list':
+          if (block.items.length === 0) throw new TelegramRichContentError('invalid_content');
+          for (const item of block.items) {
+            if (item.blocks.length === 0) throw new TelegramRichContentError('invalid_content');
+            item.blocks.forEach(checkBlock);
+          }
+          return;
+        default:
+          throw new TelegramRichContentError('invalid_content');
+      }
+    };
+    blocks.forEach(checkBlock);
+    return blocks;
+  }
+
   return {
     async getMe() {
       return callMethod('getMe', {}, (result) => {
@@ -777,12 +944,7 @@ export function createBotApiClient(
           ...(input.replyMarkup !== undefined
             ? {
                 reply_markup: {
-                  inline_keyboard: input.replyMarkup.inline_keyboard.map((row) =>
-                    row.map((button) => ({
-                      text: button.text,
-                      callback_data: button.callbackData,
-                    })),
-                  ),
+                  inline_keyboard: toTelegramInlineKeyboard(input.replyMarkup.inline_keyboard),
                 },
               }
             : {}),
@@ -802,12 +964,7 @@ export function createBotApiClient(
           ...(input.replyMarkup !== undefined
             ? {
                 reply_markup: {
-                  inline_keyboard: input.replyMarkup.inline_keyboard.map((row) =>
-                    row.map((button) => ({
-                      text: button.text,
-                      callback_data: button.callbackData,
-                    })),
-                  ),
+                  inline_keyboard: toTelegramInlineKeyboard(input.replyMarkup.inline_keyboard),
                 },
               }
             : {}),
@@ -881,17 +1038,58 @@ export function createBotApiClient(
           ...(input.replyMarkup !== undefined
             ? {
                 reply_markup: {
-                  inline_keyboard: input.replyMarkup.inline_keyboard.map((row) =>
-                    row.map((button) => ({
-                      text: button.text,
-                      callback_data: button.callbackData,
-                    })),
-                  ),
+                  inline_keyboard: toTelegramInlineKeyboard(input.replyMarkup.inline_keyboard),
                 },
               }
             : {}),
         },
         parseSentMessage,
+      );
+    },
+
+    // ---- Phase 62 (ADR-0091): Bot API 10.1 `sendRichMessage` blocks ----
+    async sendRichMessageBlocks(input) {
+      const blocks = requireRichBlocks(input.blocks);
+      return callMethod(
+        'sendRichMessage',
+        {
+          chat_id: input.chatId,
+          rich_message: { blocks },
+          ...(input.replyMarkup !== undefined
+            ? {
+                reply_markup: {
+                  inline_keyboard: toTelegramInlineKeyboard(input.replyMarkup.inline_keyboard),
+                },
+              }
+            : {}),
+        },
+        parseSentMessage,
+      );
+    },
+
+    async editRichMessageBlocks(input) {
+      const blocks = requireRichBlocks(input.blocks);
+      return callMethod(
+        'editMessageText',
+        {
+          chat_id: input.chatId,
+          message_id: input.messageId,
+          rich_message: { blocks },
+          ...(input.replyMarkup !== undefined
+            ? {
+                reply_markup: {
+                  inline_keyboard: toTelegramInlineKeyboard(input.replyMarkup.inline_keyboard),
+                },
+              }
+            : {}),
+        },
+        (result) => {
+          // Telegram answers `true` or the edited Message.
+          if (result === true || parseSentMessage(result) !== null) {
+            return true;
+          }
+          return null;
+        },
       );
     },
 

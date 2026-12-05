@@ -331,17 +331,22 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
 
     // ---- Gate 3: the PRIMARY account's persistent AI circuit breaker —
     // consulted BEFORE any authorization, so an open breaker means ZERO
-    // provider calls and ZERO charges. Checked only when the ladder
-    // contains primary candidates: a missing binding means the primary
-    // breaker's stale state must not mask the typed binding_missing or
-    // the backup path (ADR-0069 §6). An open PRIMARY breaker is NEVER a
-    // failover trigger — the outcome is typed `circuit_open` with zero
-    // failover and zero charges (a broken provider PATH must not burn
-    // the backup on the same defect). The BACKUP account's breaker is
-    // checked per candidate INSIDE the loop below. A failed breaker READ
-    // fails open (closed): the provider path still has its own
-    // budget/deadline guards, and a settings outage must not block
-    // drafting by itself.
+    // Workers AI calls and ZERO charges. ADR-0091 (Phase 62): an open
+    // primary breaker no longer ends the draft — it only removes the
+    // Workers AI candidates from the ladder, and the draft continues
+    // with the remaining candidates (Gemini, a different provider with
+    // an independent latency profile — the Dec 5–6 live evidence is
+    // Workers AI `deadline_exceeded` while Gemini succeeds, so the
+    // defect is provider slowness, not a shared-path defect). The
+    // Workers AI BACKUP account is never reached this way (its
+    // candidates are Workers AI too, so they are filtered with the
+    // primary) — the ADR-0069 "never burn the backup on the same
+    // defect" rule still holds for the backup account. When no
+    // candidate remains the outcome is still typed `circuit_open`
+    // with zero calls. A failed breaker READ fails open (closed):
+    // the provider path still has its own budget/deadline guards,
+    // and a settings outage must not block drafting by itself.
+    let liveCandidates = candidates;
     if (candidates.some((candidate) => candidate.provider === 'workers-ai')) {
       try {
         const breaker = await checkAiCircuitBreaker(deps.executor, startedAt, 'workers-ai');
@@ -350,7 +355,16 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
             consecutiveFailures: breaker.snapshot.consecutiveFailures,
             openedAtMs: breaker.snapshot.openedAtMs,
           });
-          return { kind: 'deferred', reason: 'circuit_open', attempts: [] };
+          liveCandidates = candidates.filter(
+            (candidate) =>
+              candidate.provider !== 'workers-ai' && candidate.provider !== 'workers-ai-backup',
+          );
+          if (liveCandidates.length === 0) {
+            return { kind: 'deferred', reason: 'circuit_open', attempts: [] };
+          }
+          deps.logger.info('ai.draft.circuit_open_fallback', {
+            providers: liveCandidates.map((candidate) => candidate.provider),
+          });
         }
       } catch {
         deps.logger.warn('ai.draft.circuit_breaker_check_failed');
@@ -371,7 +385,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
       return { kind: 'deferred', reason: 'deadline_exceeded', attempts };
     };
 
-    for (const candidate of candidates) {
+    for (const candidate of liveCandidates) {
       // The ≤3 cap counts REAL provider calls; ledger skips do not.
       if (providerCalls >= AI_BOUNDS.maxProviderAttempts) {
         break;

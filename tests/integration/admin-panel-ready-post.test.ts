@@ -424,7 +424,7 @@ describe('the Providers screen (design §10)', () => {
       uiLanguage: 'en',
       screen: 'providers',
     });
-    expect(screen.text).toContain('📡 Providers');
+    expect(screen.text).toContain('📡 𝐏𝐫𝐨𝐯𝐢𝐝𝐞𝐫𝐬');
     // Enabled, zero items, never polled: unhealthy, no-items line.
     expect(screen.text).toContain('Gematsu (src-gematsu) ❌');
     expect(screen.text).toContain('Last poll: never');
@@ -444,10 +444,11 @@ describe('the Providers screen (design §10)', () => {
       uiLanguage: 'en',
       screen: 'providers',
     });
-    const toggleToken = screen.buttons
-      ?.flat()
-      .find((button) => button.text.includes('Toggle Me'))
-      ?.callbackData.slice(2);
+    const toggleButton = screen.buttons?.flat().find((button) => button.text.includes('Toggle Me'));
+    const toggleToken =
+      toggleButton !== undefined && 'callbackData' in toggleButton
+        ? toggleButton.callbackData.slice(2)
+        : undefined;
     expect(toggleToken).toBeDefined();
     const toggled = await panel.handleCallback({
       telegramUserId: OWNER_ID,

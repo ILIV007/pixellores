@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   verifyTelegramLogin,
+  verifyTelegramWebAppInitData,
   type TelegramLoginData,
 } from '../../src/application/web-panel/telegram-login';
 import {
@@ -124,6 +125,83 @@ describe('verifyTelegramLogin', () => {
   it('rejects verification without a bot token', async () => {
     const data = await signedLoginData();
     expect(await verifyTelegramLogin(data, '', NOW)).toEqual({
+      kind: 'rejected',
+      reason: 'bad_shape',
+    });
+  });
+});
+
+describe('verifyTelegramWebAppInitData (Phase 62, ADR-0091)', () => {
+  /** Build an initData query string exactly the way Telegram signs it. */
+  async function signedInitData(overrides: Record<string, string> = {}): Promise<string> {
+    const user = JSON.stringify({
+      id: OWNER_ID,
+      first_name: 'Iliya',
+      username: 'iliya_test',
+    });
+    const base: Record<string, string> = {
+      query_id: 'AAHdF6IQAAAAAN0XohDhrOrc',
+      user,
+      auth_date: String(Math.floor(NOW / 1000)),
+      ...overrides,
+    };
+    const entries = Object.entries(base).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const dataCheckString = entries.map(([key, value]) => `${key}=${value}`).join('\n');
+    const tokenKey = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(BOT_TOKEN));
+    const hash = await hmacHex(tokenKey, dataCheckString);
+    const params = new URLSearchParams({ ...base, hash });
+    return params.toString();
+  }
+
+  it('verifies a correctly signed initData string', async () => {
+    const initData = await signedInitData();
+    const result = await verifyTelegramWebAppInitData(initData, BOT_TOKEN, NOW);
+    expect(result).toEqual({
+      kind: 'verified',
+      user: { id: OWNER_ID, firstName: 'Iliya', username: 'iliya_test' },
+    });
+  });
+
+  it('rejects a tampered user JSON as a bad hash', async () => {
+    const initData = await signedInitData();
+    const tampered = initData.replace('Iliya', 'Mallory');
+    expect(await verifyTelegramWebAppInitData(tampered, BOT_TOKEN, NOW)).toEqual({
+      kind: 'rejected',
+      reason: 'bad_hash',
+    });
+  });
+
+  it('rejects a stale auth_date', async () => {
+    const initData = await signedInitData({
+      auth_date: String(Math.floor(NOW / 1000) - 25 * 60 * 60),
+    });
+    expect(await verifyTelegramWebAppInitData(initData, BOT_TOKEN, NOW)).toEqual({
+      kind: 'rejected',
+      reason: 'stale',
+    });
+  });
+
+  it('rejects malformed shapes without throwing', async () => {
+    expect(await verifyTelegramWebAppInitData('', BOT_TOKEN, NOW)).toEqual({
+      kind: 'rejected',
+      reason: 'bad_shape',
+    });
+    expect(await verifyTelegramWebAppInitData('not-a-query-string', BOT_TOKEN, NOW)).toEqual({
+      kind: 'rejected',
+      reason: 'bad_shape',
+    });
+    const initData = await signedInitData();
+    const noHash = new URLSearchParams(initData);
+    noHash.delete('hash');
+    expect(await verifyTelegramWebAppInitData(noHash.toString(), BOT_TOKEN, NOW)).toEqual({
+      kind: 'rejected',
+      reason: 'bad_shape',
+    });
+  });
+
+  it('rejects verification without a bot token', async () => {
+    const initData = await signedInitData();
+    expect(await verifyTelegramWebAppInitData(initData, '', NOW)).toEqual({
       kind: 'rejected',
       reason: 'bad_shape',
     });

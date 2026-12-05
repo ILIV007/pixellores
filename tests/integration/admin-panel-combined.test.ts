@@ -87,7 +87,8 @@ function buildPanel(input: { inboundEnabled?: boolean } = {}) {
 function tokenFor(reply: AdminPanelReplyResult, labelPart: string): string {
   const button = reply.buttons?.flat().find((candidate) => candidate.text.includes(labelPart));
   expect(button, `expected a button containing "${labelPart}"`).toBeDefined();
-  return button!.callbackData.slice(2);
+  expect(button, 'expected a callback button').toHaveProperty('callbackData');
+  return (button as { readonly callbackData: string }).callbackData.slice(2);
 }
 
 async function seedReadyDraft(id: string, headline: string): Promise<void> {
@@ -172,33 +173,48 @@ describe('the combined /menu grammar (pure)', () => {
 });
 
 describe('the main dashboard (combined)', () => {
-  it('shows mode/cap/event, the Approval toggle, and Channel Edit as a status line only', async () => {
+  it('shows mode/cap/event on main, and the Approval toggle under Publishing (schedule)', async () => {
     const panel = buildPanel();
     const main = await panel.main({ telegramUserId: OWNER_ID, role: 'owner', uiLanguage: 'en' });
     expect(main.text).toContain('Mode: auto');
     expect(main.text).toContain('Today: 0 of 15');
     expect(main.text).toContain('Channel Edit:');
     expect(main.text).toContain('always on — edits update the channel in place');
-    expect(main.buttons?.flat().some((b) => b.text.includes('Approval: OFF'))).toBe(true);
     // Channel Edit has NO toggle button — it is a status line, not a setting.
     expect(main.buttons?.flat().some((b) => b.text.includes('Channel Edit'))).toBe(false);
-  });
-
-  it('shows the Admins button only to the owner; every role can still view', async () => {
-    const panel = buildPanel();
-    const ownerMain = await panel.main({
+    // Phase 62: the Approval toggle lives on the Publishing (schedule) hub, not main.
+    expect(main.buttons?.flat().some((b) => b.text.includes('Approval:'))).toBe(false);
+    const schedule = await panel.screen({
       telegramUserId: OWNER_ID,
       role: 'owner',
       uiLanguage: 'en',
+      screen: 'schedule',
     });
-    expect(ownerMain.buttons?.flat().some((b) => b.text.includes('Admins'))).toBe(true);
+    expect(schedule.buttons?.flat().some((b) => b.text.includes('Approval: OFF'))).toBe(true);
+  });
+
+  it('shows the Admins button only to the owner (under Settings); every role can still view', async () => {
+    const panel = buildPanel();
+    const ownerSettings = await panel.screen({
+      telegramUserId: OWNER_ID,
+      role: 'owner',
+      uiLanguage: 'en',
+      screen: 'settings',
+    });
+    expect(ownerSettings.buttons?.flat().some((b) => b.text.includes('Admins'))).toBe(true);
+    const viewerSettings = await panel.screen({
+      telegramUserId: VIEWER_ID,
+      role: 'viewer',
+      uiLanguage: 'en',
+      screen: 'settings',
+    });
+    expect(viewerSettings.buttons?.flat().some((b) => b.text.includes('Admins'))).toBe(false);
     const viewerMain = await panel.main({
       telegramUserId: VIEWER_ID,
       role: 'viewer',
       uiLanguage: 'en',
     });
     expect(viewerMain.text).toContain('Mode: auto');
-    expect(viewerMain.buttons?.flat().some((b) => b.text.includes('Admins'))).toBe(false);
   });
 
   it('reading the dashboard never moves publishing state', async () => {
@@ -210,15 +226,20 @@ describe('the main dashboard (combined)', () => {
   });
 });
 
-describe('the Approval toggle (design §2 row 5)', () => {
+describe('the Approval toggle (Publishing hub — design §4)', () => {
   it('flips approval ↔ auto through the audited mode store', async () => {
     const panel = buildPanel();
-    const main = await panel.main({ telegramUserId: OWNER_ID, role: 'owner', uiLanguage: 'en' });
+    const schedule = await panel.screen({
+      telegramUserId: OWNER_ID,
+      role: 'owner',
+      uiLanguage: 'en',
+      screen: 'schedule',
+    });
     const on = await panel.handleCallback({
       telegramUserId: OWNER_ID,
       role: 'owner',
       uiLanguage: 'en',
-      token: tokenFor(main, 'Approval: OFF'),
+      token: tokenFor(schedule, 'Approval: OFF'),
     });
     // v2: the toggle re-renders the main screen in place with the
     // ✅ Saved toast (no approval-specific toast).
@@ -229,17 +250,18 @@ describe('the Approval toggle (design §2 row 5)', () => {
     }
     const executor = createDbExecutor(env.DB);
     expect((await readPublishingSettings(executor)).mode).toBe('approval');
-    const mainAfter = await panel.main({
+    const scheduleAfter = await panel.screen({
       telegramUserId: OWNER_ID,
       role: 'owner',
       uiLanguage: 'en',
+      screen: 'schedule',
     });
-    expect(mainAfter.buttons?.flat().some((b) => b.text.includes('Approval: ON'))).toBe(true);
+    expect(scheduleAfter.buttons?.flat().some((b) => b.text.includes('Approval: ON'))).toBe(true);
     const off = await panel.handleCallback({
       telegramUserId: OWNER_ID,
       role: 'owner',
       uiLanguage: 'en',
-      token: tokenFor(mainAfter, 'Approval: ON'),
+      token: tokenFor(scheduleAfter, 'Approval: ON'),
     });
     expect(off.kind).toBe('reply');
     if (off.kind === 'reply') {
@@ -251,16 +273,17 @@ describe('the Approval toggle (design §2 row 5)', () => {
 
   it('denies the toggle to an editor and moves nothing', async () => {
     const panel = buildPanel();
-    const editorMain = await panel.main({
+    const editorSchedule = await panel.screen({
       telegramUserId: EDITOR_ID,
       role: 'editor',
       uiLanguage: 'en',
+      screen: 'schedule',
     });
     const denied = await panel.handleCallback({
       telegramUserId: EDITOR_ID,
       role: 'editor',
       uiLanguage: 'en',
-      token: tokenFor(editorMain, 'Approval: OFF'),
+      token: tokenFor(editorSchedule, 'Approval: OFF'),
     });
     expect(denied).toEqual({
       kind: 'answer',
@@ -360,7 +383,7 @@ describe('the Schedule screen and clear queue (design §4)', () => {
     expect(done.kind).toBe('reply');
     if (done.kind === 'reply') {
       expect(done.toast).toBe(ADMIN_PANEL_STRINGS.en.callbackClearQueueEmpty);
-      expect(done.text).toContain('📅 Schedule');
+      expect(done.text).toContain('📅 𝐒𝐜𝐡𝐞𝐝𝐮𝐥𝐞');
     }
   });
 
@@ -410,7 +433,7 @@ describe('the Schedule screen and clear queue (design §4)', () => {
       expect(done.kind).toBe('reply');
       if (done.kind === 'reply') {
         expect(done.toast).toBe(ADMIN_PANEL_STRINGS.en.callbackClearQueueDone);
-        expect(done.text).toContain('📅 Schedule');
+        expect(done.text).toContain('📅 𝐒𝐜𝐡𝐞𝐝𝐮𝐥𝐞');
       }
     }
     const row = await env.DB.prepare('SELECT status FROM publications WHERE id = ?')

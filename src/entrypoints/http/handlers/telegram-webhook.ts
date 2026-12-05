@@ -663,6 +663,11 @@ export async function handleTelegramWebhook(
           logger: ctx.logger,
           rewriteEnabled: aiFlags.config.AI_GEMINI_REWRITE_ENABLED,
           imageGeneration,
+          // Phase 62 — the site panel as a Telegram Web App: the main
+          // menu's Site button opens /admin on THIS worker (the origin
+          // of the incoming webhook request — no new env var, works on
+          // any custom domain).
+          webPanelUrl: `${new URL(request.url).origin}/admin`,
         })
       : undefined,
     // ADR-0085 — the READY-post sender for the panel's `ready_post`

@@ -124,6 +124,7 @@ import type { AdminUiLanguage } from '../admin/ui-language';
 import { createAdminUiLanguageStore } from '../adapters/db/admin-ui-language-store';
 import type {
   TelegramBotApiClient,
+  TelegramRichBlock,
   TelegramRichTextClient,
 } from '../adapters/telegram/bot-api-client';
 import { AppError, toAppError, type AppErrorCode } from '../shared/errors/app-error';
@@ -367,6 +368,39 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
         ? { replyMarkup: { inline_keyboard: buttons } }
         : {}),
     });
+  }
+
+  /**
+   * Phase 62 (ADR-0091) — send a panel reply as rich blocks when the
+   * screen provides them, falling back to the HTML `text` when it does
+   * not (or when the client lacks the blocks method — a fake, or an
+   * older deployment). The fallback is the SAME screen, not a downgrade.
+   */
+  async function sendPanelReply(
+    chatId: number,
+    text: TelegramSafeHtml,
+    actionType: string,
+    buttons?: AdminPostButtons,
+    richBlocks?: readonly TelegramRichBlock[],
+  ): Promise<void> {
+    if (richBlocks !== undefined && richBlocks.length > 0) {
+      try {
+        const rich = requireRichApi(actionType);
+        if (typeof rich.sendRichMessageBlocks === 'function') {
+          await rich.sendRichMessageBlocks({
+            chatId,
+            blocks: richBlocks,
+            ...(buttons !== undefined && buttons.length > 0
+              ? { replyMarkup: { inline_keyboard: buttons } }
+              : {}),
+          });
+          return;
+        }
+      } catch {
+        logger.warn('telegram.action.panel_rich_unavailable', { action: actionType });
+      }
+    }
+    await sendSafely(chatId, text, actionType, buttons);
   }
 
   /** The rich-text transport methods (R1.19) for admin-post preview sends. */
@@ -685,7 +719,13 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
               screen: action.screen,
             });
     const buttons = result.buttons as AdminPostButtons | undefined;
-    await sendSafely(action.chatId, result.text, 'admin_panel_reply', buttons);
+    await sendPanelReply(
+      action.chatId,
+      result.text,
+      'admin_panel_reply',
+      buttons,
+      result.richBlocks,
+    );
   }
 
   /**
@@ -701,7 +741,29 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
     messageId: number,
     text: TelegramSafeHtml,
     buttons?: AdminPostButtons,
+    richBlocks?: readonly TelegramRichBlock[],
   ): Promise<boolean> {
+    // Phase 62 (ADR-0091): a rich screen edits via the blocks variant;
+    // a missing method or a failed edit falls back to the HTML edit.
+    if (richBlocks !== undefined && richBlocks.length > 0) {
+      try {
+        const rich = requireRichApi('panel_callback_edit');
+        if (typeof rich.editRichMessageBlocks === 'function') {
+          return await rich.editRichMessageBlocks({
+            chatId,
+            messageId,
+            blocks: richBlocks,
+            ...(buttons !== undefined && buttons.length > 0
+              ? { replyMarkup: { inline_keyboard: buttons } }
+              : {}),
+          });
+        }
+      } catch {
+        logger.warn('telegram.action.panel_callback_edit_failed', {
+          action: 'panel_callback_edit',
+        });
+      }
+    }
     const client = requireBotApi('panel_callback_edit');
     if (!isSafeTelegramHtml(text)) {
       logger.error('telegram.action.html_rejected', { action: 'panel_callback_edit' });
@@ -1044,11 +1106,23 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
           ) {
             if (action.chatId !== undefined) {
               const buttons = result.buttons as AdminPostButtons | undefined;
-              await sendSafely(action.chatId, result.text, 'panel_callback_reply', buttons);
+              await sendPanelReply(
+                action.chatId,
+                result.text,
+                'panel_callback_reply',
+                buttons,
+                result.richBlocks,
+              );
             }
           } else {
             const buttons = result.buttons as AdminPostButtons | undefined;
-            await editPanelMessage(action.chatId, action.messageId, result.text, buttons);
+            await editPanelMessage(
+              action.chatId,
+              action.messageId,
+              result.text,
+              buttons,
+              result.richBlocks,
+            );
           }
           await panelBotApi.answerCallbackQuery({
             callbackQueryId: action.callbackQueryId,
