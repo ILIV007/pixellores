@@ -418,6 +418,19 @@ export async function handleTelegramWebhook(
   // client exist; otherwise the panel's publish ops answer honestly
   // that publishing is unavailable and write nothing.
   const ownerTelegramId = phase2.config.ownerTelegramId;
+  // ADR-0090 — the image service, built ONCE and shared by the
+  // webhook scheduler and the panel service's bridge tick (same
+  // construction as before, only hoisted — one build, not two).
+  const imageGeneration =
+    aiFlags.config.AI_IMAGE_ENABLED && env.AI !== undefined
+      ? createImageGenerationService({
+          executor,
+          clock: systemClock,
+          logger: ctx.logger,
+          port: createWorkersAiImageAdapter(env.AI),
+          config: { imageEnabled: true, bindingPresent: true },
+        })
+      : undefined;
   const webhookScheduler =
     panelEnabled && phase2.config.targetChannel !== undefined && botApi !== undefined
       ? createPublicationScheduler({
@@ -425,16 +438,7 @@ export async function handleTelegramWebhook(
           destination: phase2.config.targetChannel,
           transport: createBotApiPublicationTransport(botApi),
           mediaAssets: createMediaAssetStore(executor),
-          imageGeneration:
-            aiFlags.config.AI_IMAGE_ENABLED && env.AI !== undefined
-              ? createImageGenerationService({
-                  executor,
-                  clock: systemClock,
-                  logger: ctx.logger,
-                  port: createWorkersAiImageAdapter(env.AI),
-                  config: { imageEnabled: true, bindingPresent: true },
-                })
-              : undefined,
+          imageGeneration,
           sendGate: { enabled: false },
           contextProvider: createStoriesPolicyContextProvider(executor),
           clock: systemClock,
@@ -651,6 +655,14 @@ export async function handleTelegramWebhook(
           // ADR-0035 closure over the language store.
           publisher: webhookScheduler,
           setUiLanguage: (input) => adminUiLanguageStore.savePreference(input),
+          // ADR-0090 — the bot panel's Force tick / Test AI run the
+          // PR #59 engine seams (same Bot API instance, same binding,
+          // same image service build as the scheduler above).
+          botApi,
+          aiBinding: env.AI,
+          logger: ctx.logger,
+          rewriteEnabled: aiFlags.config.AI_GEMINI_REWRITE_ENABLED,
+          imageGeneration,
         })
       : undefined,
     // ADR-0085 — the READY-post sender for the panel's `ready_post`

@@ -157,6 +157,23 @@ import { STORY_CONTENT_TYPES } from '../publishing/scheduler-policy';
 import type { PublicationScheduler } from '../publishing/scheduler';
 import { ADMIN_PANEL_TOKEN_ACTIONS, mintPanelToken } from './panel-tokens';
 import { isAdminUiLanguage } from '../../admin/ui-language';
+import {
+  runBridgeTick,
+  type BridgeTickDeps,
+  type BridgeTickReport,
+} from '../publishing/bridge-tick';
+import {
+  runTestAiProbe,
+  type TestAiFailureReason,
+  type TestAiProbeDeps,
+  type TestAiProbeResult,
+} from '../ai/test-ai-probe';
+import type {
+  TelegramBotApiClient,
+  TelegramRichTextClient,
+} from '../../adapters/telegram/bot-api-client';
+import type { ImageGenerationServicePort } from '../../domain/ai/image-types';
+import { createLogger, type Logger } from '../../observability/logger';
 
 /** The cap presets on the cap screen — 6 first (ADR-0084: the live cap is 6). */
 export const ADMIN_PANEL_CAP_PRESETS: readonly number[] = [6, 12, 15, 18];
@@ -704,6 +721,29 @@ export function createAdminPanelService(deps: {
     readonly changedAtMs: number;
     readonly messageId?: number;
   }) => Promise<AdminUiLanguageSaveOutcome>;
+  /**
+   * ADR-0090 — the engine seams behind the bot panel's Force tick /
+   * Test AI (the same seams PR #59 wired for the site panel).
+   * OPTIONAL: absent = the op answers honestly unavailable and runs
+   * nothing (never a fake run).
+   */
+  readonly botApi?: TelegramBotApiClient & TelegramRichTextClient;
+  /** The native Workers AI binding behind Test AI. OPTIONAL: absent =
+   *  the probe answers honestly unavailable and calls nothing. */
+  readonly aiBinding?: Ai;
+  /** OPTIONAL: absent = the module logger (same fallback as the web
+   *  panel service — the tick/probe always have a logger). */
+  readonly logger?: Logger;
+  /** The Gemini-rewrite flag for the bridge tick. OPTIONAL: absent =
+   *  false (no rewrite — fail-closed). */
+  readonly rewriteEnabled?: boolean;
+  /** The image service for the bridge tick. OPTIONAL: absent = the
+   *  tick runs without a generated fallback (as the cron does). */
+  readonly imageGeneration?: ImageGenerationServicePort;
+  /** Test seam for the bridge tick. OPTIONAL: absent = runBridgeTick. */
+  readonly bridgeTick?: (input: BridgeTickDeps) => Promise<BridgeTickReport>;
+  /** Test seam for the AI probe. OPTIONAL: absent = runTestAiProbe. */
+  readonly testAi?: (input: TestAiProbeDeps) => Promise<TestAiProbeResult>;
 }): AdminPanelService {
   const {
     executor,
@@ -717,7 +757,18 @@ export function createAdminPanelService(deps: {
     publishDestination,
     publisher,
     setUiLanguage,
+    botApi,
+    aiBinding,
+    rewriteEnabled,
+    imageGeneration,
+    bridgeTick: injectedBridgeTick,
+    testAi: injectedTestAi,
   } = deps;
+
+  // The tick/probe take a non-optional Logger; the webhook always
+  // passes one, and direct test constructions fall back to the module
+  // logger (same fallback as the web panel service).
+  const logger = deps.logger ?? createLogger({ base: { evt: 'adminpanel' } });
 
   /**
    * Settle the event's lazy expiry BEFORE any read or callback: a
@@ -2618,6 +2669,122 @@ export function createAdminPanelService(deps: {
     return answer(failure === null ? s.readyPublishedTitle : failure);
   }
 
+  /**
+   * ADR-0090 — the Test AI failure reason, in words (the web panel's
+   * `testFailureText` mapping, as data instead of a toast).
+   */
+  const TEST_AI_REASON_EN: Readonly<Record<TestAiFailureReason, string>> = {
+    no_provider: 'no AI provider',
+    breaker_open: 'AI breaker open',
+    refused: 'AI refused',
+    model_unavailable: 'model unavailable',
+    quota_denied: 'AI quota used',
+    transient: 'AI error',
+    auth_failed: 'AI auth failed',
+    deadline_exceeded: 'AI timed out',
+  };
+  const TEST_AI_REASON_FA: Readonly<Record<TestAiFailureReason, string>> = {
+    no_provider: 'بدون پروایدر',
+    breaker_open: 'بریکر باز است',
+    refused: 'رد شد',
+    model_unavailable: 'مدل در دسترس نیست',
+    quota_denied: 'سهمیه تمام شد',
+    transient: 'خطای هوش مصنوعی',
+    auth_failed: 'خطای احراز هویت',
+    deadline_exceeded: 'تایم‌اوت شد',
+  };
+
+  function testAiReasonWord(language: AdminUiLanguage, reason: TestAiFailureReason): string {
+    return (language === 'fa' ? TEST_AI_REASON_FA : TEST_AI_REASON_EN)[reason];
+  }
+
+  /**
+   * ADR-0090 — Force tick (design §12): the shared bridge tick
+   * (PR #59 seam), then the Schedule screen re-rendered with the tick
+   * counts as the toast. Same permission as the other engine actions.
+   */
+  async function forceTick(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly nowMs: number;
+  }): Promise<AdminPanelHandleResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    if (!roleHasPermission(input.role, 'publication.publish')) {
+      return answer(s.callbackPermissionDenied);
+    }
+    if (publishDestination === undefined) {
+      return answer(s.callbackNoDestination);
+    }
+    if (botApi === undefined) {
+      return answer(s.callbackForceTickUnavailable);
+    }
+    const tick = injectedBridgeTick ?? runBridgeTick;
+    try {
+      const report = await tick({
+        executor,
+        destination: publishDestination,
+        rewriteEnabled: rewriteEnabled ?? false,
+        // The service is only constructed when the panel gate is on.
+        panelEnabled: true,
+        ownerTelegramId,
+        botApi,
+        imageGeneration,
+        clock,
+        logger,
+        source: 'bot-panel',
+      });
+      const rendered = await renderSchedule({
+        telegramUserId: input.telegramUserId,
+        uiLanguage: input.uiLanguage,
+        state: await loadState(input.nowMs),
+        nowMs: input.nowMs,
+      });
+      return {
+        ...rendered,
+        toast: s.callbackForceTickDone(report.bridged, report.enqueued, report.published),
+      };
+    } catch {
+      return answer(s.callbackTickFailed);
+    }
+  }
+
+  /**
+   * ADR-0090 — Test AI (design §19.6): the 16-token Workers AI probe
+   * (PR #59 seam), then the AI screen re-rendered with the result as
+   * the toast. Same permission as the other engine actions — the probe
+   * spends AI budget, so a reviewer must not trigger it.
+   */
+  async function testAi(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly nowMs: number;
+  }): Promise<AdminPanelHandleResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    if (!roleHasPermission(input.role, 'publication.publish')) {
+      return answer(s.callbackPermissionDenied);
+    }
+    if (aiBinding === undefined) {
+      return answer(s.callbackTestAiUnavailable);
+    }
+    const probe = injectedTestAi ?? runTestAiProbe;
+    const outcome = await probe({ executor, aiBinding, clock, logger });
+    const rendered = await renderAi({
+      telegramUserId: input.telegramUserId,
+      uiLanguage: input.uiLanguage,
+      state: await loadState(input.nowMs),
+      nowMs: input.nowMs,
+    });
+    if (outcome.kind === 'test_ok') {
+      return { ...rendered, toast: s.callbackTestAiOk(outcome.modelId, outcome.latencyMs) };
+    }
+    return {
+      ...rendered,
+      toast: s.callbackTestAiFailed(testAiReasonWord(input.uiLanguage, outcome.reason)),
+    };
+  }
+
   /** Draft Reject (design §6): the fenced terminal transition, audited. */
   async function rejectDraft(input: {
     readonly telegramUserId: number;
@@ -3196,16 +3363,16 @@ export function createAdminPanelService(deps: {
       if (payload.op === 'clear_queue_request') {
         return renderClearQueueConfirm({ telegramUserId, uiLanguage, nowMs });
       }
-      // Honestly-disabled actions: no engine exists behind them (design
-      // §5/§10/§12) — the toast, never a pretend run.
-      if (
-        payload.op === 'test_ai' ||
-        payload.op === 'force_tick' ||
-        payload.op === 'test_all_sources'
-      ) {
-        return answer(
-          payload.op === 'test_ai' ? s.callbackTestAiUnavailable : s.callbackForceTickUnavailable,
-        );
+      // ADR-0090 — Force tick / Test AI run the PR #59 engine seams;
+      // test_all_sources still has no engine behind it (out of scope).
+      if (payload.op === 'force_tick') {
+        return forceTick({ telegramUserId, role, uiLanguage, nowMs });
+      }
+      if (payload.op === 'test_ai') {
+        return testAi({ telegramUserId, role, uiLanguage, nowMs });
+      }
+      if (payload.op === 'test_all_sources') {
+        return answer(s.callbackForceTickUnavailable);
       }
       // The disabled READY button: a fresh no-op token.
       if (payload.op === 'ready_noop') {

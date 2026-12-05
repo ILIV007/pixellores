@@ -65,8 +65,9 @@ export interface BridgeTickDeps {
   readonly clock: Clock;
   readonly logger: Logger;
   /** Log prefix: 'cron' for the scheduled tick, 'web-panel' for a
-   *  Force tick. */
-  readonly source: 'cron' | 'web-panel';
+   *  Force tick from the site panel, 'bot-panel' for one from the
+   *  Telegram bot panel (ADR-0090). */
+  readonly source: 'cron' | 'web-panel' | 'bot-panel';
 }
 
 export interface BridgeTickReport {

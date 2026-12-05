@@ -905,10 +905,11 @@ describe('the AI & Soul screen (presence + Soul — booleans ONLY)', () => {
     // it answers "unavailable", never guesses.
     expect(screen.text).toContain('Gemini (rewrite): unavailable');
     expect(screen.text).toContain('Soul is not available in this deployment.');
-    // v2 rows: [Reload, View Full] [Test AI — not available] [Back].
+    // v2 rows: [Reload, View Full] [Test AI] [Back] (ADR-0090: the
+    // button is wired now; the label no longer says "not available").
     expect(screen.buttons?.[0]?.[0]?.text).toBe('🔄 Reload');
     expect(screen.buttons?.[0]?.[1]?.text).toBe('👁 View Full');
-    expect(screen.buttons?.[1]?.[0]?.text).toBe('🧪 Test AI — not available');
+    expect(screen.buttons?.[1]?.[0]?.text).toBe('🧪 Test AI');
     expect(screen.buttons?.[2]?.[0]?.text).toBe('← Back');
   });
 
@@ -949,9 +950,9 @@ describe('the AI & Soul screen (presence + Soul — booleans ONLY)', () => {
     expect(screen.text).toContain('Soul is not available in this deployment.');
     expect(screen.text).not.toContain('present');
     // The honest answer is in the lines — the screen still offers
-    // Reload + View Full + Test AI (disabled) + Back.
+    // Reload + View Full + Test AI + Back.
     expect(screen.buttons?.[0]?.[0]?.text).toBe('🔄 Reload');
-    expect(screen.buttons?.[1]?.[0]?.text).toBe('🧪 Test AI — not available');
+    expect(screen.buttons?.[1]?.[0]?.text).toBe('🧪 Test AI');
     expect(screen.buttons?.[2]?.[0]?.text).toBe('← Back');
   });
 
