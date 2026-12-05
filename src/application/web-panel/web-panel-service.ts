@@ -332,6 +332,7 @@ export type ApproveDraftOutcome =
   | { readonly kind: 'approved'; readonly publicationId: string; readonly alreadyApproved: boolean }
   | { readonly kind: 'denied' }
   | { readonly kind: 'no_destination' }
+  | { readonly kind: 'paused' }
   | { readonly kind: 'draft_not_found' }
   | { readonly kind: 'not_ready' }
   | { readonly kind: 'enqueue_failed' };
@@ -1156,6 +1157,14 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
         return { kind: 'no_destination' };
       }
       const nowMs = clock.now();
+      // ADR-0090 — the bot panel's approve reads settings FIRST and
+      // refuses in paused mode; the web did the transition first and
+      // enqueued a publication that could never send. Read settings
+      // before the transition now — paused refuses and writes nothing.
+      const settings = await readPublishingSettings(executor);
+      if (settings.mode === 'paused') {
+        return { kind: 'paused' };
+      }
       // The bot panel's approve path, step for step (admin-panel-service):
       // fenced transition first, then the enqueue — applied OR
       // already_approved both enqueue (a retry after a failed enqueue
@@ -1171,7 +1180,6 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       if (approval.kind === 'not_ready') {
         return { kind: 'not_ready' };
       }
-      const settings = await readPublishingSettings(executor);
       const soulVersion = await getCurrentSoulVersion(executor);
       const approvalMode =
         settings.mode === 'approval'

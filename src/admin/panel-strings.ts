@@ -329,6 +329,10 @@ export interface AdminPanelUiStrings {
   readonly callbackReevaluateUnchanged: string;
   readonly callbackTestAiUnavailable: string;
   readonly callbackForceTickUnavailable: string;
+  readonly callbackForceTickDone: (bridged: number, enqueued: number, published: number) => string;
+  readonly callbackTickFailed: string;
+  readonly callbackTestAiOk: (modelId: string, latencyMs: number) => string;
+  readonly callbackTestAiFailed: (reason: string) => string;
   readonly callbackClearQueueDone: string;
   readonly callbackClearQueueEmpty: string;
   readonly callbackPausedCannotApprove: string;
@@ -451,7 +455,7 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     schedulePauseButton: '⏸️ Pause posting',
     scheduleResumeButton: '▶️ Resume posting',
     scheduleCapButton: (cap) => `📊 Daily cap: ${cap}`,
-    scheduleForceTickButton: '▶️ Force tick — not available',
+    scheduleForceTickButton: '▶️ Force tick',
     scheduleClearQueueButton: '🗑️ Clear queue',
     scheduleTodayLine: (counted, cap) => `Today: ${counted} of ${cap}`,
     scheduleCountsLine: (published, queued, due, failed) =>
@@ -551,7 +555,7 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     aiBackupNotConfigured: 'not configured',
     aiReloadButton: '🔄 Reload',
     aiViewFullButton: '👁 View Full',
-    testAiButton: '🧪 Test AI — not available',
+    testAiButton: '🧪 Test AI',
     settingsTitle: '⚙️ Settings',
     settingsGeneralHeader: 'General',
     settingsContentHeader: 'Content',
@@ -625,6 +629,11 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     callbackReevaluateUnchanged: '⚠️ Unchanged',
     callbackTestAiUnavailable: '⚠️ Not available',
     callbackForceTickUnavailable: '⚠️ Not available',
+    callbackForceTickDone: (bridged, enqueued, published) =>
+      `✅ Tick done · ${bridged} bridged · ${enqueued} queued · ${published} published`,
+    callbackTickFailed: '⚠️ Tick failed',
+    callbackTestAiOk: (modelId, latencyMs) => `✅ AI OK — ${modelId} (${latencyMs}ms)`,
+    callbackTestAiFailed: (reason) => `⚠️ AI failed — ${reason}`,
     callbackClearQueueDone: '✅ Cleared',
     callbackClearQueueEmpty: '✅ Empty',
     callbackPausedCannotApprove: '⚠️ Paused',
@@ -743,7 +752,7 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     schedulePauseButton: '⏸️ توقف انتشار',
     scheduleResumeButton: '▶️ ازسرگیری انتشار',
     scheduleCapButton: (cap) => `📊 سقف روزانه: ${cap}`,
-    scheduleForceTickButton: '▶️ فورس تیک — در دسترس نیست',
+    scheduleForceTickButton: '▶️ فورس تیک',
     scheduleClearQueueButton: '🗑️ خالی‌کردن صف',
     scheduleTodayLine: (counted, cap) => `امروز: ${counted} از ${cap}`,
     scheduleCountsLine: (published, queued, due, failed) =>
@@ -843,7 +852,7 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     aiBackupNotConfigured: 'پیکربندی نشده',
     aiReloadButton: '🔄 بازخوانی',
     aiViewFullButton: '👁 نمایش کامل',
-    testAiButton: '🧪 تست هوش مصنوعی — در دسترس نیست',
+    testAiButton: '🧪 تست هوش مصنوعی',
     settingsTitle: '⚙️ تنظیمات',
     settingsGeneralHeader: 'عمومی',
     settingsContentHeader: 'محتوا',
@@ -917,6 +926,11 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     callbackReevaluateUnchanged: '⚠️ بدون تغییر',
     callbackTestAiUnavailable: '⚠️ در دسترس نیست',
     callbackForceTickUnavailable: '⚠️ در دسترس نیست',
+    callbackForceTickDone: (bridged, enqueued, published) =>
+      `✅ تیک انجام شد · ${bridged} بریج · ${enqueued} در صف · ${published} منتشر`,
+    callbackTickFailed: '⚠️ تیک ناموفق',
+    callbackTestAiOk: (modelId, latencyMs) => `✅ هوش مصنوعی سالم — ${modelId} (${latencyMs}ms)`,
+    callbackTestAiFailed: (reason) => `⚠️ هوش مصنوعی ناموفق — ${reason}`,
     callbackClearQueueDone: '✅ خالی شد',
     callbackClearQueueEmpty: '✅ خالی است',
     callbackPausedCannotApprove: '⚠️ متوقف است',

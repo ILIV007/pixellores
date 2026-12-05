@@ -83,6 +83,7 @@ function createFakeExecutor(seed: {
   publication?: Record<string, unknown> | null;
   draft?: typeof DRAFT_ROW | null;
   draftStatus?: string;
+  mode?: string;
 }): FakeExecutor {
   const state: FakeExecutor = {
     publication: seed.publication ?? null,
@@ -94,7 +95,7 @@ function createFakeExecutor(seed: {
       if (sql.includes('FROM settings')) {
         return {
           rows: [
-            { key: 'publishing.mode', value_json: JSON.stringify({ mode: 'auto' }) },
+            { key: 'publishing.mode', value_json: JSON.stringify({ mode: seed.mode ?? 'auto' }) },
             { key: 'publishing.daily_cap', value_json: JSON.stringify({ cap: 6 }) },
           ] as T[],
           meta: { durationMs: 0, changes: 0 },
@@ -177,7 +178,7 @@ function baseService(input: {
       geminiRewriteEnabled: false,
       eventRelationEnabled: false,
     },
-    buildInfo: { version: '1.53.0-test', commit: 'test', schema: 14 },
+    buildInfo: { version: '1.54.0-test', commit: 'test', schema: 14 },
     logger: silentLogger,
     panelEnabled: true,
     publisher: input.publisher,
@@ -397,5 +398,20 @@ describe('web panel engine actions (ADR-0089)', () => {
     expect(
       await service.testAi({ telegramUserId: 2000000004, role: 'reviewer' as AdminRole }),
     ).toEqual({ kind: 'denied' });
+  });
+});
+
+describe('web approveDraft paused alignment (ADR-0090)', () => {
+  it('refuses in paused mode without transitioning the draft or enqueueing', async () => {
+    const executor = createFakeExecutor({ draft: DRAFT_ROW, draftStatus: 'ready', mode: 'paused' });
+    const service = baseService({ executor });
+    const result = await service.approveDraft({
+      telegramUserId: OWNER_ID,
+      role: 'owner' as AdminRole,
+      draftId: 'draft-1',
+    });
+    expect(result).toEqual({ kind: 'paused' });
+    // No write ran at all — the transition and the enqueue never started.
+    expect(executor.runs).toEqual([]);
   });
 });
