@@ -110,12 +110,16 @@ describe('AI model policy (ai-policy-v2.3)', () => {
 
   it('pins the validated application bounds', () => {
     expect(AI_BOUNDS.maxInputUtf8Bytes).toBe(16 * 1024);
-    // ai-policy-v2.2: 384 → 2048 — the live gemma probe spent 375/384
-    // tokens on thinking for a one-sentence title; real drafts need
-    // ~300–600 content tokens plus thinking headroom, so 384 risks
-    // truncated JSON → invalid_output after the parse fix.
-    expect(AI_BOUNDS.maxOutputTokens).toBe(2048);
+    // ai-policy-v2.4 (ADR-0087): 2,048 → 1,024 — at 2,048 tokens gemma
+    // took 40–60 s and hit the 60 s wall on every call Dec 4–5 (zero
+    // drafts); 1,024 ≈ content (~400–600 tokens) + thinking headroom,
+    // ~22 s at gemma speed (Nov 21 probe: 768 tokens → 16.5 s).
+    expect(AI_BOUNDS.maxOutputTokens).toBe(1024);
     expect(AI_BOUNDS.totalWallDeadlineMs).toBe(60_000);
+    // ai-policy-v2.4 (ADR-0087): NEW per-attempt deadline — one slow
+    // model cannot eat the whole 60 s invocation; the ladder continues
+    // while wall remains.
+    expect(AI_BOUNDS.maxAttemptDeadlineMs).toBe(30_000);
     expect(AI_BOUNDS.maxProviderAttempts).toBe(3);
     expect(AI_BOUNDS.minEvidenceCount).toBe(1);
     expect(AI_BOUNDS.maxEvidenceCount).toBe(8);
@@ -132,7 +136,7 @@ describe('AI model policy (ai-policy-v2.3)', () => {
     // allowance — the same 120, on its OWN per-account row.
     expect(AI_DAILY_REQUEST_ATTEMPT_CAPS['workers-ai-backup']).toBe(120);
     expect(AI_DAILY_REQUEST_ATTEMPT_CAPS.gemini).toBe(40);
-    expect(AI_POLICY_VERSION).toBe('ai-policy-v2.3');
+    expect(AI_POLICY_VERSION).toBe('ai-policy-v2.4');
   });
 
   it('pins the budget-pressure thresholds BEFORE the 120 hard cap (ai-policy-v2.3)', () => {

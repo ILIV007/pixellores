@@ -1070,6 +1070,21 @@ describe('scenario 7 — unusable AI output never becomes a fake success', () =>
       sql: 'SELECT status, error_code FROM ai_runs',
     });
     expect(aiRun).toMatchObject({ status: 'failed', error_code: 'deadline_exceeded' });
+    // ADR-0087: the retry spaces by the 15-min breaker cooldown (one
+    // attempt consumed, two preserved) instead of the short backoff
+    // that burned all 3 attempts in minutes live Dec 1–5.
+    const job = await harness.rawExecutor.first<{
+      status: string;
+      last_error: string;
+      attempts: number;
+      run_after: number;
+    }>({
+      sql: "SELECT status, last_error, attempts, run_after FROM jobs WHERE type = 'editorial.prepare_draft'",
+    });
+    expect(job!.status).toBe('retry_wait');
+    expect(job!.last_error).toBe('job_handler_retryable_error');
+    expect(job!.attempts).toBe(1);
+    expect(job!.run_after).toBe(NOW + 15 * 60 * 1000);
   });
 });
 

@@ -253,6 +253,37 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
     }
   });
 
+  it('ADR-0087 — a slow primary (deadline) does NOT eat the invocation: the ladder continues to the alternate', async () => {
+    // Live Dec 4–5: gemma hit deadline_exceeded at ~59.6 s and the
+    // service returned immediately — no fallback ever ran, zero drafts
+    // for five days. Now the attempt is recorded + refunded and the
+    // ladder continues while wall remains.
+    cfPort.setOutcomes([{ kind: 'deadline_exceeded' }, { kind: 'ok', rawText: VALID_DRAFT_JSON }]);
+    const outcome = await buildService().generateNewsDraft(VALID_REQUEST);
+    expect(outcome.kind).toBe('draft');
+    expect(cfPort.calls.map((call) => call.modelId)).toEqual([
+      '@cf/google/gemma-4-26b-a4b-it',
+      '@cf/qwen/qwen3.8-27b',
+    ]);
+    if (outcome.kind === 'draft') {
+      expect(outcome.attempts.map((attempt) => attempt.outcome)).toEqual([
+        'deadline_exceeded',
+        'succeeded',
+      ]);
+    }
+  });
+
+  it('ADR-0087 — each attempt gets the 30 s per-attempt deadline, not the 60 s wall, and 1,024 output tokens', async () => {
+    cfPort.setOutcomes([{ kind: 'ok', rawText: VALID_DRAFT_JSON }]);
+    const outcome = await buildService().generateNewsDraft(VALID_REQUEST);
+    expect(outcome.kind).toBe('draft');
+    expect(cfPort.calls).toHaveLength(1);
+    // Fake clock starts at 1_700_000_000_000; the wall is +60 s, the
+    // per-attempt deadline is +30 s.
+    expect(cfPort.calls[0]?.deadlineAtMs).toBe(1_700_000_000_000 + 30_000);
+    expect(cfPort.calls[0]?.maxOutputTokens).toBe(1024);
+  });
+
   it('CF quota denial skips the shared-bucket CF alternate; ineligible Gemini is never called', async () => {
     cfPort.setOutcomes([{ kind: 'quota_denied', retryAfterMs: 60_000 }]);
     const outcome = await buildService().generateNewsDraft(VALID_REQUEST);
@@ -681,6 +712,51 @@ describe('AI draft service — bounded authorization wait (round 1.10.6.1, findi
     expect(cfPort.calls).toHaveLength(0);
     if (outcome.kind === 'deferred') {
       expect(outcome.attempts.map((attempt) => attempt.outcome)).toEqual(['skipped_deadline']);
+    }
+  });
+
+  it('ADR-0087: a provider call that never settles is cut at the 30 s per-attempt deadline and the ladder continues', async () => {
+    // The per-attempt deadline (not the 60 s wall) arms the race: the
+    // hanging primary is cut at 30 s, refunded, and the alternate runs
+    // in the remaining wall — a slow model cannot eat the invocation.
+    let calls = 0;
+    const hangingThenOkPort = {
+      provider: 'workers-ai',
+      async complete() {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise<never>(() => undefined); // never settles
+        }
+        return { kind: 'ok', rawText: VALID_DRAFT_JSON } as const;
+      },
+    } as AiProviderPort;
+    const executor = createFakeExecutor();
+    const scheduler = createManualScheduler();
+    const service = createAiDraftService({
+      executor,
+      ports: { 'workers-ai': hangingThenOkPort },
+      clock,
+      logger: silentLogger,
+      config: baseConfig(),
+      deadlineScheduler: scheduler.schedule,
+    });
+
+    const pending = service.generateNewsDraft(VALID_REQUEST);
+    await flushMicrotasks();
+    // Only the attempt timer is armed — the authorization wait already
+    // settled (its timer cancelled) — and it is 30 s, not 60 s.
+    expect(scheduler.delays()).toEqual([30_000]);
+
+    scheduler.fireAll(); // the per-attempt deadline fires while the call pends
+    const outcome = await pending;
+
+    expect(outcome.kind).toBe('draft');
+    expect(calls).toBe(2);
+    if (outcome.kind === 'draft') {
+      expect(outcome.attempts.map((attempt) => attempt.outcome)).toEqual([
+        'deadline_exceeded',
+        'succeeded',
+      ]);
     }
   });
 

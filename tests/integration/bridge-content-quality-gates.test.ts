@@ -442,3 +442,182 @@ describe('bridge rewrite seam — Gemini only after the gate (ADR-0086 §4, owne
     expect(await countRewriteJobs()).toBe(0);
   });
 });
+
+describe('bridge gate-failure retirement + orphaned eval reconciliation (ADR-0087)', () => {
+  async function seedGateEvaluation(input: {
+    readonly draftId: string;
+    readonly outcome: 'requires_review' | 'refused' | 'eligible_auto';
+    readonly consecutiveFailures: number;
+    readonly failureReason: string | null;
+  }): Promise<void> {
+    await executor.run({
+      sql: `INSERT INTO draft_gate_evaluations
+              (draft_id, last_evaluated_at_ms, last_outcome, consecutive_failures, last_failure_reason, updated_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?)`,
+      params: [
+        input.draftId,
+        NOW - 3_600_000,
+        input.outcome,
+        input.consecutiveFailures,
+        input.failureReason,
+        NOW - 3_600_000,
+      ],
+    });
+  }
+
+  async function readGateEvaluation(
+    draftId: string,
+  ): Promise<{ lastOutcome: string; consecutiveFailures: number } | null> {
+    const rows = await executor.query<{
+      last_outcome: string;
+      consecutive_failures: number;
+    }>({
+      sql: 'SELECT last_outcome, consecutive_failures FROM draft_gate_evaluations WHERE draft_id = ?',
+      params: [draftId],
+    });
+    const row = rows.rows[0];
+    if (row === undefined) return null;
+    return { lastOutcome: row.last_outcome, consecutiveFailures: row.consecutive_failures };
+  }
+
+  async function bridgeOnce() {
+    return bridgeReadyDrafts({
+      executor,
+      destination: DESTINATION,
+      mode: 'auto',
+      nowMs: NOW,
+      logger: silentLogger(),
+    });
+  }
+
+  it('a draft failing the gate a 2nd consecutive time stays ready (requiresReview 1, retiredGate 0)', async () => {
+    // ONE claim: the ag2 distinct-claim floor fails deterministically
+    // (insufficient_claims) on frozen bytes.
+    await seedReadyDraft({
+      storyId: 's-gate-2nd',
+      draftId: 'd-gate-2nd',
+      itemId: 'item-gate-2nd',
+      articleUrl: 'https://www.videogameschronicle.com/news/gate-2nd/',
+      publishedAtMs: NOW - 3_600_000,
+      claimTexts: ['استودیو بازی تازه را معرفی کرد'],
+      excerptText: 'استودیو بازی تازه را معرفی کرد و جزئیات بیشتری آمد.',
+    });
+    await seedGateEvaluation({
+      draftId: 'd-gate-2nd',
+      outcome: 'requires_review',
+      consecutiveFailures: 1,
+      failureReason: 'insufficient_claims',
+    });
+    const bridged = await bridgeOnce();
+    expect(bridged.kind).toBe('bridged');
+    if (bridged.kind !== 'bridged') return;
+    expect(bridged.requiresReview).toBe(1);
+    expect(bridged.retiredGate).toBe(0);
+    expect(bridged.enqueued).toBe(0);
+    expect(await readDraftStatus('d-gate-2nd')).toBe('ready');
+    expect(await readGateEvaluation('d-gate-2nd')).toEqual({
+      lastOutcome: 'requires_review',
+      consecutiveFailures: 2,
+    });
+    expect(await readQualityRejections()).toHaveLength(0);
+  });
+
+  it('a draft failing the gate a 3rd consecutive time retires terminally (retiredGate 1): rejected + eval refused + gate quality row', async () => {
+    await seedReadyDraft({
+      storyId: 's-gate-3rd',
+      draftId: 'd-gate-3rd',
+      itemId: 'item-gate-3rd',
+      articleUrl: 'https://www.videogameschronicle.com/news/gate-3rd/',
+      publishedAtMs: NOW - 3_600_000,
+      claimTexts: ['استودیو بازی تازه را معرفی کرد'],
+      excerptText: 'استودیو بازی تازه را معرفی کرد و جزئیات بیشتری آمد.',
+    });
+    await seedGateEvaluation({
+      draftId: 'd-gate-3rd',
+      outcome: 'requires_review',
+      consecutiveFailures: 2,
+      failureReason: 'insufficient_claims',
+    });
+    const bridged = await bridgeOnce();
+    expect(bridged.kind).toBe('bridged');
+    if (bridged.kind !== 'bridged') return;
+    expect(bridged.retiredGate).toBe(1);
+    expect(bridged.requiresReview).toBe(0);
+    expect(bridged.enqueued).toBe(0);
+    expect(await readDraftStatus('d-gate-3rd')).toBe('rejected');
+    expect(await readGateEvaluation('d-gate-3rd')).toEqual({
+      lastOutcome: 'refused',
+      consecutiveFailures: 3,
+    });
+    const rejections = await readQualityRejections();
+    expect(rejections).toHaveLength(1);
+    expect(rejections[0]?.id).toBe('qr:gate:d-gate-3rd');
+    expect(rejections[0]?.fingerprint).toBe('gate:hash-item-gate-3rd');
+    expect(rejections[0]?.reason).toBe('insufficient_claims');
+  });
+
+  it('a refused draft (no_claims) retires on its 3rd consecutive failure too', async () => {
+    await seedReadyDraft({
+      storyId: 's-gate-refused',
+      draftId: 'd-gate-refused',
+      itemId: 'item-gate-refused',
+      articleUrl: 'https://www.videogameschronicle.com/news/gate-refused/',
+      publishedAtMs: NOW - 3_600_000,
+      claimTexts: [],
+      excerptText: 'استودیو بازی تازه را معرفی کرد و جزئیات بیشتری آمد.',
+    });
+    await seedGateEvaluation({
+      draftId: 'd-gate-refused',
+      outcome: 'refused',
+      consecutiveFailures: 2,
+      failureReason: 'no_claims',
+    });
+    const bridged = await bridgeOnce();
+    expect(bridged.kind).toBe('bridged');
+    if (bridged.kind !== 'bridged') return;
+    expect(bridged.retiredGate).toBe(1);
+    expect(bridged.refused).toBe(0);
+    expect(await readDraftStatus('d-gate-refused')).toBe('rejected');
+    expect(await readGateEvaluation('d-gate-refused')).toEqual({
+      lastOutcome: 'refused',
+      consecutiveFailures: 3,
+    });
+  });
+
+  it('orphaned requires_review evals for rejected drafts finalize to refused on the next pass (live Dec 5: 45 rows)', async () => {
+    // A draft already terminally rejected (stale path) whose eval row
+    // still claims a live hold — the reconciliation finalizes it even
+    // when the pass scans zero ready drafts.
+    await seedReadyDraft({
+      storyId: 's-gate-orphan',
+      draftId: 'd-gate-orphan',
+      itemId: 'item-gate-orphan',
+      articleUrl: 'https://www.videogameschronicle.com/news/gate-orphan/',
+      publishedAtMs: NOW - 72 * 3_600_000,
+    });
+    // Retire it via the stale path on a first pass, then re-open the
+    // orphan: reset its eval row to requires_review as if the
+    // retirement never updated it (the live bug).
+    const first = await bridgeOnce();
+    expect(first.kind).toBe('bridged');
+    if (first.kind !== 'bridged') return;
+    expect(first.retiredStale).toBe(1);
+    expect(await readDraftStatus('d-gate-orphan')).toBe('rejected');
+    // The stale retirement never touches the eval table — seed the
+    // orphaned row as if a requires_review eval predated the retirement
+    // (the live bug: 45 rows, consecutive_failures up to 571).
+    await executor.run({
+      sql: `INSERT INTO draft_gate_evaluations
+              (draft_id, last_evaluated_at_ms, last_outcome, consecutive_failures, last_failure_reason, updated_at_ms)
+            VALUES (?, ?, 'requires_review', 571, 'insufficient_claims', ?)`,
+      params: ['d-gate-orphan', NOW - 3_600_000, NOW - 3_600_000],
+    });
+    expect((await readGateEvaluation('d-gate-orphan'))?.lastOutcome).toBe('requires_review');
+
+    const second = await bridgeOnce();
+    expect(second.kind).toBe('bridged');
+    if (second.kind !== 'bridged') return;
+    expect(second.scanned).toBe(0);
+    expect((await readGateEvaluation('d-gate-orphan'))?.lastOutcome).toBe('refused');
+  });
+});

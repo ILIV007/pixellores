@@ -362,10 +362,11 @@ describe('Phase 6.4 — failure paths along the REAL end-to-end chain', () => {
     expect(job?.status).toBe('retry_wait');
     expect(job?.attempts).toBe(1);
     expect(job?.last_error).toBe('job_handler_retryable_error');
-    // ADR-0083 control: a NORMAL failure keeps its short retry — the
-    // run_after is the bounded backoff (base 1ms here), NOT a park.
-    expect(job?.run_after).toBeGreaterThanOrEqual(NOW);
-    expect(job?.run_after).toBeLessThanOrEqual(NOW + 60_000);
+    // ADR-0087: a deadline failure is NO LONGER a "normal" short retry
+    // (the old ADR-0083 control) — the retry spaces by the 15-min
+    // breaker cooldown so a slow provider does not burn the job's 3
+    // attempts in minutes. Budget failures still park to midnight.
+    expect(job?.run_after).toBe(NOW + 15 * 60 * 1000);
 
     // The provider DID run and stays honestly auditable; zero usage invented.
     const runs = await h.aiRunRows();
@@ -378,7 +379,7 @@ describe('Phase 6.4 — failure paths along the REAL end-to-end chain', () => {
     expect(await h.draftRows()).toHaveLength(0);
   });
 
-  it('wall deadline fires while a call is in flight → the LATE response is absorbed (never resurrected) and the legitimate retry succeeds', async () => {
+  it('per-attempt deadline fires while a call is in flight → the ladder falls through IN the invocation, the LATE response is absorbed (never resurrected)', async () => {
     const releaseLateRef: { resolve?: (outcome: AiCallOutcome) => void } = {};
     const latePromise = new Promise<AiCallOutcome>((resolve) => {
       releaseLateRef.resolve = resolve;
@@ -391,15 +392,17 @@ describe('Phase 6.4 — failure paths along the REAL end-to-end chain', () => {
     const firstDrain = h.drain();
     await until(() => h.scheduler.liveCount() === 1, 'provider-call deadline scheduled');
     h.scheduler.fireAll();
-    expect(await firstDrain).toEqual(['ack:retry_scheduled']);
+    // ADR-0087: the per-attempt deadline (30 s) cuts the hanging primary
+    // and the ladder falls through to the alternate IN THE SAME
+    // invocation — the job completes instead of retrying (the old
+    // behavior returned retry_scheduled here and needed a second drain).
+    expect(await firstDrain).toEqual(['ack:job_completed']);
 
-    const job1 = await h.jobRow();
-    expect(job1?.status).toBe('retry_wait');
-    expect(await h.draftRows()).toHaveLength(0);
-    // The attempt was charged, then REFUNDED (charge-on-success): the
-    // wall deadline fired with no provider completion, so the unit
-    // returns to the budget — the late response is absorbed, not charged.
-    expect(await h.workersAiBudget()).toBe(0);
+    const job = await h.jobRow();
+    expect(job?.status).toBe('succeeded');
+    expect(await h.draftRows()).toHaveLength(1);
+    const document = JSON.parse((await h.draftRows())[0]!.documentJson) as { headlineFa: string };
+    expect(document.headlineFa).toBe('تیتر سرتاسری دوم');
 
     // The LATE response arrives AFTER the outcome was decided: it must be
     // absorbed — no commit, no resurrection, no extra draft, ever. (The
@@ -410,32 +413,23 @@ describe('Phase 6.4 — failure paths along the REAL end-to-end chain', () => {
       rawText: JSON.stringify({ headlineFa: 'تیتر دیرهنگام', claims: [] }),
     });
     await sleep(30);
-    expect(await h.draftRows()).toHaveLength(0);
-    expect((await h.jobRow())?.status).toBe('retry_wait');
+    expect(await h.draftRows()).toHaveLength(1);
+    expect((await h.jobRow())?.status).toBe('succeeded');
+    expect(
+      JSON.parse((await h.draftRows())[0]!.documentJson) as { headlineFa: string },
+    ).toMatchObject({ headlineFa: 'تیتر سرتاسری دوم' });
 
-    // Attempt 2 (a legitimate fresh attempt) succeeds and is the ONLY draft.
-    h.clock.advance(60_000);
-    expect(await h.drain()).toEqual(['ack:job_completed']);
-
-    const drafts = await h.draftRows();
-    expect(drafts).toHaveLength(1);
-    const document = JSON.parse(drafts[0]!.documentJson) as { headlineFa: string };
-    expect(document.headlineFa).toBe('تیتر سرتاسری دوم');
-
-    const job = await h.jobRow();
-    expect(job?.status).toBe('succeeded');
-
-    // Two honest ai_runs: the absorbed deadline attempt + the real success.
+    // ONE honest ai_run for the invocation (the succeeded fallback —
+    // the handler records one row per invocation; the absorbed deadline
+    // attempt rides the outcome's attempts array, as any multi-attempt
+    // success does).
     const runs = await h.aiRunRows();
-    expect(runs).toHaveLength(2);
-    expect(runs[0]?.status).toBe('failed');
-    expect(runs[0]?.error_code).toBe('deadline_exceeded');
-    expect(runs[1]?.status).toBe('succeeded');
-    expect(runs[1]?.input_tokens).toBe(300);
-    expect(runs[1]?.output_tokens).toBe(90);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.status).toBe('succeeded');
+    expect(runs[0]?.input_tokens).toBe(300);
+    expect(runs[0]?.output_tokens).toBe(90);
     // Charge-on-success: the absorbed deadline attempt was refunded (0),
-    // the legitimate retry succeeded and keeps its charge (1) — total 1,
-    // not 2. Both runs stay honestly recorded above.
+    // the fallback success keeps its charge (1) — total 1, not 2.
     expect(await h.workersAiBudget()).toBe(1);
   });
 
@@ -515,12 +509,12 @@ describe('Phase 6.4 — failure paths along the REAL end-to-end chain', () => {
   it('retry exhaustion with a persistently failing provider → dead_letter job_exhausted, still NO draft', async () => {
     const h = await createChain({ script: () => ({ kind: 'deadline_exceeded' }) });
 
-    // Attempt 1 → retry; advance past the (tiny) backoff; repeat to spend
-    // the whole attempt budget (max_attempts 3).
+    // Attempt 1 → retry; advance past the ADR-0087 15-min deadline
+    // spacing; repeat to spend the whole attempt budget (max_attempts 3).
     expect(await h.drain()).toEqual(['ack:retry_scheduled']);
-    h.clock.advance(60_000);
+    h.clock.advance(15 * 60 * 1000);
     expect(await h.drain()).toEqual(['ack:retry_scheduled']);
-    h.clock.advance(60_000);
+    h.clock.advance(15 * 60 * 1000);
     expect(await h.drain()).toEqual(['ack:job_dead_lettered']);
 
     const job = await h.jobRow();

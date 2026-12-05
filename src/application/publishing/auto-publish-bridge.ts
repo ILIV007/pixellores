@@ -112,6 +112,7 @@
  */
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import {
+  finalizeStaleGateEvaluations,
   findStoryContentType,
   findStoryReferenceItems,
   listReadyDraftContentTypes,
@@ -162,6 +163,17 @@ export const AUTO_PUBLISH_HISTORY_LIMIT = 512;
 
 /** One pass bridges at most this many ready drafts. */
 export const AUTO_PUBLISH_BRIDGE_LIMIT = 5;
+
+/**
+ * ADR-0087 — a `requires_review` / `refused` verdict on frozen bytes is
+ * deterministic: the bridge re-evaluates the same draft every 5-min tick
+ * forever (live Dec 5: consecutive_failures up to 571 on orphaned rows).
+ * After this many CONSECUTIVE failures the draft retires terminally
+ * (rejected + eval `refused`) instead of staying `ready`. The rebuild
+ * (ADR-0074/0082) gets its chance in the first passes; review is
+ * currently off, so no human edit can change the verdict meanwhile.
+ */
+export const GATE_REQUIRES_REVIEW_MAX_FAILURES = 3;
 
 export type AutoPublishBridgeReport =
   | {
@@ -219,6 +231,12 @@ export type AutoPublishBridgeReport =
        * retired this pass (quality_rejections row + draft left `ready`
        * for `rejected`) — a policy rejection, never a deferral. */
       readonly rejectedOffTopic: number;
+      /** ADR-0087: drafts terminally retired after
+       * `GATE_REQUIRES_REVIEW_MAX_FAILURES` consecutive gate failures
+       * (quality_rejections row + draft left `ready` for `rejected` +
+       * eval recorded `refused`) — a deterministic failure on frozen
+       * bytes, never a deferral. */
+      readonly retiredGate: number;
       /** Drafts that failed the transition or the enqueue. */
       readonly rejected: number;
     };
@@ -276,6 +294,51 @@ async function recordGateEvaluationQuietly(
   }
 }
 
+/**
+ * ADR-0087 — terminally retire a draft whose gate verdict is
+ * deterministic on frozen bytes (`requires_review` / `refused` for the
+ * Nth consecutive time): a quality_rejections row namespaced
+ * `gate:<content_hash>` + the fenced status update to `rejected` +
+ * the eval row recorded `refused`, mirroring the stale/off-topic
+ * retirement paths. The quality row needs a primary reference; without
+ * one the fenced status update alone retires it. Returns true when the
+ * draft left `ready` for `rejected`. A failure between the writes
+ * leaves the draft `ready` and the next pass retries (convergent).
+ */
+async function retireGateFailingDraft(
+  input: {
+    readonly executor: DbExecutor;
+    readonly nowMs: number;
+    readonly logger?: Logger;
+  },
+  draft: { readonly id: string },
+  primaryReference: EditorialSourceItemRow | undefined,
+  failureReason: string,
+): Promise<boolean> {
+  try {
+    if (primaryReference !== undefined) {
+      await recordQualityRejection(input.executor, {
+        id: `qr:gate:${draft.id}`,
+        fingerprint: `gate:${primaryReference.content_hash}`,
+        reason: failureReason,
+        sourceItemId: primaryReference.id,
+        nowMs: input.nowMs,
+      });
+    }
+    const fence = await input.executor.run({
+      sql: `UPDATE drafts SET status = 'rejected' WHERE id = ? AND status = 'ready'`,
+      params: [draft.id],
+    });
+    if (fence.changes !== 1) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  await recordGateEvaluationQuietly(input, draft.id, 'refused', failureReason);
+  return true;
+}
+
 export async function bridgeReadyDrafts(input: {
   readonly executor: DbExecutor;
   readonly destination: string;
@@ -299,6 +362,23 @@ export async function bridgeReadyDrafts(input: {
   if (soulVersion === null) {
     input.logger?.warn('publishing.bridge.soul_version_unknown');
     return { kind: 'skipped', reason: 'soul_version_unknown' };
+  }
+  // ADR-0087 — reconcile orphaned eval rows once per pass: a
+  // `requires_review` eval whose draft already left `ready` (retired
+  // stale/off-topic, or otherwise terminal) finalizes to `refused`, so
+  // the progress table stops claiming a live hold. Best-effort: a
+  // failure warns and the pass continues — the scan below is unaffected.
+  try {
+    const finalized = await finalizeStaleGateEvaluations(input.executor, {
+      nowMs: input.nowMs,
+    });
+    if (finalized > 0) {
+      input.logger?.info('publishing.bridge.stale_gate_evaluations_finalized', {
+        finalized,
+      });
+    }
+  } catch {
+    input.logger?.warn('publishing.bridge.stale_gate_evaluations_finalize_failed');
   }
   // ADR-0074 — the progress-ordered scan (migration 0013): each pass
   // reaches unevaluated drafts first; deterministically-failing drafts
@@ -347,6 +427,7 @@ export async function bridgeReadyDrafts(input: {
   let deferredRewrite = 0;
   let failedRewrite = 0;
   let rejectedOffTopic = 0;
+  let retiredGate = 0;
   let rejected = 0;
   let guidesApproved = 0;
   // The categories approved in THIS pass ride the rolling window with
@@ -525,11 +606,53 @@ export async function bridgeReadyDrafts(input: {
         });
         continue;
       }
+      // ADR-0087 — deterministic failure on frozen bytes: this
+      // evaluation is the Nth consecutive failure (the row carries the
+      // count BEFORE this pass), so the draft retires terminally instead
+      // of being re-evaluated on every tick forever. Below the threshold
+      // it stays `ready` for human review.
+      if (draft.consecutive_failures + 1 >= GATE_REQUIRES_REVIEW_MAX_FAILURES) {
+        const retired = await retireGateFailingDraft(
+          input,
+          draft,
+          primaryReference,
+          verdict.reason,
+        );
+        if (retired) {
+          retiredGate += 1;
+          continue;
+        }
+        rejected += 1;
+        input.logger?.warn('publishing.bridge.gate_retirement_failed', {
+          draftId: draft.id,
+        });
+        continue;
+      }
       requiresReview += 1;
       await recordGateEvaluationQuietly(input, draft.id, 'requires_review', verdict.reason);
       continue;
     }
     if (verdict.kind === 'refused') {
+      // ADR-0087 — same deterministic-failure retirement as
+      // `requires_review`: no measurable basis on frozen bytes never
+      // gains one on the next pass.
+      if (draft.consecutive_failures + 1 >= GATE_REQUIRES_REVIEW_MAX_FAILURES) {
+        const retired = await retireGateFailingDraft(
+          input,
+          draft,
+          primaryReference,
+          verdict.reason,
+        );
+        if (retired) {
+          retiredGate += 1;
+          continue;
+        }
+        rejected += 1;
+        input.logger?.warn('publishing.bridge.gate_retirement_failed', {
+          draftId: draft.id,
+        });
+        continue;
+      }
       refused += 1;
       await recordGateEvaluationQuietly(input, draft.id, 'refused', verdict.reason);
       continue;
@@ -689,6 +812,7 @@ export async function bridgeReadyDrafts(input: {
     deferredRewrite,
     failedRewrite,
     rejectedOffTopic,
+    retiredGate,
     rejected,
   };
 }

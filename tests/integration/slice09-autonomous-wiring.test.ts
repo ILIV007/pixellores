@@ -477,6 +477,7 @@ describe('slice 9 — the wired autonomous chain', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejectedOffTopic: 0,
+      retiredGate: 0,
       rejected: 0,
       enqueuedPublications: [
         {
@@ -666,6 +667,7 @@ describe('slice 9 — the wired autonomous chain', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejectedOffTopic: 0,
+      retiredGate: 0,
       rejected: 0,
       enqueuedPublications: [],
     });
