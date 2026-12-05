@@ -152,6 +152,32 @@ Fix (this PR, no migration — a SQL predicate + two log lines):
 
 Expected live effect on deploy: allowance 10 again today, first tick resurrects 3 (oldest-first), first posts ~1h later via the normal gate → bridge → scheduler path.
 
+## Amendment — resurrection ordering + threshold alignment (2026-12-05, PR #61)
+
+Live verification of the #58 deploy caught the second failure mode within the first hour: the 18:00–18:20 ticks resurrected 10 jobs and produced 3 drafts — and **all three died at the draft stage's freshness gate**, 0 publications, 0 drafts ready, no first post. The pipeline is mechanically healthy (resurrection runs, drafts get produced); the ordering + threshold spent the allowance on doomed items.
+
+Measured live on the preview D1 (the three drafts; ages are source-item age in hours):
+
+| Draft                    | Gate reason        | Age at resurrection | Age at draft | Age at rejection | Stagger | Resurrect → reject |
+| ------------------------ | ------------------ | ------------------- | ------------ | ---------------- | ------- | ------------------ |
+| PlayStation Link (18:06) | `stale_source_age` | 48.00               | 48.09        | 48.16            | 0 min   | 10 min             |
+| ARC Raiders (18:25)      | `stale_past_date`  | 47.51               | 47.88        | 47.93            | 15 min  | 25 min             |
+| GTA 6 (18:45)            | `stale_source_age` | 47.51               | 48.11        | 48.18            | 30 min  | 40 min             |
+
+The latency decomposes cleanly and identically in all three rows: **stagger (0/15/30 min) + ~10 min of job execution + bridge tick**. So the draft stage's 48h gate is evaluated 10–40 min AFTER the resurrection tick — but the resurrection scan and its guarded-UPDATE fence both evaluated the SAME 48h threshold at tick time. An item at 47.5h passes the scan, then crosses 48h during the stagger and dies at the gate. The 7 other resurrected jobs returned to `dead_letter` (their items are now >48h and will never re-scan — correct, they aged out).
+
+The ordering made it systematic, not accidental: the scan's `ORDER BY published_at ASC, LIMIT 25` filled the pool with the 25 OLDEST fresh items. Measured at ~19:40 Tehran, the still-queued stranded items break down as 1 (<12h), 32 (12–24h), 42 (24–36h), 45 (36–44h), 9 (44–46h), 7 (46–47h), 7 (47–48h), 445 (>48h) — so the old pool was the 7 at 47–48h + 7 at 46–47h + 9 at 44–46h + 2 at 36–44h: almost entirely 44–48h items, the exact band that dies at the gate. Meanwhile 119 items sat at 12–44h old — comfortably fresh — at the back of the queue, and at 10/day they would have expired before their turn.
+
+Fix (this PR, no migration — one ORDER BY + one threshold constant):
+
+- **Ordering: newest first.** The scan now returns the 25 NEWEST fresh items (`ORDER BY published_at DESC`). The pool is the freshest stranded items — the most life left for the whole draft → gate → send chain. The top-selection's ranking is UNCHANGED (tier DESC, oldest-first within tier, per-source cap 2): it now ranks inside the safe pool, so the closest-to-expiry of the safe items goes first. The drain is untouched (it uses its own scan + the same selection; its items are minutes/hours old, where oldest-first is harmless).
+- **Threshold alignment: 47h, one constant, two call sites.** `DLQ_RESURRECT_MAX_AGE_MS = FRESHNESS_MAX_AGE_MS − DLQ_RESURRECT_PIPELINE_MARGIN_MS` (margin 60 min) is used by BOTH the candidate scan and the guarded-UPDATE fence, so the two can never drift. 60 min covers the measured 40-min worst case (30-min max stagger + ~10 min execution + bridge) with 20 min of slack. The **48h gate itself is unchanged** (owner decision, PR-B #46) — this is ordering + threshold alignment, not a weaker gate.
+- **Honest limit:** the ARC Raiders row died by `stale_past_date` at 47.93h — UNDER 48h. That rule fires on a date phrase inside the draft's claims, which does not exist until the draft is written; no resurrection-time threshold can predict it. Newest-first reduces its exposure (fresher news mentions fewer past dates) but does not eliminate it.
+
+Send-stage note (not changed, recorded): the scheduler ALSO checks freshness at send time, so a draft that passes the gate at 47.9h could still die at send if its publish slot falls after 48h. Newest-first is what protects that leg — a draft resurrected at 12–24h old has a full day of life for the publish wait. The 47h margin is calibrated to the GATE; if a gated draft ever dies at send, the margin constant (not the gate) is the single place to retune.
+
+Expected live effect on deploy: today's allowance is already 0 (10 resurrections Dec 5), so the first live proof waits for the Tehran midnight reset. The first post-midnight ticks should resurrect the freshest items (12–24h old) and the first drafts should survive to `ready` — the 19:10 check's "0 posts" verdict is the baseline this fix is measured against. The Dec 6 09:10 first-post follow-up check is the judge.
+
 ## Tests
 
 - Unit: `selection` ranking (tier desc, oldest first, per-source cap 2, deterministic ties); `resurrect-dead-letters` (funnel counts incl. the Dispatch-S2 non-drop, allowance math, 15-min stagger, cap-2 skip, budget-blocked skip, guarded-UPDATE fencing); `topic-filter` entertainment cases (Percy recap + Avengers red carpet dropped; Dispatch S2, PlayStation Podcast, Star Wars Episode 10 casting NOT dropped by the entertainment rules — the last is film news but has no recap/red-carpet/box-office marker, so it stays the gate's problem, honestly); `near-dup` title-only 0.80 → `needs_review` (was `merged_as_update`), 0.95 → merge, entity-present case unchanged.

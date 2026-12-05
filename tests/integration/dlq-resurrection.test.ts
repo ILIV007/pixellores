@@ -274,4 +274,93 @@ describe('DLQ resurrection on real D1 (ADR-0088)', () => {
     expect(report.scanned).toBe(0);
     expect(report.resurrected).toBe(0);
   });
+
+  it('never resurrects an item at 47.5h (Dec 5 18:00 shape — gate-rejected 10–40 min later)', async () => {
+    // Live 2026-12-05: three 18:00 resurrections at 47.5–48h old were
+    // gate-rejected 10/25/40 min later (stale at 48.16/47.93/48.18h) —
+    // the 48h scan threshold is evaluated at tick time, the gate 10–40
+    // min later. The 47h threshold keeps them out of the pool; the
+    // fresh items still resurrect.
+    await seedItem(executor, {
+      id: 'item-edge',
+      sourceId: PSB,
+      title: 'Ghost of Yotei expansion announced for PlayStation 5',
+      publishedAtMs: NOW - 47.5 * HOUR,
+    });
+    await seedDeadJob(executor, { id: 'job-edge', itemId: 'item-edge' });
+
+    const headroom = await computeDailyDraftHeadroom({ executor, nowMs: NOW });
+    const report = await resurrectDeadLetters({ executor, nowMs: NOW, headroom });
+    // Scanned: top + second + deal (edge excluded by the 47h predicate;
+    // stale excluded by freshness; capped excluded by the cap).
+    expect(report.scanned).toBe(3);
+    expect(report.selected).toBe(2);
+    expect(report.resurrected).toBe(2);
+    const edge = await executor.first<{ status: string }>({
+      sql: `SELECT status FROM jobs WHERE id = 'job-edge'`,
+    });
+    expect(edge?.status).toBe('dead_letter');
+  });
+
+  it('resurrects the freshest first: a 46h tier-96 item loses the pool to 25 younger items (Dec 5 18:00 shape)', async () => {
+    // Live 2026-12-05 ~19:40: the 25 oldest fresh stranded items were
+    // almost all 44–48h old — the old oldest-first scan filled the pool
+    // with them and they died at the gate, while 119 items at 12–44h
+    // sat at the back of the queue. Newest-first: the pool is the 25
+    // freshest, so a 46h item never enters it even at tier 96.
+    await seedSource(executor, 'gematsu_news', 86);
+    const youngTitles = [
+      'Hollow Knight Silksong patch fixes boss softlock',
+      'Elden Ring Nightreign expansion adds new map',
+      'Baldur Gate 3 mod tools update released on PC',
+      'Stardew Valley update adds new farm type',
+      'Hades 2 early access update adds new weapon',
+      'Cyberpunk 2077 sequel enters full production',
+      'The Witcher 4 shows new gameplay trailer',
+      'Grand Theft Auto 6 second trailer breaks records',
+      'Metaphor ReFantazio sells two million copies',
+      'Astro Bot wins best family game award',
+      'Final Fantasy 7 Rebirth PC port announced',
+      'Resident Evil 9 reveals new protagonist',
+      'Monster Hunter Wilds update adds new monster',
+      'Zelda Tears of the Kingdom sequel teased',
+      'Mario Kart World DLC adds new tracks',
+      'Forza Horizon 6 set in Japan according to report',
+      'God of War Ragnarok PC patch improves performance',
+      'Spider-Man 3 in development at Insomniac',
+      'Alan Wake 2 expansion reviewed by critics',
+      'Black Myth Wukong DLC announced for next year',
+      'Clair Obscur Expedition 33 wins awards',
+      'Kingdom Come Deliverance 2 sells three million',
+      'Avowed update adds new game plus mode',
+      'Indiana Jones and the Great Circle DLC announced',
+      'Doom The Dark Ages expansion revealed',
+    ];
+    for (let i = 0; i < youngTitles.length; i++) {
+      const sourceId = i % 2 === 0 ? IGN : 'gematsu_news';
+      await seedItem(executor, {
+        id: `item-young-${i}`,
+        sourceId,
+        title: youngTitles[i]!,
+        publishedAtMs: NOW - (i + 1) * HOUR,
+      });
+      await seedDeadJob(executor, { id: `job-young-${i}`, itemId: `item-young-${i}` });
+    }
+    await seedItem(executor, {
+      id: 'item-old-pool',
+      sourceId: PSB,
+      title: 'PlayStation Blog year in review 2026',
+      publishedAtMs: NOW - 46 * HOUR,
+    });
+    await seedDeadJob(executor, { id: 'job-old-pool', itemId: 'item-old-pool' });
+
+    const headroom = await computeDailyDraftHeadroom({ executor, nowMs: NOW });
+    const report = await resurrectDeadLetters({ executor, nowMs: NOW, headroom });
+    // Per-pass cap 3, all resurrected from the young pool.
+    expect(report.resurrected).toBe(3);
+    const old = await executor.first<{ status: string }>({
+      sql: `SELECT status FROM jobs WHERE id = 'job-old-pool'`,
+    });
+    expect(old?.status).toBe('dead_letter');
+  });
 });

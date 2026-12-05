@@ -4,8 +4,10 @@ import {
   computeDailyDraftHeadroom,
   DAILY_DRAFT_ALLOWANCE,
   DLQ_MAX_RESURRECTIONS,
+  DLQ_RESURRECT_MAX_AGE_MS,
   type DailyDraftHeadroom,
 } from '../../src/application/editorial/resurrect-dead-letters';
+import { FRESHNESS_MAX_AGE_MS } from '../../src/domain/publishing/draft-freshness';
 import type { DbExecutor } from '../../src/adapters/db/db-executor';
 import { AI_CIRCUIT_BREAKER_COOLDOWN_MS } from '../../src/application/ai/ai-circuit-breaker';
 
@@ -29,13 +31,20 @@ function stubExecutor(input: {
   createdToday?: number;
   resurrectedToday?: number;
   publishedToday?: number;
-}): { executor: DbExecutor; batches: CapturedBatch[][]; queries: string[] } {
+}): {
+  executor: DbExecutor;
+  batches: CapturedBatch[][];
+  queries: string[];
+  scanParams: readonly (readonly unknown[])[];
+} {
   const batches: CapturedBatch[][] = [];
   const queries: string[] = [];
+  const scanParams: (readonly unknown[])[] = [];
   const executor = {
     query: async (statement: { sql: string; params?: readonly unknown[] }) => {
       queries.push(statement.sql);
       if (statement.sql.includes('FROM jobs j')) {
+        scanParams.push([...(statement.params ?? [])]);
         return { rows: input.candidates };
       }
       if (statement.sql.includes('entity_aliases')) {
@@ -76,7 +85,7 @@ function stubExecutor(input: {
       return captured.map(() => ({ changes: 1 }));
     },
   } as unknown as DbExecutor;
-  return { executor, batches, queries };
+  return { executor, batches, queries, scanParams };
 }
 
 function candidate(overrides: Record<string, unknown>): Record<string, unknown> {
@@ -191,6 +200,31 @@ describe('DLQ resurrection pass (ADR-0088)', () => {
     const scan = queries.find((sql) => sql.includes('FROM jobs j'))!;
     expect(scan).toContain('resurrect_count < ?');
     expect(DLQ_MAX_RESURRECTIONS).toBe(2);
+  });
+
+  it('resurrects only inside the 47h window: scan and fence share one threshold (ADR-0088 amendment, PR #61)', async () => {
+    // Dec 5 18:00, live: items resurrected at 47.5–48h old were
+    // gate-rejected 10/25/40 min later (stale at 48.16/47.93/48.18h) —
+    // the 48h scan threshold is evaluated at tick time, the gate 10–40
+    // min later. The resurrection window is the gate minus the 60-min
+    // pipeline margin: 47h, one constant, used by both the scan and
+    // the guarded UPDATE fence.
+    expect(DLQ_RESURRECT_MAX_AGE_MS).toBe(FRESHNESS_MAX_AGE_MS - 60 * 60 * 1000);
+    const { executor, batches, queries, scanParams } = stubExecutor({
+      candidates: [candidate({})],
+    });
+    await resurrectDeadLetters({ executor, nowMs: NOW, headroom: FULL_HEADROOM });
+    expect(scanParams).toHaveLength(1);
+    // Scan params: [maxResurrections, freshness bound, limit].
+    expect(scanParams[0]![1]).toBe(NOW - DLQ_RESURRECT_MAX_AGE_MS);
+    // The scan takes the NEWEST fresh items first (the old oldest-first
+    // order filled the pool with 44–48h items that died at the gate).
+    const scanSql = queries.find((sql) => sql.includes('FROM jobs j'))!;
+    expect(scanSql).toContain('ORDER BY si.published_at DESC');
+    expect(batches).toHaveLength(1);
+    // Batch params: [runAfter, now, now, now, jobId, resurrectCount,
+    // itemId, freshAfterMs] — the fence re-checks the SAME 47h bound.
+    expect(batches[0]![0]!.params[7]).toBe(NOW - DLQ_RESURRECT_MAX_AGE_MS);
   });
 
   it('computes the shared headroom: allowance minus created minus resurrected', async () => {

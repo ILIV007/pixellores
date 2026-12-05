@@ -650,6 +650,15 @@ export async function scanResurrectableDeadLetters(
   },
 ): Promise<readonly ResurrectableDeadLetterRow[]> {
   const limit = Math.max(1, Math.min(25, Math.floor(input.limit)));
+  // ADR-0088 amendment 2026-12-05 (PR #61): NEWEST first. The old
+  // oldest-first order filled the 25-row pool with 44–48h items that
+  // passed this scan and then died at the draft stage's 48h gate
+  // (measured Dec 5: three 18:00 resurrections rejected 10/25/40 min
+  // later) — the allowance burned on doomed rows while the freshest
+  // stranded items sat at the back of the queue. The pool is now the
+  // freshest items (most life left for the draft → gate → send chain);
+  // the top-selection's oldest-first-within-tier still applies inside
+  // the pool, so the closest-to-expiry of the SAFE items goes first.
   const result = await executor.query<ResurrectableDeadLetterRow>({
     sql: `SELECT j.id AS job_id, si.id AS item_id, si.source_id AS source_id,
                  s.trust_tier AS trust_tier, si.title AS title,
@@ -666,7 +675,7 @@ export async function scanResurrectableDeadLetters(
              AND si.processing_status = 'queued'
              AND si.published_at IS NOT NULL
              AND si.published_at > ?
-           ORDER BY si.published_at ASC, si.id ASC
+           ORDER BY si.published_at DESC, si.id ASC
            LIMIT ?`,
     params: [input.maxResurrections, input.nowMs - input.maxAgeMs, limit],
   });

@@ -62,6 +62,27 @@ export const DLQ_RESCAN_LIMIT = 25;
  */
 export const DAILY_DRAFT_ALLOWANCE = 10;
 
+/**
+ * Pipeline-latency margin (ADR-0088 amendment 2026-12-05, PR #61): the
+ * draft stage's 48h gate is evaluated 10–40 min AFTER the resurrection
+ * tick — the 15-min run_after stagger (0/15/30) plus ~10 min of job
+ * execution + bridge tick (measured live Dec 5: the three 18:00
+ * resurrections were gate-rejected 10/25/40 min later, at 48.16/47.93/
+ * 48.18h old). Resurrecting at the 48h line spends the allowance on
+ * items the gate will reject, so the resurrection threshold is the gate
+ * minus this margin (60 min covers the 40-min observed max + slack;
+ * if a later tick ever shows a longer latency, this is the one constant
+ * to retune). The 48h gate itself is UNCHANGED (owner decision, PR-B #46).
+ */
+export const DLQ_RESURRECT_PIPELINE_MARGIN_MS = 60 * 60 * 1000;
+
+/**
+ * The resurrection freshness window: the 48h gate minus pipeline
+ * latency. Used in BOTH the candidate scan and the guarded UPDATE fence
+ * so the two can never drift apart.
+ */
+export const DLQ_RESURRECT_MAX_AGE_MS = FRESHNESS_MAX_AGE_MS - DLQ_RESURRECT_PIPELINE_MARGIN_MS;
+
 export interface ResurrectDeadLettersReport {
   /** Dead-letter rows the scan returned (≤ overscan). */
   readonly scanned: number;
@@ -184,7 +205,7 @@ export async function resurrectDeadLetters(input: {
 
   const rows = await scanResurrectableDeadLetters(input.executor, {
     nowMs: input.nowMs,
-    maxAgeMs: FRESHNESS_MAX_AGE_MS,
+    maxAgeMs: DLQ_RESURRECT_MAX_AGE_MS,
     maxResurrections: DLQ_MAX_RESURRECTIONS,
     limit: DLQ_RESCAN_LIMIT,
   });
@@ -245,7 +266,7 @@ export async function resurrectDeadLetters(input: {
         itemId: row.item_id,
         resurrectCount: row.resurrect_count,
         runAfterMs: input.nowMs + index * AI_CIRCUIT_BREAKER_COOLDOWN_MS,
-        freshAfterMs: input.nowMs - FRESHNESS_MAX_AGE_MS,
+        freshAfterMs: input.nowMs - DLQ_RESURRECT_MAX_AGE_MS,
       };
     }),
     nowMs: input.nowMs,
