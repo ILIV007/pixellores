@@ -69,7 +69,11 @@ async function seedInboundPost(input: {
 }
 
 type Buttons =
-  readonly (readonly { readonly text: string; readonly callbackData: string }[])[] | undefined;
+  | readonly (readonly (
+      | { readonly text: string; readonly callbackData: string }
+      | { readonly text: string; readonly webAppUrl: string }
+    )[])[]
+  | undefined;
 
 function buttonLabels(buttons: Buttons): string[] {
   const labels: string[] = [];
@@ -107,7 +111,7 @@ function expectReply(
 function tokenFor(buttons: Buttons, labelPart: string): string {
   for (const row of buttons ?? []) {
     for (const button of row) {
-      if (button.text.includes(labelPart)) {
+      if (button.text.includes(labelPart) && 'callbackData' in button) {
         return button.callbackData.slice(2);
       }
     }
@@ -155,13 +159,13 @@ describe('slice 6 — the admin panel posts screen over REAL D1', () => {
       uiLanguage: 'en',
       screen: 'posts',
     });
-    expect(screen.text).toContain('📝 Posts');
+    expect(screen.text).toContain('📝 𝐏𝐨𝐬𝐭𝐬');
     expect(screen.text).toContain('3001');
     expect(screen.text).toContain('Auto-pin P0: OFF');
     expect(buttonLabels(screen.buttons)).toContain('📌 Auto-pin P0: OFF');
   });
 
-  it('the main screen carries the Posts button (no pin line — pins live on the posts screen)', async () => {
+  it('the main screen carries Content (Posts lives under it — no pin line on main)', async () => {
     const panel = buildPanel(true);
     const main = await panel.main({
       telegramUserId: OWNER_ID,
@@ -169,7 +173,15 @@ describe('slice 6 — the admin panel posts screen over REAL D1', () => {
       uiLanguage: 'en',
     });
     expect(main.text).not.toContain('Pinned:');
-    expect(buttonLabels(main.buttons)).toContain('📝 Posts');
+    expect(buttonLabels(main.buttons)).toContain('📝 Content');
+    // Content (drafts) is the hub that carries Posts.
+    const drafts = await panel.screen({
+      telegramUserId: OWNER_ID,
+      role: 'owner',
+      uiLanguage: 'en',
+      screen: 'drafts',
+    });
+    expect(buttonLabels(drafts.buttons)).toContain('📝 Posts');
   });
 
   it('pin + unpin callbacks work through the opaque tokens', async () => {

@@ -60,6 +60,7 @@ import {
 } from '../../../application/web-panel/web-panel-service';
 import {
   verifyTelegramLogin,
+  verifyTelegramWebAppInitData,
   type TelegramLoginData,
 } from '../../../application/web-panel/telegram-login';
 import {
@@ -217,11 +218,22 @@ async function handleAuth(input: {
   if (body === null) {
     throw new AppError('bad_request');
   }
-  const verification = await verifyTelegramLogin(
-    body as unknown as TelegramLoginData,
-    input.botToken,
-    systemClock.now(),
-  );
+  // Phase 62 (ADR-0091): the Web App path — the shell posts
+  // `{initData}` (Telegram.WebApp.initData) when opened inside Telegram;
+  // the browser path posts the Login Widget user object. Both verify
+  // against the same bot token; the role + session issue is identical.
+  const initData =
+    typeof body === 'object' && body !== null && typeof body['initData'] === 'string'
+      ? (body['initData'] as string)
+      : undefined;
+  const verification =
+    initData !== undefined
+      ? await verifyTelegramWebAppInitData(initData, input.botToken, systemClock.now())
+      : await verifyTelegramLogin(
+          body as unknown as TelegramLoginData,
+          input.botToken,
+          systemClock.now(),
+        );
   if (verification.kind === 'rejected') {
     throw new AppError('unauthorized');
   }

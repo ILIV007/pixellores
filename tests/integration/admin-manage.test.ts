@@ -46,7 +46,7 @@ function createCapturingBotApi(): {
       const keyboardTokens =
         input.replyMarkup?.inline_keyboard
           .flat()
-          .map((button) => button.callbackData)
+          .map((button) => ('callbackData' in button ? button.callbackData : undefined))
           .filter((data): data is string => typeof data === 'string') ?? [];
       sends.push({ chatId: input.chatId, text: input.text, keyboardTokens });
       return { messageId: sends.length };

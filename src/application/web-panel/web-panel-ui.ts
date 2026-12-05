@@ -27,6 +27,7 @@ export const ADMIN_SHELL_HTML = `<!doctype html>
 <link rel="stylesheet" href="/admin/app.css">
 <script src="/admin/app.js"></script>
 <script async src="https://telegram.org/js/telegram-widget.js?22" data-telegram-login="Pixel_IVbot" data-size="large" data-onauth="onTelegramAuth(user)" data-request-access="write"></script>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
 <div id="app"><p class="loading">Loading…</p></div>
@@ -525,9 +526,33 @@ export const ADMIN_APP_JS = `
     });
   };
 
-  api('/api/admin/me').then(function (res) {
-    if (res && res.status === 200) me = res.body;
-    render();
-  });
+  // Phase 62 (ADR-0091): opened as a Telegram Web App (the 🌐 Site
+  // button in the bot menu), the page authenticates with initData —
+  // no widget click needed. Falls back to the widget / session check
+  // when initData is absent (plain browser).
+  function webAppAuth() {
+    try {
+      var wa = window.Telegram && window.Telegram.WebApp;
+      if (wa && wa.initData) {
+        if (wa.expand) wa.expand();
+        api('/api/admin/auth', { method: 'POST', body: { initData: wa.initData } }).then(function (res) {
+          if (!res) return;
+          if (res.status === 401) { toast('Sign-in failed'); return; }
+          if (res.status !== 200) { toast('Sign-in failed'); return; }
+          me = res.body;
+          render();
+        });
+        return true;
+      }
+    } catch (e) { /* fall through to the session check */ }
+    return false;
+  }
+
+  if (!webAppAuth()) {
+    api('/api/admin/me').then(function (res) {
+      if (res && res.status === 200) me = res.body;
+      render();
+    });
+  }
 })();
 `;

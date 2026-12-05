@@ -350,6 +350,47 @@ describe('AI draft service — circuit breaker across invocations', () => {
     expect(outcome).toEqual({ kind: 'deferred', reason: 'circuit_open', attempts: [] });
   });
 
+  it('ADR-0091: an open Workers AI breaker falls back to Gemini instead of stalling', async () => {
+    // Service with BOTH providers: Workers AI (primary) + Gemini.
+    const geminiPort = createFakePort('gemini');
+    const dualService = () =>
+      createAiDraftService({
+        executor,
+        ports: { 'workers-ai': cfPort, gemini: geminiPort },
+        clock,
+        logger: silentLogger,
+        config: baseConfig({ geminiEnabled: true, geminiApiKeyPresent: true }),
+        eligibility: { 'workers-ai': true, 'workers-ai-backup': true, gemini: true },
+      });
+    // Open the Workers AI breaker with three failing invocations.
+    for (let i = 0; i < 3; i += 1) {
+      await failingInvocation();
+    }
+    expect(readBreakerRow(executor)).toMatchObject({ state: 'open' });
+
+    // Gemini succeeds: the draft is created despite the open breaker,
+    // with ZERO Workers AI calls in this invocation.
+    geminiPort.setOutcomes([{ kind: 'ok', rawText: VALID_DRAFT_JSON }]);
+    const cfCallsBefore = cfPort.calls.length;
+    const outcome = await dualService().generateNewsDraft(VALID_REQUEST);
+    expect(outcome.kind).toBe('draft');
+    expect(cfPort.calls).toHaveLength(cfCallsBefore);
+    expect(geminiPort.calls).toHaveLength(1);
+    // The Gemini success does NOT close the Workers AI breaker.
+    expect(readBreakerRow(executor)).toMatchObject({ state: 'open' });
+  });
+
+  it('ADR-0091: with no other candidate the open breaker still returns circuit_open', async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await failingInvocation();
+    }
+    expect(readBreakerRow(executor)).toMatchObject({ state: 'open' });
+    // The single-provider service has no Gemini candidate, so the
+    // fallback has nothing to fall back to.
+    const outcome = await buildService().generateNewsDraft(VALID_REQUEST);
+    expect(outcome).toEqual({ kind: 'deferred', reason: 'circuit_open', attempts: [] });
+  });
+
   it('a failed breaker read fails open: drafting proceeds', async () => {
     executor.failFirst = true;
     cfPort.setOutcomes([{ kind: 'ok', rawText: VALID_DRAFT_JSON }]);

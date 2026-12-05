@@ -479,3 +479,68 @@ describe('sendPhotoRich — URL reference (ADR-0068)', () => {
     expect(sent.photoFileId).toBeUndefined();
   });
 });
+
+describe('createBotApiClient — Phase 62 rich blocks transport (ADR-0091)', () => {
+  it('sends sendRichMessage with blocks, no is_rtl, no parse_mode, and the inline keyboard', async () => {
+    const { client, requests } = makeClient();
+    const sent = await client.sendRichMessageBlocks({
+      chatId: CHAT_ID,
+      blocks: [
+        { type: 'heading', text: 'Pixel — Dashboard', size: 1 },
+        {
+          type: 'blockquote',
+          blocks: [{ type: 'paragraph', text: 'Mode: auto · Today: 0 of 6' }],
+        },
+        { type: 'divider' },
+      ],
+      replyMarkup: {
+        inline_keyboard: [[{ text: 'Refresh', callbackData: 'a:tok' }]],
+      },
+    });
+    expect(sent.messageId).toBe(77);
+    expect(requests).toHaveLength(1);
+    const { url, body } = requests[0]!;
+    expect(url).toBe(`https://api.telegram.org/bot${FAKE_TOKEN}/sendRichMessage`);
+    expect(body['chat_id']).toBe(CHAT_ID);
+    expect('is_rtl' in body).toBe(false);
+    expect('parse_mode' in body).toBe(false);
+    expect('text' in body).toBe(false);
+    const message = body['rich_message'] as { blocks: { type: string }[] };
+    expect(message.blocks.map((block) => block.type)).toEqual(['heading', 'blockquote', 'divider']);
+    const markup = body['reply_markup'] as {
+      inline_keyboard: { text: string; callback_data: string }[][];
+    };
+    expect(markup.inline_keyboard[0]![0]).toEqual({ text: 'Refresh', callback_data: 'a:tok' });
+  });
+
+  it('edits via editMessageText with rich_message', async () => {
+    const { client, requests } = makeClient(() => jsonResponse({ ok: true, result: true }));
+    await expect(
+      client.editRichMessageBlocks({
+        chatId: CHAT_ID,
+        messageId: 12,
+        blocks: [{ type: 'paragraph', text: 'Updated' }],
+      }),
+    ).resolves.toBe(true);
+    const { url, body } = requests[0]!;
+    expect(url).toBe(`https://api.telegram.org/bot${FAKE_TOKEN}/editMessageText`);
+    expect(body['message_id']).toBe(12);
+    expect('text' in body).toBe(false);
+    const message = body['rich_message'] as { blocks: { type: string }[] };
+    expect(message.blocks).toEqual([{ type: 'paragraph', text: 'Updated' }]);
+  });
+
+  it('rejects malformed blocks before any fetch (zero requests)', async () => {
+    const { client, requests } = makeClient();
+    await expect(
+      client.sendRichMessageBlocks({ chatId: CHAT_ID, blocks: [] }),
+    ).rejects.toBeInstanceOf(TelegramRichContentError);
+    await expect(
+      client.sendRichMessageBlocks({
+        chatId: CHAT_ID,
+        blocks: [{ type: 'table', cells: [[{ text: 'a' }], [{ text: 'b' }, { text: 'c' }]] }],
+      }),
+    ).rejects.toBeInstanceOf(TelegramRichContentError);
+    expect(requests).toHaveLength(0);
+  });
+});

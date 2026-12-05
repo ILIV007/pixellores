@@ -86,7 +86,7 @@ function createCapturingBotApi(): {
       const keyboardTokens =
         input.replyMarkup?.inline_keyboard
           .flat()
-          .map((button) => button.callbackData)
+          .map((button) => ('callbackData' in button ? button.callbackData : undefined))
           .filter((data): data is string => typeof data === 'string') ?? [];
       sends.push({ chatId: input.chatId, text: input.text, keyboardTokens });
       return { messageId: sends.length };
@@ -95,7 +95,7 @@ function createCapturingBotApi(): {
       const keyboardTokens =
         input.replyMarkup?.inline_keyboard
           .flat()
-          .map((button) => button.callbackData)
+          .map((button) => ('callbackData' in button ? button.callbackData : undefined))
           .filter((data): data is string => typeof data === 'string') ?? [];
       edits.push({
         chatId: input.chatId,
@@ -375,9 +375,66 @@ describe('the /menu screens over the real ingress', () => {
     // when active); Channel Edit is a status line, not a toggle.
     expect(main.text).not.toContain('Event is ON');
     expect(main.text).toContain('Channel Edit: always on — edits update the channel in place');
-    // v2 main (ADR-0085): bot toggle + 3×3 grid + refresh/help +
-    // Approval toggle + owner-only Admins = 14 buttons for the owner.
-    expect(main.keyboardTokens).toHaveLength(14);
+    // Phase 62 grouped hub: bot toggle + Publishing/Content + AI/Settings
+    // + Status/Site + Refresh = 7 callback buttons for the owner
+    // (the Site Web App button carries no callback token).
+    expect(main.keyboardTokens).toHaveLength(7);
+  });
+
+  it('the main screen carries rich blocks (heading + status blockquote + channel-edit line)', async () => {
+    const harness = buildReviewHarness({ panelEnabled: true });
+    const panel = createAdminPanelService({
+      executor: harness.executor,
+      clock: fixedClock(NOW),
+      ownerTelegramId: OWNER_ID,
+    });
+    const main = await panel.main({
+      telegramUserId: OWNER_ID,
+      role: 'owner',
+      uiLanguage: 'en',
+    });
+    expect(main.richBlocks).toBeDefined();
+    const blocks = main.richBlocks!;
+    expect(blocks[0]).toMatchObject({ type: 'heading', text: '👾 Pixel — Dashboard' });
+    expect(blocks[1]).toMatchObject({ type: 'blockquote' });
+    const quote = blocks[1]!;
+    if (quote.type === 'blockquote') {
+      expect(quote.blocks[0]).toMatchObject({ type: 'paragraph' });
+    }
+    expect(blocks.some((block) => block.type === 'paragraph')).toBe(true);
+  });
+
+  it('the ingress sends the main menu via sendRichMessage when the client supports it', async () => {
+    const bot = createCapturingBotApi();
+    const richSends: { chatId: number | string; blockTypes: string[] }[] = [];
+    const richClient = {
+      ...bot.client,
+      // requireRichApi gates on sendMessageRich; the blocks method is
+      // the one the panel actually uses. This stub is never called.
+      async sendMessageRich() {
+        return { messageId: -1 };
+      },
+      async sendRichMessageBlocks(input: {
+        chatId: number | string;
+        blocks: readonly { type: string }[];
+      }) {
+        richSends.push({
+          chatId: input.chatId,
+          blockTypes: input.blocks.map((block) => block.type),
+        });
+        return { messageId: richSends.length };
+      },
+    };
+    const harness = buildReviewHarness({
+      panelEnabled: true,
+      botApi: richClient as typeof bot.client,
+    });
+    await harness.ingress.processUpdate(privateMessage(202, OWNER_ID, '/menu'));
+    expect(richSends).toHaveLength(1);
+    expect(richSends[0]!.blockTypes[0]).toBe('heading');
+    expect(richSends[0]!.blockTypes).toContain('blockquote');
+    // The HTML fallback is NOT used when rich succeeds.
+    expect(bot.sends).toHaveLength(0);
   });
 
   it('opens the mode screen with four modes and the current one marked', async () => {
@@ -443,19 +500,19 @@ describe('the /menu screens over the real ingress', () => {
     const bot = createCapturingBotApi();
     const harness = buildReviewHarness({ panelEnabled: true, botApi: bot.client });
     await harness.ingress.processUpdate(privateMessage(241, OWNER_ID, '/menu'));
-    // v2 main grid: [bot] [schedule drafts posts] [ai settings stats] …
-    // — Settings is the 6th button; Mode lives on the Settings screen.
-    const settingsToken = bot.sends[0]!.keyboardTokens[5]!;
+    // Phase 62 grouped hub: [bot] [Publishing Content] [AI Settings] …
+    // — Settings is the 5th callback button; Mode lives on the Settings screen.
+    const settingsToken = bot.sends[0]!.keyboardTokens[4]!;
     await harness.ingress.processUpdate(callbackUpdate(242, OWNER_ID, settingsToken.slice(2)));
     expect(bot.sends).toHaveLength(1);
     expect(bot.edits).toHaveLength(1);
-    expect(bot.edits[0]?.text).toContain('⚙️ Settings');
+    expect(bot.edits[0]?.text).toContain('⚙️ 𝐒𝐞𝐭𝐭𝐢𝐧𝐠𝐬');
     const modeToken = bot.edits[0]!.keyboardTokens[0]!;
     await harness.ingress.processUpdate(callbackUpdate(243, OWNER_ID, modeToken.slice(2)));
     // v2 (ADR-0085): navigation edits the SAME message — no second send.
     expect(bot.sends).toHaveLength(1);
     expect(bot.edits).toHaveLength(2);
-    expect(bot.edits[1]?.text).toContain('Publishing mode');
+    expect(bot.edits[1]?.text).toContain('𝐏𝐮𝐛𝐥𝐢𝐬𝐡𝐢𝐧𝐠 𝐦𝐨𝐝𝐞');
     expect(bot.edits[1]?.keyboardTokens).toHaveLength(5);
   });
 
@@ -518,7 +575,9 @@ describe('the daily cap: next-day rule, D1 counter, Tehran-midnight reset, P0 by
     });
     expect(capScreen.text).toContain('Cap in force today: 15');
     // First preset is 6 (ADR-0084: presets are [6, 12, 15, 18]).
-    const token6 = capScreen.buttons![0]![0]!.callbackData.slice(2);
+    const token6 = (
+      capScreen.buttons![0]![0]! as { readonly callbackData: string }
+    ).callbackData.slice(2);
     const changed = await panel.handleCallback({
       telegramUserId: OWNER_ID,
       role: 'owner',
@@ -635,7 +694,9 @@ describe('event mode: manual toggle, P0 trigger, mandatory end', () => {
       screen: 'event',
     });
     expect(eventScreen.text).toContain('Event mode is off.');
-    const onToken = eventScreen.buttons![0]![0]!.callbackData.slice(2);
+    const onToken = (
+      eventScreen.buttons![0]![0]! as { readonly callbackData: string }
+    ).callbackData.slice(2);
     const turned = await panel.handleCallback({
       telegramUserId: OWNER_ID,
       role: 'owner',
@@ -705,7 +766,9 @@ describe('event mode: manual toggle, P0 trigger, mandatory end', () => {
       uiLanguage: 'en',
       screen: 'event',
     });
-    const onToken = eventScreen.buttons![0]![0]!.callbackData.slice(2);
+    const onToken = (
+      eventScreen.buttons![0]![0]! as { readonly callbackData: string }
+    ).callbackData.slice(2);
     await panel.handleCallback({
       telegramUserId: OWNER_ID,
       role: 'owner',
@@ -755,7 +818,9 @@ describe('event mode: manual toggle, P0 trigger, mandatory end', () => {
       screen: 'event',
     });
     expect(eventScreen.text).toContain('Event mode is ON');
-    const offToken = eventScreen.buttons![0]![0]!.callbackData.slice(2);
+    const offToken = (
+      eventScreen.buttons![0]![0]! as { readonly callbackData: string }
+    ).callbackData.slice(2);
     const turned = await panel.handleCallback({
       telegramUserId: OWNER_ID,
       role: 'owner',
@@ -898,7 +963,7 @@ describe('the AI & Soul screen (presence + Soul — booleans ONLY)', () => {
     });
     expect(screen.kind).toBe('reply');
     // The bold title HTML-escapes the ampersand on the wire.
-    expect(screen.text).toContain('AI &amp; Soul');
+    expect(screen.text).toContain('𝐀𝐈 &amp; 𝐒𝐨𝐮𝐥');
     expect(screen.text).toContain('Workers AI (extraction): present');
     // The Gemini key-presence line is gone by design (ADR-0075 §8): the
     // screen shows the rewrite FLAG instead — and without injected flags
@@ -1003,7 +1068,11 @@ describe('the AI & Soul screen (presence + Soul — booleans ONLY)', () => {
       uiLanguage: 'en',
       screen: 'ai',
     });
-    const backToken = first.buttons?.[2]?.[0]?.callbackData.slice(2) ?? '';
+    const backButton = first.buttons?.[2]?.[0];
+    const backToken =
+      backButton !== undefined && 'callbackData' in backButton
+        ? backButton.callbackData.slice(2)
+        : '';
     const afterBack = await panel.handleCallback({
       telegramUserId: OWNER_ID,
       role: 'owner',
@@ -1013,7 +1082,8 @@ describe('the AI & Soul screen (presence + Soul — booleans ONLY)', () => {
     // The Back button shows the MAIN panel (a fresh main-screen reply).
     expect(afterBack.kind).toBe('reply');
     if (afterBack.kind === 'reply') {
-      expect(afterBack.text).toContain('Pixel — Dashboard');
+      // Phase 62: the dashboard title renders in the Unicode bold font.
+      expect(afterBack.text).toContain('𝐏𝐢𝐱𝐞𝐥 — 𝐃𝐚𝐬𝐡𝐛𝐨𝐚𝐫𝐝');
     }
     // A used token cannot ride twice.
     const replay = await panel.handleCallback({

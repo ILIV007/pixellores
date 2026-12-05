@@ -136,7 +136,7 @@ describe('bot Force tick (ADR-0090)', () => {
     expect(result.kind).toBe('reply');
     if (result.kind !== 'reply') return;
     expect(result.toast).toBe('✅ Tick done · 3 bridged · 2 queued · 1 published');
-    expect(result.text).toContain('📅 Schedule');
+    expect(result.text).toContain('📅 𝐒𝐜𝐡𝐞𝐝𝐮𝐥𝐞');
   });
 
   it('refuses a reviewer without calling the tick', async () => {

@@ -68,7 +68,12 @@ function createCapturingBotApi(): {
     method: string,
     chatId: number | string,
     text: string | undefined,
-    replyMarkup?: { inline_keyboard: readonly (readonly { callbackData: string }[])[] },
+    replyMarkup?: {
+      inline_keyboard: readonly (readonly (
+        | { readonly text: string; readonly callbackData: string }
+        | { readonly text: string; readonly webAppUrl: string }
+      )[])[];
+    },
   ): number => {
     nextId += 1;
     sends.push({
@@ -76,7 +81,10 @@ function createCapturingBotApi(): {
       chatId,
       text,
       keyboardTokens:
-        replyMarkup?.inline_keyboard.flat().map((button) => button.callbackData) ?? [],
+        replyMarkup?.inline_keyboard
+          .flat()
+          .map((button) => ('callbackData' in button ? button.callbackData : undefined))
+          .filter((data): data is string => typeof data === 'string') ?? [],
       messageId: nextId,
     });
     return nextId;
@@ -99,6 +107,19 @@ function createCapturingBotApi(): {
     async sendMessageRich(input) {
       const id = record('sendMessageRich', input.chatId, input.content.text);
       return { messageId: id } as TelegramSentMessage;
+    },
+    async sendRichMessageBlocks(input) {
+      const id = record(
+        'sendRichMessage',
+        input.chatId,
+        input.blocks.map((block) => block.type).join(','),
+        input.replyMarkup,
+      );
+      return { messageId: id } as TelegramSentMessage;
+    },
+    async editRichMessageBlocks(input) {
+      record('editRichMessage', input.chatId, input.blocks.map((block) => block.type).join(','));
+      return true;
     },
     async sendPhotoRich(input) {
       const id = record('sendPhotoRich', input.chatId, input.caption?.text);

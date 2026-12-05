@@ -101,6 +101,8 @@ import {
   type DraftQueueCounts,
   type PanelScreen,
 } from '../../admin/panel-strings';
+import { toBoldUnicode } from '../../admin/unicode-fonts';
+import type { TelegramRichBlock } from '../../adapters/telegram/bot-api-client';
 import {
   DEFAULT_DAILY_CAP,
   PUBLISH_MODES,
@@ -192,10 +194,10 @@ export const ADMIN_PANEL_DRAFTS_LIST_LIMIT = 5;
 /** The most cancellable rows the Clear-queue confirm counts (bounded). */
 export const ADMIN_PANEL_CLEAR_QUEUE_LIMIT = 64;
 
-export type AdminPanelButtons = readonly (readonly {
-  readonly text: string;
-  readonly callbackData: string;
-}[])[];
+export type AdminPanelButtons = readonly (readonly (
+  | { readonly text: string; readonly callbackData: string }
+  | { readonly text: string; readonly webAppUrl: string }
+)[])[];
 
 /**
  * A screen (re-)render. `asNewMessage` = send as a FRESH message
@@ -210,6 +212,13 @@ export interface AdminPanelReplyResult {
   readonly buttons?: AdminPanelButtons;
   readonly asNewMessage?: boolean;
   readonly toast?: string;
+  /**
+   * Phase 62 (ADR-0091): the Bot API 10.1 rich-blocks rendering of this
+   * screen. When present the ingress sends/edits via `sendRichMessage`
+   * (or its edit variant); when absent it uses the HTML `text` fallback.
+   * The `text` is always the plain-HTML rendering of the same screen.
+   */
+  readonly richBlocks?: readonly TelegramRichBlock[];
 }
 
 export interface AdminPanelCallbackResult {
@@ -740,6 +749,12 @@ export function createAdminPanelService(deps: {
   /** The image service for the bridge tick. OPTIONAL: absent = the
    *  tick runs without a generated fallback (as the cron does). */
   readonly imageGeneration?: ImageGenerationServicePort;
+  /**
+   * Phase 62 — the site panel URL for the main menu's Web App button
+   * (`/admin` on this worker). OPTIONAL: absent = the Site button is
+   * omitted (never a dead link).
+   */
+  readonly webPanelUrl?: string;
   /** Test seam for the bridge tick. OPTIONAL: absent = runBridgeTick. */
   readonly bridgeTick?: (input: BridgeTickDeps) => Promise<BridgeTickReport>;
   /** Test seam for the AI probe. OPTIONAL: absent = runTestAiProbe. */
@@ -761,6 +776,7 @@ export function createAdminPanelService(deps: {
     aiBinding,
     rewriteEnabled,
     imageGeneration,
+    webPanelUrl,
     bridgeTick: injectedBridgeTick,
     testAi: injectedTestAi,
   } = deps;
@@ -863,6 +879,14 @@ export function createAdminPanelService(deps: {
     return { text, callbackData: formatCallbackData(token) };
   }
 
+  /** Phase 62 — a Telegram Web App launch button (no callback_data). */
+  function webAppButton(
+    text: string,
+    url: string,
+  ): { readonly text: string; readonly webAppUrl: string } {
+    return { text, webAppUrl: url };
+  }
+
   function modeEmoji(mode: PublishMode): string {
     switch (mode) {
       case 'auto':
@@ -888,7 +912,7 @@ export function createAdminPanelService(deps: {
     const enabled = providers.filter((row) => row.enabled).length;
     const languageName = input.uiLanguage === 'fa' ? '🇮🇷 فارسی' : '🇬🇧 English';
     const parts: TelegramSafeHtml[] = [
-      telegramBold(s.startTitle),
+      escapeTelegramHtml(toBoldUnicode(s.startTitle)),
       escapeTelegramHtml(
         s.startVersionLine(workerInfo === undefined ? '—' : workerInfo.applicationVersion),
       ),
@@ -952,7 +976,7 @@ export function createAdminPanelService(deps: {
     return {
       kind: 'reply',
       text: composeTelegramHtml([
-        telegramBold(s.languageTitle),
+        escapeTelegramHtml(toBoldUnicode(s.languageTitle)),
         escapeTelegramHtml(s.languageCurrentLine(languageName)),
       ]),
       buttons: [
@@ -972,7 +996,7 @@ export function createAdminPanelService(deps: {
     };
   }
 
-  /** Main dashboard (design §3): 4-line status block + the grid. */
+  /** Main dashboard (design §3): 4-line status block + the grouped hub. */
   async function renderMain(input: {
     readonly telegramUserId: number;
     readonly role: AdminRole;
@@ -983,7 +1007,7 @@ export function createAdminPanelService(deps: {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const state = input.state;
     const parts: TelegramSafeHtml[] = [
-      telegramBold(s.mainTitle),
+      escapeTelegramHtml(toBoldUnicode(s.mainTitle)),
       escapeTelegramHtml(s.mainModeTodayLine(state.mode, state.counts.counted, state.capInForce)),
       escapeTelegramHtml(
         s.mainSoulAiLine(
@@ -1009,81 +1033,85 @@ export function createAdminPanelService(deps: {
       );
     }
     const botOn = state.mode !== 'paused';
-    const [
-      botToken,
-      scheduleToken,
-      draftsToken,
-      postsToken,
-      aiToken,
-      settingsToken,
-      statsToken,
-      manualToken,
-      providersToken,
-      debugToken,
-      refreshToken,
-      helpToken,
-      approvalToken,
-    ] = await Promise.all([
-      mintToken({
-        telegramUserId: input.telegramUserId,
-        action: ADMIN_PANEL_TOKEN_ACTIONS.toggleBot,
-        payload: { op: 'toggle_bot' },
-        nowMs: input.nowMs,
-      }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'schedule', nowMs: input.nowMs }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'drafts', nowMs: input.nowMs }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'posts', nowMs: input.nowMs }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'ai', nowMs: input.nowMs }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'settings', nowMs: input.nowMs }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'stats', nowMs: input.nowMs }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'manual', nowMs: input.nowMs }),
-      showButtons({
-        telegramUserId: input.telegramUserId,
-        screen: 'providers',
-        nowMs: input.nowMs,
-      }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'debug', nowMs: input.nowMs }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'help', nowMs: input.nowMs }),
-      mintToken({
-        telegramUserId: input.telegramUserId,
-        action: ADMIN_PANEL_TOKEN_ACTIONS.toggleApproval,
-        payload: { op: 'toggle_approval' },
-        nowMs: input.nowMs,
-      }),
-    ]);
-    const buttons: (readonly {
-      readonly text: string;
-      readonly callbackData: string;
-    }[])[] = [
-      [button(botToken, botOn ? s.botOnButton : s.botOffButton)],
-      [
-        button(scheduleToken, s.scheduleButton),
-        button(draftsToken, s.draftsButton),
-        button(postsToken, s.postsButton),
-      ],
-      [
-        button(aiToken, s.aiButton),
-        button(settingsToken, s.settingsButton),
-        button(statsToken, s.statsButton),
-      ],
-      [
-        button(manualToken, s.manualButton),
-        button(providersToken, s.providersButton),
-        button(debugToken, s.debugButton),
-      ],
-      [button(refreshToken, s.refreshButton), button(helpToken, s.helpButton)],
-      [button(approvalToken, state.mode === 'approval' ? s.approvalOnButton : s.approvalOffButton)],
+    // Phase 62 — grouped hub (was 15 buttons / 7 rows): one entry per
+    // hub. Posts + Manual live under Content (drafts), Providers +
+    // Admins under Settings, Debug + Help under Status (stats), and the
+    // approval toggle under Publishing (schedule).
+    const [botToken, scheduleToken, draftsToken, aiToken, settingsToken, statsToken, refreshToken] =
+      await Promise.all([
+        mintToken({
+          telegramUserId: input.telegramUserId,
+          action: ADMIN_PANEL_TOKEN_ACTIONS.toggleBot,
+          payload: { op: 'toggle_bot' },
+          nowMs: input.nowMs,
+        }),
+        showButtons({
+          telegramUserId: input.telegramUserId,
+          screen: 'schedule',
+          nowMs: input.nowMs,
+        }),
+        showButtons({ telegramUserId: input.telegramUserId, screen: 'drafts', nowMs: input.nowMs }),
+        showButtons({ telegramUserId: input.telegramUserId, screen: 'ai', nowMs: input.nowMs }),
+        showButtons({
+          telegramUserId: input.telegramUserId,
+          screen: 'settings',
+          nowMs: input.nowMs,
+        }),
+        showButtons({ telegramUserId: input.telegramUserId, screen: 'stats', nowMs: input.nowMs }),
+        showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
+      ]);
+    const statusRow: AdminPanelButtons[number] = [
+      button(statsToken, s.statusButton),
+      ...(webPanelUrl !== undefined ? [webAppButton(s.siteButton, webPanelUrl)] : []),
     ];
-    if (input.role === 'owner') {
-      const adminsToken = await showButtons({
-        telegramUserId: input.telegramUserId,
-        screen: 'admins',
-        nowMs: input.nowMs,
-      });
-      buttons.push([button(adminsToken, s.adminsButton)]);
-    }
-    return { kind: 'reply', text: composeTelegramHtml(parts), buttons };
+    const buttons: AdminPanelButtons = [
+      [button(botToken, botOn ? s.botOnButton : s.botOffButton)],
+      [button(scheduleToken, s.publishingButton), button(draftsToken, s.contentButton)],
+      [button(aiToken, s.aiButton), button(settingsToken, s.settingsButton)],
+      statusRow,
+      [button(refreshToken, s.refreshButton)],
+    ];
+    // Phase 62 (ADR-0091): the rich-blocks rendering of the same screen —
+    // heading + a status blockquote + the channel-edit line. The inline
+    // keyboard rides in `reply_markup`, not in a `buttons` block.
+    const richBlocks: readonly TelegramRichBlock[] = [
+      { type: 'heading', text: s.mainTitle, size: 1 },
+      {
+        type: 'blockquote',
+        blocks: [
+          {
+            type: 'paragraph',
+            text: s.mainModeTodayLine(state.mode, state.counts.counted, state.capInForce),
+          },
+          {
+            type: 'paragraph',
+            text: s.mainSoulAiLine(
+              state.soulVersion,
+              featureFlags === undefined ? null : featureFlags.aiGeminiRewriteEnabled,
+              aiPresence === undefined ? null : aiPresence.workersAiBindingPresent,
+            ),
+          },
+          {
+            type: 'paragraph',
+            text: s.mainWorkerLine(
+              workerInfo === undefined ? null : workerInfo.applicationVersion,
+              workerInfo === undefined ? null : workerInfo.schemaVersion,
+            ),
+          },
+        ],
+      },
+      { type: 'paragraph', text: s.mainChannelEditLine },
+      ...(state.eventActive ? [{ type: 'paragraph', text: s.mainEventLine } as const] : []),
+      ...(state.pendingCap !== null && state.pendingEffectiveFrom !== null
+        ? [
+            {
+              type: 'paragraph',
+              text: s.mainCapPendingLine(state.pendingCap, state.pendingEffectiveFrom),
+            } as const,
+          ]
+        : []),
+    ];
+    return { kind: 'reply', text: composeTelegramHtml(parts), buttons, richBlocks };
   }
 
   /** Mode screen (design §4): labels only, current marked ●. */
@@ -1095,7 +1123,7 @@ export function createAdminPanelService(deps: {
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const state = input.state;
-    const parts: TelegramSafeHtml[] = [telegramBold(s.modeTitle)];
+    const parts: TelegramSafeHtml[] = [escapeTelegramHtml(toBoldUnicode(s.modeTitle))];
     for (const mode of PUBLISH_MODES) {
       const marker = mode === state.mode ? ` ${s.modeCurrentMarker}` : '';
       parts.push(escapeTelegramHtml(`${modeEmoji(mode)} ${mode}${marker}`));
@@ -1136,7 +1164,7 @@ export function createAdminPanelService(deps: {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const state = input.state;
     const parts: TelegramSafeHtml[] = [
-      telegramBold(s.capTitle),
+      escapeTelegramHtml(toBoldUnicode(s.capTitle)),
       escapeTelegramHtml(`${s.capCurrentLabel} ${state.capInForce}`),
       escapeTelegramHtml(`${s.capTodayLabel} ${state.counts.counted} of ${state.capInForce}`),
     ];
@@ -1185,7 +1213,7 @@ export function createAdminPanelService(deps: {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const state = input.state;
     const parts: TelegramSafeHtml[] = [
-      telegramBold(s.eventTitle),
+      escapeTelegramHtml(toBoldUnicode(s.eventTitle)),
       escapeTelegramHtml(state.eventActive ? s.eventActiveLine : s.eventInactiveLine),
       escapeTelegramHtml(s.eventEndsLine),
     ];
@@ -1237,7 +1265,7 @@ export function createAdminPanelService(deps: {
     ]);
     const queued = statusCounts.pending + statusCounts.retry_wait;
     const parts: TelegramSafeHtml[] = [
-      telegramBold(s.scheduleTitle),
+      escapeTelegramHtml(toBoldUnicode(s.scheduleTitle)),
       escapeTelegramHtml(`${s.schedulePostingLabel} ${postingValue}`),
       escapeTelegramHtml(`${s.scheduleCapLabel} ${state.capInForce}`),
       escapeTelegramHtml(`${s.scheduleWindowLabel} ${s.scheduleWindowValue}`),
@@ -1258,28 +1286,35 @@ export function createAdminPanelService(deps: {
         ),
       );
     }
-    const [postingToken, capToken, forceToken, clearToken, backToken] = await Promise.all([
-      mintToken({
-        telegramUserId: input.telegramUserId,
-        action: ADMIN_PANEL_TOKEN_ACTIONS.setMode,
-        payload: { op: 'set_mode', mode: postingOn ? 'paused' : 'auto' },
-        nowMs: input.nowMs,
-      }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'cap', nowMs: input.nowMs }),
-      mintToken({
-        telegramUserId: input.telegramUserId,
-        action: ADMIN_PANEL_TOKEN_ACTIONS.forceTick,
-        payload: { op: 'force_tick' },
-        nowMs: input.nowMs,
-      }),
-      mintToken({
-        telegramUserId: input.telegramUserId,
-        action: ADMIN_PANEL_TOKEN_ACTIONS.clearQueueRequest,
-        payload: { op: 'clear_queue_request' },
-        nowMs: input.nowMs,
-      }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
-    ]);
+    const [postingToken, capToken, forceToken, clearToken, approvalToken, backToken] =
+      await Promise.all([
+        mintToken({
+          telegramUserId: input.telegramUserId,
+          action: ADMIN_PANEL_TOKEN_ACTIONS.setMode,
+          payload: { op: 'set_mode', mode: postingOn ? 'paused' : 'auto' },
+          nowMs: input.nowMs,
+        }),
+        showButtons({ telegramUserId: input.telegramUserId, screen: 'cap', nowMs: input.nowMs }),
+        mintToken({
+          telegramUserId: input.telegramUserId,
+          action: ADMIN_PANEL_TOKEN_ACTIONS.forceTick,
+          payload: { op: 'force_tick' },
+          nowMs: input.nowMs,
+        }),
+        mintToken({
+          telegramUserId: input.telegramUserId,
+          action: ADMIN_PANEL_TOKEN_ACTIONS.clearQueueRequest,
+          payload: { op: 'clear_queue_request' },
+          nowMs: input.nowMs,
+        }),
+        mintToken({
+          telegramUserId: input.telegramUserId,
+          action: ADMIN_PANEL_TOKEN_ACTIONS.toggleApproval,
+          payload: { op: 'toggle_approval' },
+          nowMs: input.nowMs,
+        }),
+        showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
+      ]);
     return {
       kind: 'reply',
       text: composeTelegramHtml(parts),
@@ -1288,6 +1323,12 @@ export function createAdminPanelService(deps: {
         [button(capToken, s.scheduleCapButton(state.capInForce))],
         [button(forceToken, s.scheduleForceTickButton)],
         [button(clearToken, s.scheduleClearQueueButton)],
+        [
+          button(
+            approvalToken,
+            state.mode === 'approval' ? s.approvalOnButton : s.approvalOffButton,
+          ),
+        ],
         [button(backToken, s.backButton)],
       ],
     };
@@ -1360,7 +1401,7 @@ export function createAdminPanelService(deps: {
     };
     const drafts = await listReadyDrafts(executor, { limit: ADMIN_PANEL_DRAFTS_LIST_LIMIT });
     const parts: TelegramSafeHtml[] = [
-      telegramBold(s.draftsTitle),
+      escapeTelegramHtml(toBoldUnicode(s.draftsTitle)),
       escapeTelegramHtml(s.draftsCountsLine(queueCounts)),
     ];
     if (drafts.length === 0) {
@@ -1395,12 +1436,17 @@ export function createAdminPanelService(deps: {
       screen: 'main',
       nowMs: input.nowMs,
     });
+    const [postsToken, manualToken] = await Promise.all([
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'posts', nowMs: input.nowMs }),
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'manual', nowMs: input.nowMs }),
+    ]);
     const buttons: AdminPanelButtons = [
       ...draftTokens.map((token, index) => {
         const draft = drafts[index]!;
         const headline = readDraftHeadline(draft.document_json);
         return [button(token, headline === null ? draft.id.slice(-8) : truncateText(headline, 24))];
       }),
+      [button(postsToken, s.postsButton), button(manualToken, s.manualButton)],
       [button(backToken, s.backButton)],
     ];
     return { kind: 'reply', text: composeTelegramHtml(parts), buttons };
@@ -1535,7 +1581,7 @@ export function createAdminPanelService(deps: {
       postManagement.retentionRule(),
     ]);
     const parts: TelegramSafeHtml[] = [
-      telegramBold(s.postsTitle),
+      escapeTelegramHtml(toBoldUnicode(s.postsTitle)),
       escapeTelegramHtml(s.postsAutoPinLine(autoPinEnabled)),
       escapeTelegramHtml(s.postsRetentionLine(retention)),
     ];
@@ -1800,7 +1846,7 @@ export function createAdminPanelService(deps: {
     const enabled = providers.filter((row) => row.enabled);
     const readyByType = new Map(categoryCounts.map((row) => [row.contentType, row.count]));
     const parts: TelegramSafeHtml[] = [
-      telegramBold(s.manualTitle),
+      escapeTelegramHtml(toBoldUnicode(s.manualTitle)),
       escapeTelegramHtml(s.manualSubtitle),
       escapeTelegramHtml(s.manualByProviderLabel),
       escapeTelegramHtml(s.manualByCategoryLabel),
@@ -1873,7 +1919,7 @@ export function createAdminPanelService(deps: {
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const providers = await listProvidersWithHealth(executor);
-    const parts: TelegramSafeHtml[] = [telegramBold(s.providersTitle)];
+    const parts: TelegramSafeHtml[] = [escapeTelegramHtml(toBoldUnicode(s.providersTitle))];
     if (providers.length === 0) {
       parts.push(escapeTelegramHtml(s.providersEmpty));
     }
@@ -2024,7 +2070,7 @@ export function createAdminPanelService(deps: {
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const state = input.state;
-    const parts: TelegramSafeHtml[] = [telegramBold(s.aiSoulTitle)];
+    const parts: TelegramSafeHtml[] = [escapeTelegramHtml(toBoldUnicode(s.aiSoulTitle))];
     if (state.soulVersion === null) {
       parts.push(escapeTelegramHtml(`${s.soulVersionLabel} ${s.soulUnavailable}`));
     } else {
@@ -2124,6 +2170,7 @@ export function createAdminPanelService(deps: {
   /** Settings screen (design §13): grouped, every line backed by a store. */
   async function renderSettings(input: {
     readonly telegramUserId: number;
+    readonly role: AdminRole;
     readonly uiLanguage: AdminUiLanguage;
     readonly state: PanelState;
     readonly nowMs: number;
@@ -2132,7 +2179,7 @@ export function createAdminPanelService(deps: {
     const state = input.state;
     const languageName = input.uiLanguage === 'fa' ? 'فارسی' : 'English';
     const parts: TelegramSafeHtml[] = [
-      telegramBold(s.settingsTitle),
+      escapeTelegramHtml(toBoldUnicode(s.settingsTitle)),
       escapeTelegramHtml(s.settingsGeneralHeader),
       escapeTelegramHtml(
         s.settingsModeCapEventLine(state.mode, state.capInForce, state.eventActive),
@@ -2150,23 +2197,39 @@ export function createAdminPanelService(deps: {
       escapeTelegramHtml(s.settingsQualityHeader),
       escapeTelegramHtml(s.settingsQualityLine),
     ];
-    const [modeToken, capToken, eventToken, backToken] = await Promise.all([
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'mode', nowMs: input.nowMs }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'cap', nowMs: input.nowMs }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'event', nowMs: input.nowMs }),
-      showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
-    ]);
+    const [modeToken, capToken, eventToken, providersToken, adminsToken, backToken] =
+      await Promise.all([
+        showButtons({ telegramUserId: input.telegramUserId, screen: 'mode', nowMs: input.nowMs }),
+        showButtons({ telegramUserId: input.telegramUserId, screen: 'cap', nowMs: input.nowMs }),
+        showButtons({ telegramUserId: input.telegramUserId, screen: 'event', nowMs: input.nowMs }),
+        showButtons({
+          telegramUserId: input.telegramUserId,
+          screen: 'providers',
+          nowMs: input.nowMs,
+        }),
+        input.role === 'owner'
+          ? showButtons({
+              telegramUserId: input.telegramUserId,
+              screen: 'admins',
+              nowMs: input.nowMs,
+            })
+          : Promise.resolve(null),
+        showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
+      ]);
+    const buttons: AdminPanelButtons = [
+      [
+        button(modeToken, s.modeButton),
+        button(capToken, s.capButton),
+        button(eventToken, s.eventButton),
+      ],
+      [button(providersToken, s.providersButton)],
+      ...(adminsToken !== null ? [[button(adminsToken, s.adminsButton)]] : []),
+      [button(backToken, s.backButton)],
+    ];
     return {
       kind: 'reply',
       text: composeTelegramHtml(parts),
-      buttons: [
-        [
-          button(modeToken, s.modeButton),
-          button(capToken, s.capButton),
-          button(eventToken, s.eventButton),
-        ],
-        [button(backToken, s.backButton)],
-      ],
+      buttons,
     };
   }
 
@@ -2208,7 +2271,7 @@ export function createAdminPanelService(deps: {
       }
     }
     const parts: TelegramSafeHtml[] = [
-      telegramBold(s.statsTitle),
+      escapeTelegramHtml(toBoldUnicode(s.statsTitle)),
       escapeTelegramHtml(s.statsTodayHeader),
       escapeTelegramHtml(
         s.statsTodayLine(
@@ -2235,15 +2298,18 @@ export function createAdminPanelService(deps: {
         ),
       ),
     ];
-    const backToken = await showButtons({
-      telegramUserId: input.telegramUserId,
-      screen: 'main',
-      nowMs: input.nowMs,
-    });
+    const [debugToken, helpToken, backToken] = await Promise.all([
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'debug', nowMs: input.nowMs }),
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'help', nowMs: input.nowMs }),
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
+    ]);
     return {
       kind: 'reply',
       text: composeTelegramHtml(parts),
-      buttons: [[button(backToken, s.backButton)]],
+      buttons: [
+        [button(debugToken, s.debugButton), button(helpToken, s.helpButton)],
+        [button(backToken, s.backButton)],
+      ],
     };
   }
 
@@ -2269,7 +2335,7 @@ export function createAdminPanelService(deps: {
       source_manager: '📡',
       viewer: '👁️',
     };
-    const parts: TelegramSafeHtml[] = [telegramBold(s.adminsTitle)];
+    const parts: TelegramSafeHtml[] = [escapeTelegramHtml(toBoldUnicode(s.adminsTitle))];
     if (admins.length === 0) {
       parts.push(escapeTelegramHtml(s.adminsEmpty));
     }
@@ -2320,7 +2386,7 @@ export function createAdminPanelService(deps: {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const totals = await countEditorialTotals(executor);
     const parts: TelegramSafeHtml[] = [
-      telegramBold(s.debugTitle),
+      escapeTelegramHtml(toBoldUnicode(s.debugTitle)),
       escapeTelegramHtml(
         s.debugWorkerLine(
           workerInfo === undefined ? null : workerInfo.applicationVersion,
@@ -2359,7 +2425,7 @@ export function createAdminPanelService(deps: {
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
     const parts: TelegramSafeHtml[] = [
-      telegramBold(s.helpTitle),
+      escapeTelegramHtml(toBoldUnicode(s.helpTitle)),
       escapeTelegramHtml(s.helpSendPost),
       escapeTelegramHtml(s.helpApproveDrafts),
       escapeTelegramHtml(s.helpChangeMode),
@@ -2443,6 +2509,7 @@ export function createAdminPanelService(deps: {
       case 'settings':
         return renderSettings({
           telegramUserId: input.telegramUserId,
+          role: input.role,
           uiLanguage: input.uiLanguage,
           state,
           nowMs: input.nowMs,
