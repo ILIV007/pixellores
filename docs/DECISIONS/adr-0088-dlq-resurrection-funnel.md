@@ -137,6 +137,21 @@ The resurrection pass returns a report and the cron logs one line reusing the ex
 
 This ADR + the accompanying patch were authored 2026-12-05 and held for an explicit owner go-ahead to run `git`/`npm`/`wrangler` on the repo, after the runtime's execution-risk check flagged the repo's own `AGENTS.md` (which embeds shell commands) during a read. The design, the migration, the modules and the tests are complete in the delivery notes; the mechanical apply (worktree → branch `phase/57-dlq-resurrection-funnel` → `npm run check` → PR → merge → deploy → live verification → first-post watch) is a separate, already-specified step. Nothing in this ADR depends on that hold: the numbers above are measured live, the code is written, and the first-post quality bar (100–200 words / 3–5 beats, photo on EVERY post, quote ONLY from a credible NAMED source, form #4, footer `> 👾 @pixellores`) is the acceptance gate for the deploy, not an afterthought.
 
+## Amendment — dead-lettered rows do not consume the allowance (2026-12-05, PR #58)
+
+Live verification of the #57 deploy caught this within the first hour: the resurrection pass ran on the 16:35 Tehran tick and did nothing — no `cron.dlq_resurrected` line, no D1 change — while the exact scan query returned 172 fresh stranded rows. Root cause, measured live on the preview D1:
+
+- `computeDailyDraftHeadroom` counted **29 prepare-draft jobs created 2026-12-05 00:10–04:40 Tehran** (all `dead_letter`, all from the pre-#57 drain, which had no daily cap) against the 10/day allowance → `allowanceRemaining = 0` → the pass returned early, and the drain was frozen too (`drainLimit = min(10, 0) = 0`).
+- Those 29 jobs charged **0 Workers AI budget** (`budgets` scope `ai`, `workers-ai`, bucket `2026-12-05`: `requests = 0`; headroom 120 − 6 − 0 = 114). A failure is not a draft.
+- The skip was **silent by design**: the pass returns a zero report and the cron logs only when `scanned > 0 || resurrected > 0`, so nothing anywhere said the pipeline was frozen.
+
+Fix (this PR, no migration — a SQL predicate + two log lines):
+
+- `countPrepareDraftJobsCreatedToday` excludes `status = 'dead_letter'`. The allowance now bounds live drafts (pending / queued / running / succeeded) + resurrected-today; the resurrection's own counters still bound the recovery and the AI headroom gate still bounds real spend. Edge noted, not fixed here: a drain that creates jobs which all die the same day no longer spends allowance on them — acceptable because the drain can only create jobs for fresh items without a prepare-draft row (finite feed supply), and the per-pass + headroom gates still bind.
+- Both silent early returns in `resurrectDeadLetters` now warn (`editorial.dlq_skipped_allowance`, `editorial.dlq_skipped_budget`, counts only, no content) so a frozen pass is visible in the tail on the next tick.
+
+Expected live effect on deploy: allowance 10 again today, first tick resurrects 3 (oldest-first), first posts ~1h later via the normal gate → bridge → scheduler path.
+
 ## Tests
 
 - Unit: `selection` ranking (tier desc, oldest first, per-source cap 2, deterministic ties); `resurrect-dead-letters` (funnel counts incl. the Dispatch-S2 non-drop, allowance math, 15-min stagger, cap-2 skip, budget-blocked skip, guarded-UPDATE fencing); `topic-filter` entertainment cases (Percy recap + Avengers red carpet dropped; Dispatch S2, PlayStation Podcast, Star Wars Episode 10 casting NOT dropped by the entertainment rules — the last is film news but has no recap/red-carpet/box-office marker, so it stays the gate's problem, honestly); `near-dup` title-only 0.80 → `needs_review` (was `merged_as_update`), 0.95 → merge, entity-present case unchanged.

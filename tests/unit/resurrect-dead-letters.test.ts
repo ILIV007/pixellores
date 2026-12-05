@@ -194,7 +194,7 @@ describe('DLQ resurrection pass (ADR-0088)', () => {
   });
 
   it('computes the shared headroom: allowance minus created minus resurrected', async () => {
-    const { executor } = stubExecutor({
+    const { executor, queries } = stubExecutor({
       candidates: [],
       budgetsUsed: 100,
       createdToday: 4,
@@ -206,5 +206,9 @@ describe('DLQ resurrection pass (ADR-0088)', () => {
     // Effective cap 120 − reserve 6 − used 100 = 14.
     expect(headroom.workersAiHeadroom).toBe(14);
     expect(headroom.publishedToday).toBe(2);
+    // ADR-0088 amendment: the created-today count excludes dead-lettered
+    // rows (a failure is not a draft) — pin the predicate itself.
+    const countSql = queries.find((sql) => sql.includes('created_at >='))!;
+    expect(countSql).toContain("status != 'dead_letter'");
   });
 });

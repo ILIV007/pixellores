@@ -73,29 +73,47 @@ async function seedItem(
   });
 }
 
-async function seedDeadJob(
+async function seedJob(
   executor: DbExecutor,
-  input: { id: string; itemId: string; resurrectCount?: number },
+  input: {
+    id: string;
+    itemId: string;
+    status: string;
+    createdAtMs: number;
+    resurrectCount?: number;
+  },
 ): Promise<void> {
   await executor.run({
     sql: `INSERT INTO jobs (id, type, aggregate_type, aggregate_id, status, priority,
             run_after, attempts, max_attempts, lease_until, idempotency_key, payload_json,
             last_error, created_at, updated_at, dlq_delivered_at,
             resurrect_count, resurrected_at_ms)
-          VALUES (?, 'editorial.prepare_draft', 'source_item', ?, 'dead_letter', 50,
+          VALUES (?, 'editorial.prepare_draft', 'source_item', ?, ?, 50,
             ?, 3, 3, NULL, ?, '{"sourceItemId":"x","snapshotHash":"y"}',
             'job_exhausted', ?, ?, NULL, ?, NULL)`,
     params: [
       input.id,
       input.itemId,
+      input.status,
       NOW,
       `key-${input.id}`,
-      // Created 3 days ago: the stranded backlog is OLD — today's
-      // allowance must count 0 created-today jobs at seed time.
-      NOW - 3 * 24 * 60 * 60 * 1000,
+      input.createdAtMs,
       NOW,
       input.resurrectCount ?? 0,
     ],
+  });
+}
+
+async function seedDeadJob(
+  executor: DbExecutor,
+  input: { id: string; itemId: string; resurrectCount?: number },
+): Promise<void> {
+  // Created 3 days ago: the stranded backlog is OLD — today's
+  // allowance must count 0 created-today jobs at seed time.
+  await seedJob(executor, {
+    ...input,
+    status: 'dead_letter',
+    createdAtMs: NOW - 3 * 24 * 60 * 60 * 1000,
   });
 }
 
@@ -193,6 +211,46 @@ describe('DLQ resurrection on real D1 (ADR-0088)', () => {
     // The shared allowance now counts the two resurrections.
     const after = await computeDailyDraftHeadroom({ executor, nowMs: NOW });
     expect(after.allowanceRemaining).toBe(DAILY_DRAFT_ALLOWANCE - 2);
+  });
+
+  it('dead-lettered jobs created today do not consume the allowance (ADR-0088 amendment)', async () => {
+    // Live 2026-12-05: 29 dead-lettered jobs created 00:10–04:40 Tehran
+    // charged 0 AI budget yet zeroed the 10/day allowance and froze both
+    // the resurrection and the drain on the DLQ's first live day. A
+    // failure is not a draft: only a live job created today counts.
+    await seedItem(executor, {
+      id: 'item-live',
+      sourceId: PSB,
+      title: 'PlayStation State of Play date announced for next week',
+      publishedAtMs: NOW - 2 * HOUR,
+    });
+    await seedJob(executor, {
+      id: 'job-live',
+      itemId: 'item-live',
+      status: 'pending',
+      createdAtMs: NOW,
+    });
+    await seedJob(executor, {
+      id: 'job-dead-today',
+      itemId: 'item-live',
+      status: 'dead_letter',
+      createdAtMs: NOW,
+    });
+
+    const headroom = await computeDailyDraftHeadroom({ executor, nowMs: NOW });
+    // Only the live pending job counts: 10 − 1.
+    expect(headroom.allowanceRemaining).toBe(DAILY_DRAFT_ALLOWANCE - 1);
+
+    // And the pass still runs on the stranded backlog — scanned 4
+    // (top + second + deal + the dead-today row itself: a dead-lettered
+    // job created today is itself resurrectable, it just never consumed
+    // allowance). Selected 3 (per-pass cap), all resurrected.
+    const report = await resurrectDeadLetters({ executor, nowMs: NOW, headroom });
+    expect(report.scanned).toBe(4);
+    expect(report.droppedDeal).toBe(1);
+    expect(report.selected).toBe(3);
+    expect(report.resurrected).toBe(3);
+    expect(report.allowanceRemainingAfter).toBe(DAILY_DRAFT_ALLOWANCE - 1 - 3);
   });
 
   it('never resurrects a row whose item aged out between scan and write', async () => {

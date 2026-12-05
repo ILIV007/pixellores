@@ -43,7 +43,7 @@ const BASE_OVERRIDES: Record<string, unknown> = {
   WEBHOOK_SECRET,
   OWNER_TELEGRAM_ID: String(OWNER_ID),
   TARGET_CHANNEL: '@pixellores',
-  APP_VERSION: '1.50.0',
+  APP_VERSION: '1.51.0',
   APP_COMMIT: '0123456789abcdef0123456789abcdef01234567',
   ENVIRONMENT: 'development',
 };
