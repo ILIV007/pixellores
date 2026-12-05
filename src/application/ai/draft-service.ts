@@ -502,12 +502,19 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
       // ---- The authorized attempt (counted against the cap; a failed
       // attempt is refunded best-effort under charge-on-success, a
       // provider answer keeps the charge). The wait is raced against the
-      // wall deadline at the SERVICE level as well: a port that ignores
-      // its deadline contract cannot hang the invocation (the in-flight
-      // provider work may still complete runtime-side and is refunded by
-      // the service — documented).
+      // PER-ATTEMPT deadline at the SERVICE level as well (ADR-0087):
+      // a port that ignores its deadline contract cannot hang the
+      // invocation (the in-flight provider work may still complete
+      // runtime-side and is refunded by the service — documented). The
+      // per-attempt deadline is min(wall, attempt start + 30 s): one slow
+      // model cannot eat the whole 60 s wall — the ladder continues to
+      // the next candidate while wall remains.
       providerCalls += 1;
       const attemptStartedAt = deps.clock.now();
+      const attemptDeadlineAtMs = Math.min(
+        deadlineAtMs,
+        attemptStartedAt + AI_BOUNDS.maxAttemptDeadlineMs,
+      );
       const messages: AiChatMessage[] = [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: buildNewsDraftUserPrompt(evidence) },
@@ -519,27 +526,26 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
             modelId: candidate.modelId,
             messages,
             maxOutputTokens: AI_BOUNDS.maxOutputTokens,
-            deadlineAtMs,
+            deadlineAtMs: attemptDeadlineAtMs,
           }),
-          deadlineAtMs,
+          attemptDeadlineAtMs,
           // Bounded from the attempt's TRUE start: a clock jump inside the
           // port call does not retroactively decide an in-flight call — the
-          // pinned contract records the real outcome and stops the ladder.
+          // pinned contract records the real outcome.
           attemptStartedAt,
           { scheduleTimeout: deps.deadlineScheduler },
         );
         if (callWait.kind === 'timed_out') {
           record(candidate, 'deadline_exceeded', deps.clock.now() - attemptStartedAt);
-          // No provider completion within the deadline: refund the
-          // attempt and count the provider failure toward THE CANDIDATE'S
-          // OWN account breaker.
+          // No provider completion within the per-attempt deadline: refund
+          // the attempt and count the provider failure toward THE
+          // CANDIDATE'S OWN account breaker — then CONTINUE the ladder
+          // (ADR-0087): a slow primary must not eat the invocation. The
+          // loop-top wall check stops further work when the 60 s wall is
+          // gone.
           await refundAttempt(candidate);
           await noteBreakerFailure(candidate.provider);
-          deps.logger.info('ai.draft.result', {
-            kind: 'deferred',
-            reason: 'deadline_exceeded',
-          });
-          return { kind: 'deferred', reason: 'deadline_exceeded', attempts };
+          continue;
         }
         callOutcome = callWait.value;
       } catch {
@@ -570,8 +576,12 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
           record(candidate, 'deadline_exceeded', durationMs);
           await refundAttempt(candidate);
           await noteBreakerFailure(candidate.provider);
-          deps.logger.info('ai.draft.result', { kind: 'deferred', reason: 'deadline_exceeded' });
-          return { kind: 'deferred', reason: 'deadline_exceeded', attempts };
+          // ADR-0087: a slow provider must not eat the invocation — the
+          // ladder CONTINUES to the next candidate while wall remains
+          // (the loop-top wall check stops further work when the 60 s
+          // wall is gone). Previously this returned immediately, so a
+          // gemma 59.6 s wall-hit killed the job with no fallback.
+          break;
         }
         case 'ok': {
           const parsed = parseAiSemanticDraftJson(callOutcome.rawText);
@@ -775,6 +785,15 @@ function classifyExhausted(
 ): AiDeferredReason {
   if (attempts.some((attempt) => attempt.outcome === 'skipped_deadline')) {
     // The wall deadline stopped the ladder before an authorized attempt.
+    return 'deadline_exceeded';
+  }
+  if (attempts.some((attempt) => attempt.outcome === 'deadline_exceeded')) {
+    // ADR-0087: the ladder exhausted on SLOW providers (every attempt
+    // timed out) — that is a deadline failure, not a generic
+    // provider_unavailable. The handler spaces deadline retries by the
+    // breaker cooldown (15 min) instead of burning the job's attempts
+    // in minutes; misclassifying it here would silently defeat that
+    // spacing (live Dec 1–5: 590 jobs dead-lettered that way).
     return 'deadline_exceeded';
   }
   if (state.authFailedProviders.size > 0) {

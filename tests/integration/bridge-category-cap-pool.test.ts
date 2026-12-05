@@ -262,6 +262,7 @@ describe('bridge category cap — single-category pool (ADR-0076)', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejectedOffTopic: 0,
+      retiredGate: 0,
       rejected: 0,
       enqueuedPublications: [
         { publicationId: 'pub:auto:d-p0', draftId: 'd-p0' },
@@ -336,6 +337,7 @@ describe('bridge category cap — single-category pool (ADR-0076)', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejectedOffTopic: 0,
+      retiredGate: 0,
       rejected: 0,
       enqueuedPublications: [{ publicationId: 'pub:auto:d-qm', draftId: 'd-qm' }],
     });

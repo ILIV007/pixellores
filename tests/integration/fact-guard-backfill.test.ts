@@ -189,6 +189,7 @@ describe('ADR-0082 — bridge backfills a report_absent draft', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejectedOffTopic: 0,
+      retiredGate: 0,
       rejected: 0,
       enqueuedPublications: [],
     });

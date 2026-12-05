@@ -392,9 +392,11 @@ describe('AI draft service — charge-on-success refund rules', () => {
     cfPort.setOutcomes([{ kind: 'deadline_exceeded' }, { kind: 'deadline_exceeded' }]);
     const deadlineOutcome = await buildService().generateNewsDraft(VALID_REQUEST);
     expect(deadlineOutcome).toMatchObject({ kind: 'deferred', reason: 'deadline_exceeded' });
-    // deadline_exceeded returns immediately after the FIRST attempt: one
-    // authorization, one refund.
-    expect(executor.refundCalls).toBe(1);
+    // ADR-0087: deadline_exceeded no longer returns after the FIRST
+    // attempt — the ladder continues to the alternate, so BOTH timed-out
+    // attempts authorize and refund (charge-on-success: no provider
+    // completion, no charge).
+    expect(executor.refundCalls).toBe(2);
     expect(executor.budgetRequests).toBe(0);
 
     cfPort.setOutcomes([
@@ -405,7 +407,7 @@ describe('AI draft service — charge-on-success refund rules', () => {
     expect(invalidOutcome).toMatchObject({ kind: 'deferred', reason: 'provider_unavailable' });
     // The provider answered twice: both charges stay.
     expect(executor.budgetRequests).toBe(2);
-    expect(executor.refundCalls).toBe(1); // only the deadline refund above
+    expect(executor.refundCalls).toBe(2); // only the deadline refunds above
   });
 
   it('auth_failed refunds; quota_denied keeps the charge', async () => {

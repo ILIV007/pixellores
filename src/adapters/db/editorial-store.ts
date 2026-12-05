@@ -587,6 +587,32 @@ export async function recordGateEvaluation(
   });
 }
 
+/**
+ * ADR-0087 — reconcile orphaned gate evals: a `requires_review` eval whose
+ * draft already left `ready` for a TERMINAL status (`rejected` /
+ * `superseded` / `failed`) finalizes to `refused`, so the progress table
+ * stops claiming a live hold. Non-terminal non-ready statuses
+ * (`validated`, `approval_required`, `approved`, `auto_approved`) are
+ * deliberately excluded — a draft awaiting human review is not dead.
+ * Returns the number of rows finalized. One bounded UPDATE per call.
+ */
+export async function finalizeStaleGateEvaluations(
+  executor: DbExecutor,
+  input: { readonly nowMs: number },
+): Promise<number> {
+  const meta = await executor.run({
+    sql: `UPDATE draft_gate_evaluations
+          SET last_outcome = 'refused', updated_at_ms = ?
+          WHERE last_outcome = 'requires_review'
+            AND draft_id IN (
+              SELECT id FROM drafts
+              WHERE status IN ('rejected', 'superseded', 'failed')
+            )`,
+    params: [input.nowMs],
+  });
+  return meta.changes;
+}
+
 /** The system actor that performs fact-guard re-evaluations. */
 export const FACT_GUARD_REEVALUATION_ACTOR_ID = 'fact_guard:reevaluation' as const;
 /** The audit action for a rebuilt stored fact-guard report. */

@@ -112,12 +112,23 @@
  * The POLICY version stays v2.3 (the failover's version — v2.3 is no
  * longer reserved, it landed as PR #30; the rewrite rides it and the
  * PROMPT version carries this change).
+ *
+ * ai-policy-v2.4 (2026-12-05, ADR-0087) — drain + gate pacing, models
+ * unchanged. Live evidence Dec 1–5: ZERO drafts, 590 prepare_draft
+ * jobs dead-lettered `job_exhausted`, gemma hitting `deadline_exceeded`
+ * at ~59.6 s (the full 60 s wall) because policy v2.2 raised
+ * maxOutputTokens 384 → 2,048 and prompt v5 (ADR-0086) demands more
+ * output; the service returned immediately on ANY `deadline_exceeded`,
+ * so no fallback ever ran. v2.4: output bound 2,048 → 1,024 (draft
+ * service only), NEW per-attempt deadline 30 s (one slow model cannot
+ * eat the invocation — the ladder continues on `deadline_exceeded`
+ * while wall remains), wall stays 60 s.
  */
 
 import type { AiProvider } from './types';
 
 /** Version marker for the shipped allowlist/eligibility set. */
-export const AI_POLICY_VERSION = 'ai-policy-v2.3';
+export const AI_POLICY_VERSION = 'ai-policy-v2.4';
 
 /** Version marker for the shipped prompt contract (see ./prompt.ts).
  * v3 (ADR-0070): raw-extraction-only — the Soul v1 voice rules + the
@@ -147,10 +158,20 @@ export const AI_INBOUND_REWRITE_MAX_OUTPUT_TOKENS = 2048;
 export const AI_BOUNDS = {
   /** Public input bound (evidence text total, UTF-8 bytes). */
   maxInputUtf8Bytes: 16 * 1024,
-  /** Output token bound passed to providers. */
-  maxOutputTokens: 2048,
+  /** Output token bound passed to providers (draft service only —
+   * event-relation and rewrite carry their own bounds). 1,024 ≈ content
+   * (~400–600 tokens) + thinking headroom (ADR-0087: 2,048 made gemma
+   * take 40–60 s and hit the wall on every call, Dec 4–5; Nov 21 probe
+   * scales 768 tokens → ~16.5 s, so 1,024 ≈ ~22 s). */
+  maxOutputTokens: 1024,
   /** TOTAL wall deadline for one service invocation (all attempts/fallbacks). */
   totalWallDeadlineMs: 60_000,
+  /** Per-attempt provider-call deadline (ADR-0087): one slow model must
+   * not eat the 60 s invocation — gemma at 2,048 tokens took ~59.6 s live
+   * (Dec 4–5), starving every later candidate. 30 s leaves the other half
+   * of the wall for the fallback while the provider usually answers in
+   * ~22 s at 1,024 tokens. */
+  maxAttemptDeadlineMs: 30_000,
   /** Maximum provider attempts per service invocation. */
   maxProviderAttempts: 3,
   /** Evidence snippet count bounds. */

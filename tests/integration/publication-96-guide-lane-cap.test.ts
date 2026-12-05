@@ -248,6 +248,7 @@ describe('bridge guide lane + category cap (ADR-0068)', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejectedOffTopic: 0,
+      retiredGate: 0,
       rejected: 0,
       enqueuedPublications: [{ publicationId: 'pub:auto:d-g1', draftId: 'd-g1' }],
     });
@@ -316,6 +317,7 @@ describe('bridge guide lane + category cap (ADR-0068)', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejectedOffTopic: 0,
+      retiredGate: 0,
       rejected: 0,
       enqueuedPublications: [
         { publicationId: 'pub:auto:d-c1', draftId: 'd-c1' },
@@ -386,6 +388,7 @@ describe('bridge guide lane + category cap (ADR-0068)', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejectedOffTopic: 0,
+      retiredGate: 0,
       rejected: 0,
       enqueuedPublications: [{ publicationId: 'pub:auto:d-m1', draftId: 'd-m1' }],
     });

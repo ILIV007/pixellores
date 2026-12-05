@@ -243,6 +243,7 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejectedOffTopic: 0,
+      retiredGate: 0,
       rejected: 0,
       enqueuedPublications: [],
     });
@@ -366,6 +367,7 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejectedOffTopic: 0,
+      retiredGate: 0,
       rejected: 0,
       enqueuedPublications: [],
     });
@@ -411,6 +413,7 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejectedOffTopic: 0,
+      retiredGate: 0,
       rejected: 0,
       enqueuedPublications: [],
     });
@@ -542,6 +545,7 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
       deferredRewrite: 0,
       failedRewrite: 0,
       rejectedOffTopic: 0,
+      retiredGate: 0,
       rejected: 0,
       enqueuedPublications: [],
     });

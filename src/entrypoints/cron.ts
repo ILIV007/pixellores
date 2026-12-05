@@ -234,6 +234,7 @@ export async function handleScheduled(
           deferredRewrite: bridged.deferredRewrite,
           failedRewrite: bridged.failedRewrite,
           rejectedOffTopic: bridged.rejectedOffTopic,
+          retiredGate: bridged.retiredGate,
           rejected: bridged.rejected,
         });
       } else {

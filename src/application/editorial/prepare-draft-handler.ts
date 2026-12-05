@@ -179,6 +179,7 @@ import type {
 } from '../../domain/ai/event-relation-types';
 import type { AiDeferredReason, AiOutcome } from '../../domain/ai/types';
 import { AI_BOUNDS } from '../../domain/ai/policy';
+import { AI_CIRCUIT_BREAKER_COOLDOWN_MS } from '../ai/ai-circuit-breaker';
 import { canonicalizeJson } from '../../domain/jobs/payloads';
 import { sha256Hex } from '../../shared/ids/idempotency-key';
 import {
@@ -1809,6 +1810,19 @@ export function createEditorialPrepareDraftHandler(
             kind: 'retry',
             reasonCode: 'job_budget_parked',
             retryAfterMs: msUntilNextTehranMidnight(nowMs()) + 5 * 60 * 1000,
+          };
+        }
+        if (outcome.kind === 'deferred' && outcome.reason === 'deadline_exceeded') {
+          // ADR-0087 — spread deadline retries by the breaker cooldown
+          // (15 min): retrying in seconds only re-hits a possibly-open
+          // breaker and burns the job's 3 attempts in minutes (Dec 1–5:
+          // 590 jobs dead-lettered `job_exhausted` that way). The provider
+          // gets 15 min to recover; the engine honors this delay via the
+          // normal retryAfterFloorMs path (under its 1 h backoff cap).
+          return {
+            kind: 'retry',
+            reasonCode: 'job_handler_retryable_error',
+            retryAfterMs: AI_CIRCUIT_BREAKER_COOLDOWN_MS,
           };
         }
         return { kind: 'retry', reasonCode: 'job_handler_retryable_error' };
