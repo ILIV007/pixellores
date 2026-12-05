@@ -10,10 +10,10 @@ import { createDbExecutor } from '../../src/adapters/db/db-executor';
  * database:
  *
  *  1. apply ONLY migrations 0001..0010 -> a genuine schema-v10 database;
- *  2. apply the real append-only plan -> 0011 + 0012 are pending
+ *  2. apply the real append-only plan -> 0011 + 0012 + 0013 + 0014 are pending
  *     (0011's own id is proven at the V11 intermediate state in
  *     migration-0005.test.ts);
- *  3. schema version becomes 12 with the 0012 migration id;
+ *  3. schema version becomes 14 with the 0014 migration id;
  *  4. the `publications.soul_version` CHECK is enforced at the DATABASE
  *     level (NULL for legacy rows, positive integers for stamped rows,
  *     0/negative refused);
@@ -46,23 +46,23 @@ beforeEach(async () => {
   // Build the version-10 baseline ONCE per test; storage persists across
   // tests WITHIN this file, so on later tests the V10 plan is a no-op.
   await applyMigrations(db, V10_ONLY);
-  // Upgrade to the real append-only plan — on the first run 0011 + 0012 + 0013
+  // Upgrade to the real append-only plan — on the first run 0011 + 0012 + 0013 + 0014
   // are pending; on later tests this is an idempotent no-op. Either way
-  // the database ends at version 13.
+  // the database ends at version 14.
   const upgrade = await applyMigrations(db);
-  expect(upgrade.finalVersion).toBe(13);
+  expect(upgrade.finalVersion).toBe(14);
 });
 
 describe('slice 9 — migration 0011: autonomous soul stamp (schema 10 → 11)', () => {
-  it('lands at version 13 with the 0013 migration id on a fresh schema-v10 database (0011 + 0012 + 0013 pending)', async () => {
+  it('lands at version 14 with the 0014 migration id on a fresh schema-v10 database (0011 + 0012 + 0013 + 0014 pending)', async () => {
     const rerun = await applyMigrations(db);
     expect(rerun.applied).toEqual([]);
-    expect(rerun.finalVersion).toBe(13);
-    expect(await appliedSchemaVersion()).toBe(13);
+    expect(rerun.finalVersion).toBe(14);
+    expect(await appliedSchemaVersion()).toBe(14);
     const idRow = await executor.first<{ value: string }>({
       sql: `SELECT value FROM schema_metadata WHERE key = 'migration_id'`,
     });
-    expect(idRow?.value).toBe('0013_bridge_gate_progress');
+    expect(idRow?.value).toBe('0014_dlq_resurrection');
   });
 
   it('accepts NULL and positive soul_version on publications, refuses 0/negative', async () => {

@@ -100,6 +100,7 @@ const EXPECTED_INDEXES: readonly string[] = [
   'idx_inbound_approvals_state',
   'idx_jobs_aggregate',
   'idx_jobs_dlq_pending',
+  'idx_jobs_dlq_resurrect',
   'idx_jobs_due',
   'idx_jobs_source_outstanding_poll',
   'idx_media_expiry',
@@ -168,15 +169,15 @@ beforeEach(async () => {
 });
 
 describe('migration application', () => {
-  it('applies every migration as an atomic batch and reports metadata (schema v13, linear chain)', async () => {
+  it('applies every migration as an atomic batch and reports metadata (schema v14, linear chain)', async () => {
     expect(await namedTables()).toEqual([...EXPECTED_TABLES].sort());
 
     const metadata = await db
       .prepare(`SELECT key, value FROM schema_metadata ORDER BY key`)
       .all<{ key: string; value: string }>();
     const byKey = new Map(metadata.results.map((row) => [row.key, row.value]));
-    expect(byKey.get('schema_version')).toBe('13');
-    expect(byKey.get('migration_id')).toBe('0013_bridge_gate_progress');
+    expect(byKey.get('schema_version')).toBe('14');
+    expect(byKey.get('migration_id')).toBe('0014_dlq_resurrection');
     expect(byKey.get('applied_at')).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
 
@@ -208,9 +209,9 @@ describe('schema contracts', () => {
     expect(tables).toEqual([...EXPECTED_TABLES].sort());
   });
 
-  it('creates exactly the 56 expected indexes (29 approved + lifecycle + DLQ + ownership + 5 admin-post + 1 editorial provenance + 4 inbound + 6 live-watchlist + 7 post-management/near-dup + 1 bridge gate progress)', async () => {
+  it('creates exactly the 57 expected indexes (29 approved + lifecycle + DLQ + ownership + 5 admin-post + 1 editorial provenance + 4 inbound + 6 live-watchlist + 7 post-management/near-dup + 1 bridge gate progress + 1 DLQ resurrection)', async () => {
     const indexes = await namedIndexes();
-    expect(indexes).toHaveLength(56);
+    expect(indexes).toHaveLength(57);
     expect(indexes).toEqual([...EXPECTED_INDEXES].sort());
   });
 

@@ -81,6 +81,7 @@ describe('migration plan validation (pure — no database access)', () => {
       '0011_autonomous_soul_stamp',
       '0012_ai_image_provenance',
       '0013_bridge_gate_progress',
+      '0014_dlq_resurrection',
     ]);
     expect(REAL_V2.version).toBe(2);
     expect(MIGRATIONS[2]!.version).toBe(3);
@@ -94,6 +95,7 @@ describe('migration plan validation (pure — no database access)', () => {
     expect(MIGRATIONS[10]!.version).toBe(11);
     expect(MIGRATIONS[11]!.version).toBe(12);
     expect(MIGRATIONS[12]!.version).toBe(13);
+    expect(MIGRATIONS[13]!.version).toBe(14);
     expect(() => validateMigrationPlan(MIGRATIONS)).not.toThrow();
     expect(() => validateMigrationPlan(PLAN_V1_SYNTHETIC_V2)).not.toThrow();
   });
@@ -232,14 +234,15 @@ describe('applyMigrations — incremental, future-safe semantics', () => {
       '0011_autonomous_soul_stamp',
       '0012_ai_image_provenance',
       '0013_bridge_gate_progress',
+      '0014_dlq_resurrection',
     ]);
-    expect(andAgain.finalVersion).toBe(13);
+    expect(andAgain.finalVersion).toBe(14);
 
     // No duplicate probe rows: the version-2 statements did not run again.
     const count = await db.prepare(`SELECT COUNT(*) AS n FROM migration_v2_probe`).first<{
       n: number;
     }>();
     expect(count?.n).toBe(1);
-    expect(await appliedSchemaVersion()).toBe(13);
+    expect(await appliedSchemaVersion()).toBe(14);
   });
 });

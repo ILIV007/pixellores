@@ -30,6 +30,7 @@
  *    story — the incoming item updates the canonical story, never posts
  *    a second time. The title floor keeps a high entity overlap from
  *    merging two different stories about the same game.
+ *  - title-only merge (no entity evidence on either side): title >= 0.90 (ADR-0088 §4).
  *  - 0.60 <= score < 0.80 → `needs_review`: possibly the same story —
  *    HELD for AI/human adjudication (the existing candidate-adjudication
  *    report + the admin review surface), never posted meanwhile.
@@ -50,6 +51,16 @@ export const NEAR_DUP_POLICY_VERSION = 'nd1' as const;
 
 /** Merge threshold: at or above this, the item is the same story. */
 export const NEAR_DUP_MERGE_THRESHOLD = 0.8;
+/**
+ * Merge threshold when NO entity evidence exists on either side
+ * (ADR-0088 §4): a title alone must clear 0.90 to merge. Live proof:
+ * "Frostrail launches in Early Access on January 21, 2027" vs
+ * "Shadowstone launches in Early Access on January 21, 2027" scores
+ * 0.80 on title alone — two DIFFERENT games, one template. The
+ * entity-aware rule below is unchanged; only the evidence-free case
+ * tightens (0.80 → review, never a silent wrong merge).
+ */
+export const NEAR_DUP_TITLE_ONLY_MERGE_THRESHOLD = 0.9;
 /** Review threshold: at or above this (below merge), the item is held. */
 export const NEAR_DUP_REVIEW_THRESHOLD = 0.6;
 /** The title floor of a merge: entity overlap alone never merges. */
@@ -78,6 +89,14 @@ export interface NearDupScore {
   readonly title: number;
   /** The entity-set Jaccard (0..1; 0 when either side is entity-empty). */
   readonly entity: number;
+  /**
+   * True only when BOTH sides carry entity ids (ADR-0088 §4). When
+   * false the combined score IS the title score and the merge bar is
+   * NEAR_DUP_TITLE_ONLY_MERGE_THRESHOLD, not NEAR_DUP_MERGE_THRESHOLD.
+   * Live: the entity catalog is EMPTY (0 aliases, Dec 5), so every
+   * production comparison is title-only today.
+   */
+  readonly entityEvidence: boolean;
 }
 
 /**
@@ -139,15 +158,12 @@ export function scoreNearDup(input: {
   );
   const incomingEntities = new Set(input.incomingEntityIds);
   const candidateEntities = new Set(input.candidateEntityIds);
-  const entity =
-    incomingEntities.size === 0 || candidateEntities.size === 0
-      ? 0
-      : jaccardSimilarity(incomingEntities, candidateEntities);
-  const combined =
-    incomingEntities.size === 0 || candidateEntities.size === 0
-      ? title
-      : NEAR_DUP_TITLE_WEIGHT * title + NEAR_DUP_ENTITY_WEIGHT * entity;
-  return { combined, title, entity };
+  const entityEvidence = incomingEntities.size > 0 && candidateEntities.size > 0;
+  const entity = !entityEvidence ? 0 : jaccardSimilarity(incomingEntities, candidateEntities);
+  const combined = !entityEvidence
+    ? title
+    : NEAR_DUP_TITLE_WEIGHT * title + NEAR_DUP_ENTITY_WEIGHT * entity;
+  return { combined, title, entity, entityEvidence };
 }
 
 /**
@@ -155,12 +171,24 @@ export function scoreNearDup(input: {
  * Precedence (documented, tested): merge needs BOTH the combined
  * threshold AND the title floor; the review band holds; anything below
  * is distinct.
+ * ADR-0088 §4: WITHOUT entity evidence the merge needs the stricter
+ * title-only bar (0.90) — a template twin at 0.80 is review, never a
+ * merge. WITH entity evidence the rule is byte-identical to before.
  */
 export function classifyNearDupScore(score: NearDupScore): NearDupDisposition {
-  if (score.combined >= NEAR_DUP_MERGE_THRESHOLD && score.title >= NEAR_DUP_MERGE_TITLE_FLOOR) {
+  if (score.entityEvidence) {
+    if (score.combined >= NEAR_DUP_MERGE_THRESHOLD && score.title >= NEAR_DUP_MERGE_TITLE_FLOOR) {
+      return 'merged_as_update';
+    }
+    if (score.combined >= NEAR_DUP_REVIEW_THRESHOLD) {
+      return 'needs_review';
+    }
+    return 'distinct';
+  }
+  if (score.title >= NEAR_DUP_TITLE_ONLY_MERGE_THRESHOLD) {
     return 'merged_as_update';
   }
-  if (score.combined >= NEAR_DUP_REVIEW_THRESHOLD) {
+  if (score.title >= NEAR_DUP_REVIEW_THRESHOLD) {
     return 'needs_review';
   }
   return 'distinct';

@@ -43,10 +43,15 @@ import {
 } from '../../adapters/db/editorial-store';
 import type { JobsEngine } from '../jobs/engine';
 import { enqueueEditorialPrepareDraft } from './enqueue-prepare-draft';
+import { applyIntakeFunnel } from './intake-funnel';
+import { selectTopCandidates } from '../../domain/editorial/selection';
 import type { Logger } from '../../observability/logger';
 
 /** One pass claims at most this many fresh items (the queue batch size). */
 export const FRESH_ITEMS_DRAIN_LIMIT = 10;
+
+/** Overscan per pass: the funnel selects the pass limit from this many rows. */
+export const FRESH_ITEMS_DRAIN_OVERSCAN = 25;
 
 export interface EnqueueFreshSourceItemsReport {
   /** Fresh items observed this pass (≤ limit). */
@@ -60,6 +65,10 @@ export interface EnqueueFreshSourceItemsReport {
   /** ADR-0086 §8: items the intake pre-filter rejected as
    * discount/deal/off-topic — terminally `rejected`, zero AI tokens. */
   readonly filteredOffTopic: number;
+  /** ADR-0088 §2: TV/film-only items, terminally rejected like deal items. */
+  readonly filteredEntertainment: number;
+  /** ADR-0088 §2: near-dup-held/deduped items — left `new`, skipped this pass. */
+  readonly heldNearDup: number;
   /** Items whose deterministic job key conflicted (never expected). */
   readonly conflicts: number;
 }
@@ -70,15 +79,55 @@ export async function enqueueFreshSourceItems(input: {
   readonly limit?: number;
   readonly logger?: Logger;
 }): Promise<EnqueueFreshSourceItemsReport> {
+  const passLimit = input.limit ?? FRESH_ITEMS_DRAIN_LIMIT;
   const fresh = await listFreshSourceItems(input.executor, {
-    limit: input.limit ?? FRESH_ITEMS_DRAIN_LIMIT,
+    limit: FRESH_ITEMS_DRAIN_OVERSCAN,
+  });
+  // Stages 1–2 — the shared deterministic intake funnel. Stage-1 drops
+  // (deal + entertainment) are terminally rejected below (zero AI);
+  // held/deduped rows stay `new` for a later pass (or age out).
+  // Undated items rank LAST (publishedAtMs = MAX_SAFE_INTEGER): an
+  // undated item cannot prove freshness, so it never takes an
+  // oldest-first slot (the bridge freshness gate refuses it later anyway).
+  const funnel = await applyIntakeFunnel({
+    executor: input.executor,
+    candidates: fresh.map((item) => ({
+      key: item.id,
+      sourceId: item.source_id,
+      trustTier: item.trust_tier,
+      title: item.title,
+      excerpt: item.body_excerpt,
+      publishedAtMs: item.published_at_ms ?? Number.MAX_SAFE_INTEGER,
+    })),
   });
   let enqueued = 0;
   let alreadyQueued = 0;
   let rejected = 0;
-  let filteredOffTopic = 0;
+  let filteredOffTopic = funnel.droppedDeal;
+  let filteredEntertainment = funnel.droppedEntertainment;
   let conflicts = 0;
+  for (const itemId of funnel.droppedDealKeys) {
+    await markSourceItemRejected(input.executor, { sourceItemId: itemId });
+  }
+  for (const itemId of funnel.droppedEntertainmentKeys) {
+    await markSourceItemRejected(input.executor, { sourceItemId: itemId });
+  }
+  // Stage 3 — top-selection over the survivors, then the existing
+  // enqueue boundary per selected item (unchanged switch below).
+  const selected = selectTopCandidates({
+    candidates: funnel.kept.map((c) => ({
+      id: c.key,
+      sourceId: c.sourceId,
+      trustTier: c.trustTier,
+      publishedAtMs: c.publishedAtMs,
+    })),
+    limit: passLimit,
+  });
+  const selectedKeys = new Set(selected.map((s) => s.id));
   for (const item of fresh) {
+    if (!selectedKeys.has(item.id)) {
+      continue;
+    }
     const outcome = await enqueueEditorialPrepareDraft({
       engine: input.engine,
       executor: input.executor,
@@ -98,16 +147,20 @@ export async function enqueueFreshSourceItems(input: {
         input.logger?.warn('editorial.drain.enqueue_conflict');
         break;
       case 'rejected':
-        if (outcome.reason === 'off_topic_discount') {
-          // ADR-0086 §8 — terminal: the item leaves `new` for
-          // `rejected` and never re-enters the drain; zero AI tokens.
-          // A lost fence (concurrent drain) still counts the filter —
-          // the item is gone from the fresh scan either way.
+        // A race (the item changed under us) or a second pre-filter
+        // verdict at the boundary: the item stays `new` for a later
+        // honest retry — EXCEPT the boundary's own off-topic verdict,
+        // which is terminal (same rule as before this change).
+        if (
+          outcome.reason === 'off_topic_discount' ||
+          outcome.reason === 'off_topic_entertainment'
+        ) {
           await markSourceItemRejected(input.executor, { sourceItemId: item.id });
-          filteredOffTopic += 1;
-          input.logger?.info('editorial.drain.filtered_off_topic', {
-            sourceItemId: item.id,
-          });
+          if (outcome.reason === 'off_topic_discount') {
+            filteredOffTopic += 1;
+          } else {
+            filteredEntertainment += 1;
+          }
           break;
         }
         rejected += 1;
@@ -123,6 +176,8 @@ export async function enqueueFreshSourceItems(input: {
     alreadyQueued,
     rejected,
     filteredOffTopic,
+    filteredEntertainment,
+    heldNearDup: funnel.heldNearDup + funnel.dedupedNearDup,
     conflicts,
   };
 }

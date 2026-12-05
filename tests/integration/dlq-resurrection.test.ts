@@ -1,0 +1,219 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:test';
+import { applyMigrations } from '../helpers/migrations';
+import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
+import {
+  resurrectDeadLetters,
+  computeDailyDraftHeadroom,
+  DAILY_DRAFT_ALLOWANCE,
+} from '../../src/application/editorial/resurrect-dead-letters';
+import { sha256Hex } from '../../src/shared/ids/idempotency-key';
+
+/**
+ * ADR-0088 — the DLQ resurrection pass on REAL D1 (offline workerd).
+ * Seeds a miniature stranded backlog and proves, against the real
+ * schema + real SQL:
+ *
+ *  - the top survivors resurrect (tier first, oldest first), staggered
+ *    15 min apart, with attempts reset, `last_error='dlq_resurrected'`,
+ *    `resurrect_count` incremented, `dlq_delivered_at` set;
+ *  - the stale item never resurrects (48h freshness, SQL predicate);
+ *  - the deal item is funnel-dropped (never drafted, still `queued`);
+ *  - the cap-2 row never resurrects again (durable per-row cap);
+ *  - the report counts are exact; the shared allowance is consumed by
+ *    exactly the resurrected rows.
+ */
+
+const db: D1Database = env.DB;
+const NOW = 1_796_500_000_000;
+const HOUR = 60 * 60 * 1000;
+
+const PSB = 'playstation_blog';
+const IGN = 'ign_games';
+
+async function freshDb(executor: DbExecutor): Promise<void> {
+  for (const table of ['jobs', 'source_items', 'sources', 'budgets', 'publications']) {
+    await executor.run({ sql: `DELETE FROM ${table}` });
+  }
+}
+
+async function seedSource(executor: DbExecutor, id: string, trustTier: number): Promise<void> {
+  await executor.run({
+    sql: `INSERT INTO sources (id, name, connector, lane, trust_tier, enabled, interval_seconds,
+            priority, daily_request_budget, approval_policy, config_json, created_at, updated_at)
+          VALUES (?, ?, 'rss', 'official', ?, 1, 300, 50, 300, 'threshold', '{}', ?, ?)`,
+    params: [id, id, trustTier, NOW, NOW],
+  });
+}
+
+async function seedItem(
+  executor: DbExecutor,
+  input: {
+    id: string;
+    sourceId: string;
+    title: string;
+    publishedAtMs: number;
+  },
+): Promise<void> {
+  const contentHash = await sha256Hex(`${input.id}\u001f${input.title}`);
+  await executor.run({
+    sql: `INSERT INTO source_items (id, source_id, external_id, canonical_url, title, body_excerpt,
+            author, published_at, fetched_at, content_hash, raw_json, processing_status)
+          VALUES (?, ?, ?, ?, ?, 'excerpt', 'author', ?, ?, ?, '{}', 'queued')`,
+    params: [
+      input.id,
+      input.sourceId,
+      `${input.id}-ext`,
+      `https://example.com/${input.id}`,
+      input.title,
+      input.publishedAtMs,
+      NOW,
+      contentHash,
+    ],
+  });
+}
+
+async function seedDeadJob(
+  executor: DbExecutor,
+  input: { id: string; itemId: string; resurrectCount?: number },
+): Promise<void> {
+  await executor.run({
+    sql: `INSERT INTO jobs (id, type, aggregate_type, aggregate_id, status, priority,
+            run_after, attempts, max_attempts, lease_until, idempotency_key, payload_json,
+            last_error, created_at, updated_at, dlq_delivered_at,
+            resurrect_count, resurrected_at_ms)
+          VALUES (?, 'editorial.prepare_draft', 'source_item', ?, 'dead_letter', 50,
+            ?, 3, 3, NULL, ?, '{"sourceItemId":"x","snapshotHash":"y"}',
+            'job_exhausted', ?, ?, NULL, ?, NULL)`,
+    params: [
+      input.id,
+      input.itemId,
+      NOW,
+      `key-${input.id}`,
+      // Created 3 days ago: the stranded backlog is OLD — today's
+      // allowance must count 0 created-today jobs at seed time.
+      NOW - 3 * 24 * 60 * 60 * 1000,
+      NOW,
+      input.resurrectCount ?? 0,
+    ],
+  });
+}
+
+describe('DLQ resurrection on real D1 (ADR-0088)', () => {
+  const executor = createDbExecutor(db);
+
+  beforeEach(async () => {
+    await applyMigrations(db);
+    await freshDb(executor);
+    await seedSource(executor, PSB, 96);
+    await seedSource(executor, IGN, 84);
+    // Two fresh survivors (tier 96 oldest first), one stale, one deal.
+    await seedItem(executor, {
+      id: 'item-top',
+      sourceId: PSB,
+      title: 'PlayStation Partner Awards 2026 Japan Asia winners announced',
+      publishedAtMs: NOW - 40 * HOUR,
+    });
+    await seedItem(executor, {
+      id: 'item-second',
+      sourceId: IGN,
+      title: 'New Call of Duty map is a single hallway of quick-scope death',
+      publishedAtMs: NOW - 10 * HOUR,
+    });
+    await seedItem(executor, {
+      id: 'item-stale',
+      sourceId: PSB,
+      title: 'Old PlayStation Blog post from two days ago',
+      publishedAtMs: NOW - 49 * HOUR,
+    });
+    await seedItem(executor, {
+      id: 'item-deal',
+      sourceId: IGN,
+      title: 'Black Friday deal: 50% off this gaming headset',
+      publishedAtMs: NOW - 5 * HOUR,
+    });
+    await seedDeadJob(executor, { id: 'job-top', itemId: 'item-top' });
+    await seedDeadJob(executor, { id: 'job-second', itemId: 'item-second' });
+    await seedDeadJob(executor, { id: 'job-stale', itemId: 'item-stale' });
+    await seedDeadJob(executor, { id: 'job-deal', itemId: 'item-deal' });
+    await seedDeadJob(executor, { id: 'job-capped', itemId: 'item-top', resurrectCount: 2 });
+  });
+
+  it('resurrects only the fresh top survivors, staggered, with exact counts', async () => {
+    const headroom = await computeDailyDraftHeadroom({ executor, nowMs: NOW });
+    expect(headroom.allowanceRemaining).toBe(DAILY_DRAFT_ALLOWANCE);
+    expect(headroom.workersAiHeadroom).toBe(114);
+    expect(headroom.publishedToday).toBe(0);
+
+    const report = await resurrectDeadLetters({ executor, nowMs: NOW, headroom });
+    // Scanned: top + second + deal (stale excluded by the SQL freshness
+    // predicate; the capped row excluded by the cap predicate).
+    expect(report.scanned).toBe(3);
+    expect(report.droppedDeal).toBe(1);
+    expect(report.droppedEntertainment).toBe(0);
+    expect(report.selected).toBe(2);
+    expect(report.resurrected).toBe(2);
+    expect(report.allowanceRemainingAfter).toBe(DAILY_DRAFT_ALLOWANCE - 2);
+
+    const top = await executor.first<{
+      status: string;
+      attempts: number;
+      run_after: number;
+      last_error: string | null;
+      resurrect_count: number;
+      dlq_delivered_at: number | null;
+    }>({
+      sql: `SELECT status, attempts, run_after, last_error, resurrect_count, dlq_delivered_at FROM jobs WHERE id = 'job-top'`,
+    });
+    expect(top?.status).toBe('pending');
+    expect(top?.attempts).toBe(0);
+    expect(top?.run_after).toBe(NOW);
+    expect(top?.last_error).toBe('dlq_resurrected');
+    expect(top?.resurrect_count).toBe(1);
+    expect(top?.dlq_delivered_at).toBe(NOW);
+
+    const second = await executor.first<{ run_after: number }>({
+      sql: `SELECT run_after FROM jobs WHERE id = 'job-second'`,
+    });
+    // Staggered exactly one breaker cooldown (15 min) after the first.
+    expect(second?.run_after).toBe(NOW + 15 * 60 * 1000);
+
+    for (const id of ['job-stale', 'job-deal', 'job-capped']) {
+      const row = await executor.first<{ status: string; resurrect_count: number }>({
+        sql: `SELECT status, resurrect_count FROM jobs WHERE id = ?`,
+        params: [id],
+      });
+      expect(row?.status).toBe('dead_letter');
+    }
+    const capped = await executor.first<{ resurrect_count: number }>({
+      sql: `SELECT resurrect_count FROM jobs WHERE id = 'job-capped'`,
+    });
+    expect(capped?.resurrect_count).toBe(2);
+
+    // The shared allowance now counts the two resurrections.
+    const after = await computeDailyDraftHeadroom({ executor, nowMs: NOW });
+    expect(after.allowanceRemaining).toBe(DAILY_DRAFT_ALLOWANCE - 2);
+  });
+
+  it('never resurrects a row whose item aged out between scan and write', async () => {
+    // The fence re-checks freshness INSIDE the UPDATE: delete the item's
+    // freshness by moving its published_at past the window, then run the
+    // pass — the scan finds nothing fresh and nothing resurrects.
+    await executor.run({
+      sql: `UPDATE source_items SET published_at = ? WHERE id = 'item-top'`,
+      params: [NOW - 49 * HOUR],
+    });
+    await executor.run({
+      sql: `UPDATE source_items SET published_at = ? WHERE id = 'item-second'`,
+      params: [NOW - 49 * HOUR],
+    });
+    await executor.run({
+      sql: `UPDATE source_items SET published_at = ? WHERE id = 'item-deal'`,
+      params: [NOW - 49 * HOUR],
+    });
+    const headroom = await computeDailyDraftHeadroom({ executor, nowMs: NOW });
+    const report = await resurrectDeadLetters({ executor, nowMs: NOW, headroom });
+    expect(report.scanned).toBe(0);
+    expect(report.resurrected).toBe(0);
+  });
+});

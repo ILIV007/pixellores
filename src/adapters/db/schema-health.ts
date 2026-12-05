@@ -236,6 +236,7 @@ export const SCHEMA_AI_IMAGE_MIGRATION_ID = '0012_ai_image_provenance';
  */
 export const BRIDGE_GATE_PROGRESS_SCHEMA_VERSION = 13;
 export const SCHEMA_BRIDGE_GATE_PROGRESS_MIGRATION_ID = '0013_bridge_gate_progress';
+export const SCHEMA_DLQ_RESURRECTION_MIGRATION_ID = '0014_dlq_resurrection';
 
 /** The distinct, typed capability states (R19-01 — no boolean merge). */
 export type SchemaCapability =
@@ -358,6 +359,16 @@ export type SchemaCapability =
       readonly appliedSchemaVersion: 13;
     }
   | {
+      /**
+       * ADR-0088: the LINEAR final candidate state — 0014 applied on top
+       * of 0013. ALL capabilities are present, plus the DLQ resurrection
+       * counters (0014). Every ingestion path treats this state exactly
+       * like the ownership mode.
+       */
+      readonly kind: 'known_v14_dlq_resurrection';
+      readonly appliedSchemaVersion: 14;
+    }
+  | {
       readonly kind: 'unresolved';
       readonly reason: SchemaCapabilityUnresolvedReason;
     };
@@ -397,7 +408,8 @@ export async function resolveSchemaCapability(executor: DbExecutor): Promise<Sch
     parsed === 10 ||
     parsed === 11 ||
     parsed === 12 ||
-    parsed === 13
+    parsed === 13 ||
+    parsed === 14
   ) {
     // The migration_id distinguishes the shapes a version number alone can
     // never prove: at version 4 the ownership column exists ONLY under the
@@ -413,7 +425,8 @@ export async function resolveSchemaCapability(executor: DbExecutor): Promise<Sch
     // implies 0004..0010's changes); at version 12 the linear chain
     // requires the 0012 id (and implies 0004..0011's changes); at version
     // 13 the linear chain requires the 0013 id (and implies 0004..0012's
-    // changes).
+    // changes); at version 14 the linear chain requires the 0014 id
+    // (and implies 0004..0013's changes).
     // Anything else is UNRESOLVED — no invented valid shapes.
     let idRow: { value: string } | null;
     try {
@@ -468,6 +481,9 @@ export async function resolveSchemaCapability(executor: DbExecutor): Promise<Sch
     }
     if (parsed === 13 && idRow.value === SCHEMA_BRIDGE_GATE_PROGRESS_MIGRATION_ID) {
       return { kind: 'known_v13_bridge_gate_progress', appliedSchemaVersion: 13 };
+    }
+    if (parsed === 14 && idRow.value === SCHEMA_DLQ_RESURRECTION_MIGRATION_ID) {
+      return { kind: 'known_v14_dlq_resurrection', appliedSchemaVersion: 14 };
     }
     return { kind: 'unresolved', reason: 'schema_capability_migration_id_unknown' };
   }

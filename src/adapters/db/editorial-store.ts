@@ -113,6 +113,12 @@ export async function findEditorialSource(
  */
 export interface FreshSourceItemRow {
   readonly id: string;
+  /** ADR-0088 §2: the funnel reads these stored fields (no new queries). */
+  readonly source_id: string;
+  readonly trust_tier: number;
+  readonly title: string;
+  readonly body_excerpt: string | null;
+  readonly published_at_ms: number | null;
 }
 
 export async function listFreshSourceItems(
@@ -121,9 +127,12 @@ export async function listFreshSourceItems(
 ): Promise<readonly FreshSourceItemRow[]> {
   const limit = Math.max(1, Math.min(25, Math.floor(input.limit)));
   const rows = await executor.query<FreshSourceItemRow>({
-    sql: `SELECT id FROM source_items
-           WHERE processing_status = 'new'
-           ORDER BY published_at ASC NULLS LAST, fetched_at ASC, id ASC
+    sql: `SELECT si.id, si.source_id, s.trust_tier, si.title,
+                 si.body_excerpt, si.published_at AS published_at_ms
+            FROM source_items si
+            JOIN sources s ON s.id = si.source_id
+           WHERE si.processing_status = 'new'
+           ORDER BY si.published_at ASC NULLS LAST, si.fetched_at ASC, si.id ASC
            LIMIT ?`,
     params: [limit],
   });

@@ -244,7 +244,8 @@ export function createSourcePollHandler(
         capability.kind === 'known_v10_soul' ||
         capability.kind === 'known_v11_autonomous_soul' ||
         capability.kind === 'known_v12_ai_image' ||
-        capability.kind === 'known_v13_bridge_gate_progress';
+        capability.kind === 'known_v13_bridge_gate_progress' ||
+        capability.kind === 'known_v14_dlq_resurrection';
       let ownedHoldUntilMs: number | null = null;
       if (ownershipEnabled) {
         const acquisition = await acquirePollOwnership(options.executor, {

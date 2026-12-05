@@ -566,9 +566,12 @@ livelock, one layer down.
 (e.g. `last_outcome = 'deferred'` with reason `category_share_cap` /
 `guide_lane` / `rewrite_deferred`) and let the scan order sink
 repeatedly-deferred drafts below unevaluated ones. This needs the
-`last_outcome` CHECK in migration 0013 widened, i.e. migration 0014
-(schema 13 → 14) plus the UPSERT CASE update — a schema change, so it
+`last_outcome` CHECK in migration 0013 widened, i.e. migration 0015
+(schema 14 → 15) plus the UPSERT CASE update — a schema change, so it
 ships as its own PR, not smuggled into the ADR-0076 code-only fix.
+Renumbered by ADR-0088 (PR #57): the DLQ resurrection shipped first and took 0014;
+this migration, when written, takes 0015 (schema 14 → 15) and widens
+the 0013 CHECK.
 Tonight's queue is single-category, so no deferral can occur tonight;
 the follow-up matters once ingestion diversifies the queue.
 

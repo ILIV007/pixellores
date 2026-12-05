@@ -136,11 +136,12 @@ if (typeof appVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(appVersion)) {
 // versioning) → 10 (slice 8), 0011 (publications.soul_version) → 11
 // (slice 9), 0012 (media_assets ai_* provenance) → 12 (ADR-0072 AI
 // image generation), 0013 (draft_gate_evaluations progress) → 13
-// (ADR-0074 bridge livelock fix). The real applied runtime stays 3 until
+// (ADR-0074 bridge livelock fix), 0014 (DLQ resurrection counters) → 14
+// (ADR-0088 DLQ resurrection). The real applied runtime stays 3 until
 // the owner authorizes the remote migration.
 // ---------------------------------------------------------------------------
 
-const EXPECTED_SCHEMA_VERSION = '13';
+const EXPECTED_SCHEMA_VERSION = '14';
 
 expectEveryMatch(
   'src/shared/config/phase1a.ts',

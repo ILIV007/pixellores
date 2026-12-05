@@ -34,6 +34,15 @@ import type { WorkerEnv } from '../shared/types/env';
 import { resolveJobsEngine } from '../application/jobs/engine-env';
 import { scheduleDueSources } from '../application/ingestion/scheduler';
 import { enqueueFreshSourceItems } from '../application/editorial/enqueue-fresh-items';
+import { FRESH_ITEMS_DRAIN_LIMIT } from '../application/editorial/enqueue-fresh-items';
+import {
+  computeDailyDraftHeadroom,
+  resurrectDeadLetters,
+} from '../application/editorial/resurrect-dead-letters';
+import type {
+  DailyDraftHeadroom,
+  ResurrectDeadLettersReport,
+} from '../application/editorial/resurrect-dead-letters';
 import { bridgeReadyDrafts } from '../application/publishing/auto-publish-bridge';
 import {
   createBotApiPublicationTransport,
@@ -139,6 +148,55 @@ export async function handleScheduled(
     logger.warn('cron.jobs_dispatch_failed', { errorCode: 'internal_error' });
   }
 
+  // ADR-0088 — the shared daily headroom, computed ONCE per tick:
+  // one draft allowance for the whole day, never double-spent.
+  // A failed computation fails closed (the drain keeps its historic
+  // 10/pass behavior and the resurrection is skipped).
+  // NOTE: the executor is created here (moved up from the Slice 9
+  // block below) because the headroom + resurrection run before the
+  // DLQ reconciliation.
+  const executor = createDbExecutor(env.DB!, { logger });
+
+  let dailyHeadroom: DailyDraftHeadroom | undefined;
+  try {
+    dailyHeadroom = await computeDailyDraftHeadroom({ executor, nowMs: Date.now() });
+  } catch {
+    logger.warn('cron.dlq_headroom_failed', { errorCode: 'internal_error' });
+  }
+
+  // ADR-0088 — DLQ resurrection runs BEFORE the DLQ reconciliation
+  // below: a row about to be resurrected never gets a pointless DLQ
+  // notification (its dlq_delivered_at is set by the resurrection
+  // itself).
+  let dlqResurrected: ResurrectDeadLettersReport | undefined;
+  if (resolution.editorialEnabled && dailyHeadroom !== undefined) {
+    try {
+      dlqResurrected = await resurrectDeadLetters({
+        executor,
+        headroom: dailyHeadroom,
+        nowMs: Date.now(),
+        logger,
+      });
+      if (dlqResurrected.scanned > 0 || dlqResurrected.resurrected > 0) {
+        logger.info('cron.dlq_resurrected', {
+          scanned: dlqResurrected.scanned,
+          droppedDeal: dlqResurrected.droppedDeal,
+          droppedEntertainment: dlqResurrected.droppedEntertainment,
+          dedupedNearDup: dlqResurrected.dedupedNearDup,
+          heldNearDup: dlqResurrected.heldNearDup,
+          selected: dlqResurrected.selected,
+          resurrected: dlqResurrected.resurrected,
+          skippedAllowance: dlqResurrected.skippedAllowance,
+          skippedBudget: dlqResurrected.skippedBudget,
+          publishedToday: dlqResurrected.publishedToday,
+          allowanceRemainingAfter: dlqResurrected.allowanceRemainingAfter,
+        });
+      }
+    } catch {
+      logger.warn('cron.dlq_resurrect_failed', { errorCode: 'internal_error' });
+    }
+  }
+
   try {
     const dlq = await resolution.engine.reconcileDeadLetters();
     if (dlq.scanned > 0 || dlq.sendFailures > 0) {
@@ -157,24 +215,35 @@ export async function handleScheduled(
   // step never aborts the others, and no step ever runs inline work the
   // queue/scheduler owns (no feed fetch, no AI call, no handler
   // execution here — only durable enqueue/bridge/scan composition).
-  const executor = createDbExecutor(env.DB!, { logger });
+  // (The executor is created above, before the ADR-0088 headroom.)
 
   // Link 2 — drain fresh items into editorial (EDITORIAL_ENABLED only).
   if (resolution.editorialEnabled) {
     try {
-      const drained = await enqueueFreshSourceItems({
-        executor,
-        engine: resolution.engine,
-        logger,
-      });
-      logger.info('cron.editorial_drained', {
-        scanned: drained.scanned,
-        enqueued: drained.enqueued,
-        alreadyQueued: drained.alreadyQueued,
-        rejected: drained.rejected,
-        filteredOffTopic: drained.filteredOffTopic,
-        conflicts: drained.conflicts,
-      });
+      // ADR-0088 §3: the drain shares the daily draft allowance with
+      // the resurrection above. Skip entirely at 0 remaining.
+      const drainLimit =
+        dlqResurrected === undefined
+          ? undefined
+          : Math.min(FRESH_ITEMS_DRAIN_LIMIT, dlqResurrected.allowanceRemainingAfter);
+      if (drainLimit !== 0) {
+        const drained = await enqueueFreshSourceItems({
+          executor,
+          engine: resolution.engine,
+          limit: drainLimit,
+          logger,
+        });
+        logger.info('cron.editorial_drained', {
+          scanned: drained.scanned,
+          enqueued: drained.enqueued,
+          alreadyQueued: drained.alreadyQueued,
+          rejected: drained.rejected,
+          filteredOffTopic: drained.filteredOffTopic,
+          filteredEntertainment: drained.filteredEntertainment,
+          heldNearDup: drained.heldNearDup,
+          conflicts: drained.conflicts,
+        });
+      }
     } catch {
       logger.warn('cron.editorial_drain_failed', { errorCode: 'internal_error' });
     }

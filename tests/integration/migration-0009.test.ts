@@ -48,21 +48,21 @@ beforeEach(async () => {
   await applyMigrations(db, V8_ONLY);
   // Upgrade to the real append-only plan — on the first run 0009 +
   // 0010 + 0011 + 0012 + 0013 are pending; on later tests this is an idempotent no-op. Either way the
-  // database ends at version 13.
+  // database ends at version 14.
   const upgrade = await applyMigrations(db);
-  expect(upgrade.finalVersion).toBe(13);
+  expect(upgrade.finalVersion).toBe(14);
 });
 
 describe('slice 6 — migration 0009: post-management + near-dup tables (schema 8 → 9)', () => {
-  it('applies 0009 + 0010 + 0011 + 0012 + 0013 as the only pending steps on a fresh schema-v8 database', async () => {
+  it('applies 0009 + 0010 + 0011 + 0012 + 0013 + 0014 as the only pending steps on a fresh schema-v8 database', async () => {
     const rerun = await applyMigrations(db);
     expect(rerun.applied).toEqual([]);
-    expect(rerun.finalVersion).toBe(13);
-    expect(await appliedSchemaVersion()).toBe(13);
+    expect(rerun.finalVersion).toBe(14);
+    expect(await appliedSchemaVersion()).toBe(14);
     const idRow = await executor.first<{ value: string }>({
       sql: `SELECT value FROM schema_metadata WHERE key = 'migration_id'`,
     });
-    expect(idRow?.value).toBe('0013_bridge_gate_progress');
+    expect(idRow?.value).toBe('0014_dlq_resurrection');
   });
 
   it('admits one active pin per message and refuses a second active pin overall', async () => {

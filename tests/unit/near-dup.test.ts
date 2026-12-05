@@ -69,7 +69,50 @@ describe('near-dup similarity (policy nd1)', () => {
   });
 
   it('a high combined score below the title floor holds instead of merging', () => {
-    expect(classifyNearDupScore({ combined: 0.95, title: 0.5, entity: 1 })).toBe('needs_review');
+    expect(
+      classifyNearDupScore({ combined: 0.95, title: 0.5, entity: 1, entityEvidence: true }),
+    ).toBe('needs_review');
+  });
+
+  it('ADR-0088 §4 — a title-only 0.80 template twin HOLDS (never merges)', () => {
+    // Live Dec 5: "Frostrail launches in Early Access on January 21,
+    // 2027" vs "Shadowstone launches in Early Access on January 21,
+    // 2027" — two DIFFERENT games, one template, title 0.80.
+    const score = scoreNearDup({
+      incomingTitle: 'Frostrail launches in Early Access on January 21, 2027',
+      incomingEntityIds: [],
+      candidateTitle: 'Shadowstone launches in Early Access on January 21, 2027',
+      candidateEntityIds: [],
+    });
+    expect(score.entityEvidence).toBe(false);
+    expect(score.title).toBeGreaterThanOrEqual(0.8);
+    expect(classifyNearDupScore(score)).toBe('needs_review');
+  });
+
+  it('ADR-0088 §4 — a title-only 0.95 near-identical title still merges', () => {
+    const score = scoreNearDup({
+      incomingTitle: 'Marvel’s Wolverine update now available, adds new suit',
+      incomingEntityIds: [],
+      candidateTitle: 'Marvel’s Wolverine update now available, adds new suit!',
+      candidateEntityIds: [],
+    });
+    expect(score.entityEvidence).toBe(false);
+    expect(score.title).toBeGreaterThanOrEqual(0.9);
+    expect(classifyNearDupScore(score)).toBe('merged_as_update');
+  });
+
+  it('ADR-0088 §4 — entity evidence keeps the old 0.80 merge rule', () => {
+    // Same titles as the template-twin case would merge IF both sides
+    // carried the SAME entity: the entity component is what separates
+    // "same story" from "same template".
+    const score = scoreNearDup({
+      incomingTitle: 'Frostrail launches in Early Access on January 21, 2027',
+      incomingEntityIds: ['game:frostrail'],
+      candidateTitle: 'Frostrail launches in Early Access on January 21, 2027',
+      candidateEntityIds: ['game:frostrail'],
+    });
+    expect(score.entityEvidence).toBe(true);
+    expect(classifyNearDupScore(score)).toBe('merged_as_update');
   });
 
   it('Persian/Arabic letters and digits fold to the same tokens', () => {

@@ -49,7 +49,16 @@ import type { DbExecutor } from './db-executor';
 import { isAppError } from '../../shared/errors/app-error';
 import type { JobStatus } from '../../domain/jobs/job-types';
 
-/** Full durable row shape (migration 0001 columns + 0003 dlq_delivered_at). */
+/**
+ * Full durable row shape (migration 0001 columns + 0003 dlq_delivered_at).
+ *
+ * Deliberately NOT the 0014 resurrection counters: the generic job paths
+ * (create/claim/read) run against pre-14 fixtures too (lab/legacy/round19
+ * plans), and nothing on those paths reads the counters — the resurrection
+ * feature reads them through its own queries below, which run only on a
+ * migrated (v14) database. Keeping them out of the generic shape keeps
+ * every pre-14 suite green without weakening the feature.
+ */
 export interface JobRow {
   readonly id: string;
   readonly type: string;
@@ -130,6 +139,9 @@ export async function createJob(
   nowMs: number,
 ): Promise<CreateJobResult> {
   try {
+    // No resurrect_count / resurrected_at_ms here on purpose: on v14 the
+    // column DEFAULTs (0 / NULL) insert the same values, and omitting them
+    // keeps job creation working on pre-14 fixtures (see JobRow above).
     await executor.run({
       sql: `INSERT INTO jobs
               (id, type, aggregate_type, aggregate_id, status, priority, run_after,
@@ -605,6 +617,152 @@ export async function markDlqDelivered(
     params: [deliveredAtMs, jobId],
   });
   return result.changes > 0;
+}
+
+/** One dead-lettered prepare-draft job + its stranded source item (ADR-0088 §1). */
+export interface ResurrectableDeadLetterRow {
+  readonly job_id: string;
+  readonly item_id: string;
+  readonly source_id: string;
+  readonly trust_tier: number;
+  readonly title: string;
+  readonly body_excerpt: string | null;
+  readonly published_at_ms: number;
+  readonly resurrect_count: number;
+}
+
+/**
+ * ADR-0088 §1 — the resurrection candidate scan: dead-lettered
+ * `editorial.prepare_draft` jobs (`job_exhausted`) whose item is still
+ * stranded (`queued`) and still fresh (published within `maxAgeMs`),
+ * under the per-row resurrection cap. ONE indexed query (the join rides
+ * `idx_jobs_aggregate`); oldest first = closest to expiry first.
+ * Undated items (`published_at IS NULL`) never qualify — undated news
+ * cannot prove freshness (same fail-closed rule as `draft-freshness`).
+ */
+export async function scanResurrectableDeadLetters(
+  executor: DbExecutor,
+  input: {
+    readonly nowMs: number;
+    readonly maxAgeMs: number;
+    readonly maxResurrections: number;
+    readonly limit: number;
+  },
+): Promise<readonly ResurrectableDeadLetterRow[]> {
+  const limit = Math.max(1, Math.min(25, Math.floor(input.limit)));
+  const result = await executor.query<ResurrectableDeadLetterRow>({
+    sql: `SELECT j.id AS job_id, si.id AS item_id, si.source_id AS source_id,
+                 s.trust_tier AS trust_tier, si.title AS title,
+                 si.body_excerpt AS body_excerpt,
+                 si.published_at AS published_at_ms,
+                 j.resurrect_count AS resurrect_count
+            FROM jobs j
+            JOIN source_items si ON si.id = j.aggregate_id
+            JOIN sources s ON s.id = si.source_id
+           WHERE j.type = 'editorial.prepare_draft'
+             AND j.status = 'dead_letter'
+             AND j.last_error = 'job_exhausted'
+             AND j.resurrect_count < ?
+             AND si.processing_status = 'queued'
+             AND si.published_at IS NOT NULL
+             AND si.published_at > ?
+           ORDER BY si.published_at ASC, si.id ASC
+           LIMIT ?`,
+    params: [input.maxResurrections, input.nowMs - input.maxAgeMs, limit],
+  });
+  return result.rows;
+}
+
+/** One guarded resurrection (ADR-0088 §1): the row + its write-time fence. */
+export interface ResurrectJobInput {
+  readonly jobId: string;
+  readonly itemId: string;
+  /** The observed resurrect_count (the fence: a concurrent writer wins). */
+  readonly resurrectCount: number;
+  /** Staggered run_after (never a burst). */
+  readonly runAfterMs: number;
+  /** Freshness floor re-checked INSIDE the UPDATE (no stale resurrection). */
+  readonly freshAfterMs: number;
+}
+
+/**
+ * ADR-0088 §1 — resurrect a batch of dead-lettered rows in ONE atomic
+ * D1 batch. Each statement is individually fenced (`status='dead_letter'
+ * AND resurrect_count = <observed>` + the freshness EXISTS): a lost
+ * fence or an item that aged out between scan and write is a no-op
+ * (changes = 0), never a resurrected-stale or double-resurrected row.
+ * Payload and idempotency key are NEVER touched. Returns how many rows
+ * actually resurrected. A batch failure rolls everything back (the next
+ * pass retries honestly).
+ */
+export async function resurrectJobs(
+  executor: DbExecutor,
+  input: {
+    readonly jobs: readonly ResurrectJobInput[];
+    readonly nowMs: number;
+  },
+): Promise<number> {
+  if (input.jobs.length === 0) {
+    return 0;
+  }
+  const metas = await executor.batch(
+    input.jobs.map((job) => ({
+      sql: `UPDATE jobs
+              SET status = 'pending', attempts = 0, run_after = ?,
+                  last_error = 'dlq_resurrected', lease_until = NULL,
+                  dlq_delivered_at = ?, resurrect_count = resurrect_count + 1,
+                  resurrected_at_ms = ?, updated_at = ?
+            WHERE id = ? AND status = 'dead_letter' AND resurrect_count = ?
+              AND EXISTS (SELECT 1 FROM source_items
+                           WHERE id = ? AND published_at > ?)`,
+      params: [
+        job.runAfterMs,
+        input.nowMs,
+        input.nowMs,
+        input.nowMs,
+        job.jobId,
+        job.resurrectCount,
+        job.itemId,
+        job.freshAfterMs,
+      ],
+    })),
+  );
+  return metas.reduce((total, meta) => total + (meta.changes ?? 0), 0);
+}
+
+/**
+ * ADR-0088 §3 — prepare-draft jobs the drain created today (Tehran day,
+ * `sinceMs` = `tehranDayStartMs(nowMs)`): one half of the shared daily
+ * draft allowance. COUNT aggregate — one result row, never a content read.
+ */
+export async function countPrepareDraftJobsCreatedToday(
+  executor: DbExecutor,
+  input: { readonly sinceMs: number },
+): Promise<number> {
+  const row = await executor.first<{ n: number }>({
+    sql: `SELECT COUNT(*) AS n FROM jobs
+           WHERE type = 'editorial.prepare_draft' AND created_at >= ?`,
+    params: [input.sinceMs],
+  });
+  return row?.n ?? 0;
+}
+
+/**
+ * ADR-0088 §3 — jobs resurrected today (the allowance's other half):
+ * rows whose `resurrected_at_ms` falls in the current Tehran day.
+ */
+export async function countResurrectedJobsToday(
+  executor: DbExecutor,
+  input: { readonly sinceMs: number },
+): Promise<number> {
+  const row = await executor.first<{ n: number }>({
+    sql: `SELECT COUNT(*) AS n FROM jobs
+           WHERE type = 'editorial.prepare_draft'
+             AND resurrected_at_ms IS NOT NULL
+             AND resurrected_at_ms >= ?`,
+    params: [input.sinceMs],
+  });
+  return row?.n ?? 0;
 }
 
 /** Statuses the dispatch scan may observe (diagnostics/tests only). */

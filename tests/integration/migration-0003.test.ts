@@ -76,15 +76,15 @@ beforeEach(async () => {
 
 describe('migration 0003 (jobs DLQ-delivery reconciliation)', () => {
   it('upgrades a populated schema-v2 database through 0003 (and the appended 0004+0005+0006+0007+0008+0009+0010+0011+0012+0013 candidates)', async () => {
-    // R1.20-R1 + R1.22 + slices 4-9 + ADR-0074: the DEFAULT plan is the LINEAR chain to version 13
-    // (0004 -> 4, 0005 -> 5, 0006 -> 6, 0007 -> 7, 0008 -> 8, 0009 -> 9, 0010 -> 10, 0011 -> 11, 0012 -> 12, 0013 -> 13), so the populated v2
-    // database lands at 13 with the LAST applied id recorded. The 0003 column and index
+    // R1.20-R1 + R1.22 + slices 4-9 + ADR-0074 + ADR-0088: the DEFAULT plan is the LINEAR chain to version 14
+    // (0004 -> 4, 0005 -> 5, 0006 -> 6, 0007 -> 7, 0008 -> 8, 0009 -> 9, 0010 -> 10, 0011 -> 11, 0012 -> 12, 0013 -> 13, 0014 -> 14), so the populated v2
+    // database lands at 14 with the LAST applied id recorded. The 0003 column and index
     // contracts below are unchanged.
-    expect(await appliedSchemaVersion()).toBe(13);
+    expect(await appliedSchemaVersion()).toBe(14);
     const id = await executor.first<{ value: string }>({
       sql: `SELECT value FROM schema_metadata WHERE key = 'migration_id'`,
     });
-    expect(id?.value).toBe('0013_bridge_gate_progress');
+    expect(id?.value).toBe('0014_dlq_resurrection');
   });
 
   it('keeps legacy job rows valid; dlq_delivered_at reads NULL (reconcilable)', async () => {
@@ -119,8 +119,8 @@ describe('migration 0003 (jobs DLQ-delivery reconciliation)', () => {
 
   it('is idempotent (re-applying the full plan is a no-op)', async () => {
     await applyMigrations(db);
-    // R1.20-R1 + R1.22 + slices 4-9 + ADR-0074: the full LINEAR default plan lands at version 13.
-    expect(await appliedSchemaVersion()).toBe(13);
+    // R1.20-R1 + R1.22 + slices 4-9 + ADR-0074 + ADR-0088: the full LINEAR default plan lands at version 14.
+    expect(await appliedSchemaVersion()).toBe(14);
     const rows = await executor.first<{ n: number }>({
       sql: `SELECT COUNT(*) AS n FROM jobs`,
     });
