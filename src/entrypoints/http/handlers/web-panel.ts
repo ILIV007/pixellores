@@ -15,7 +15,9 @@
  *                              manual, providers, debug)
  *   POST /api/admin/*       → mutations (approve/reject/cancel, mode/cap/
  *                              event, pin/unpin/delete/edit, auto-pin,
- *                              retention, provider toggle, admin add/remove)
+ *                              retention, provider toggle, admin add/remove,
+ *                              send-now, force-tick, test-ai, manual
+ *                              trigger/dry-run — ADR-0089)
  *
  * Fail-closed, everywhere:
  * - The `ADMIN_WEB_PANEL_ENABLED` flag is OFF → every route here answers
@@ -152,6 +154,7 @@ function buildService(input: {
   readonly phase2Config: TelegramPhase2Config;
   readonly ownerTelegramId: number;
   readonly adminManageEnabled: boolean;
+  readonly panelEnabled: boolean;
   readonly logger: Logger;
 }): WebPanelService {
   const ai = parseAiConfig(input.env as Readonly<Record<string, unknown>>);
@@ -172,6 +175,13 @@ function buildService(input: {
     clock: systemClock,
     channelChatId: input.phase2Config.targetChannel,
     transport: botApi,
+    // ADR-0089 — the engine seams share this one client (the
+    // publisher's transport, the READY-post sender, the manual PM
+    // report) and the native AI binding (image service + Test AI
+    // probe), exactly as the webhook wires them.
+    botApi,
+    aiBinding: input.env.AI,
+    panelEnabled: input.panelEnabled,
     ownerTelegramId: input.ownerTelegramId,
     adminManageEnabled: input.adminManageEnabled,
     aiFlags: {
@@ -312,6 +322,7 @@ export async function handleWebPanel(
     phase2Config,
     ownerTelegramId,
     adminManageEnabled: reviewConfig.adminManageEnabled,
+    panelEnabled: reviewConfig.panelEnabled,
     logger: ctx.logger,
   });
 
@@ -396,25 +407,69 @@ export async function handleWebPanel(
     return jsonResponse(200, { ok: true }, { 'set-cookie': buildSessionClearCookie() });
   }
 
-  // Honestly disabled (ADR-0081): no engine seam exists yet — the API
-  // says so and the UI shows "Not available". They light up when the
-  // bot v2 PR's §19 seams land; the site calls the same seams.
-  if (
-    method === 'POST' &&
-    ((resource === 'queue' && action === 'send-now') ||
-      (resource === 'schedule' && id === 'force-tick') ||
-      (resource === 'soul' && id === 'test-ai') ||
-      resource === 'manual')
-  ) {
-    const reason =
-      resource === 'queue'
-        ? 'send_now_unavailable'
-        : resource === 'schedule'
-          ? 'force_tick_unavailable'
-          : resource === 'soul'
-            ? 'test_ai_unavailable'
-            : 'manual_trigger_unavailable';
-    return jsonResponse(200, { available: false, reason });
+  // ADR-0089 — the engine actions, wired to the same seams the bot
+  // panel calls (the `{available:false}` block they replace lived
+  // here until the §19 seams landed). No body is read: none of the
+  // four takes parameters beyond the path.
+  if (method === 'POST' && resource === 'queue' && id !== undefined && action === 'send-now') {
+    if (!isValidId(id)) {
+      throw new AppError('bad_request');
+    }
+    const outcome = await service.sendNow({
+      telegramUserId: identity.userId,
+      role: identity.role,
+      publicationId: decodeURIComponent(id),
+    });
+    logMutation('queue.send_now', outcome.kind);
+    return jsonResponse(200, outcome);
+  }
+  if (method === 'POST' && resource === 'schedule' && id === 'force-tick') {
+    const outcome = await service.forceTick({
+      telegramUserId: identity.userId,
+      role: identity.role,
+    });
+    logMutation('schedule.force_tick', outcome.kind);
+    return jsonResponse(200, outcome);
+  }
+  if (method === 'POST' && resource === 'soul' && id === 'test-ai') {
+    const outcome = await service.testAi({
+      telegramUserId: identity.userId,
+      role: identity.role,
+    });
+    logMutation('soul.test_ai', outcome.kind);
+    return jsonResponse(200, outcome);
+  }
+  if (method === 'POST' && resource === 'manual' && id === 'provider' && action !== undefined) {
+    if (!isValidId(action)) {
+      throw new AppError('bad_request');
+    }
+    const outcome = await service.manualProvider({
+      telegramUserId: identity.userId,
+      role: identity.role,
+      sourceId: decodeURIComponent(action),
+    });
+    logMutation('manual.provider', outcome.kind);
+    return jsonResponse(200, outcome);
+  }
+  if (method === 'POST' && resource === 'manual' && id === 'category' && action !== undefined) {
+    if (action.length === 0 || action.length > MAX_CATEGORY_LENGTH) {
+      throw new AppError('bad_request');
+    }
+    const outcome = await service.manualCategory({
+      telegramUserId: identity.userId,
+      role: identity.role,
+      category: decodeURIComponent(action),
+    });
+    logMutation('manual.category', outcome.kind);
+    return jsonResponse(200, outcome);
+  }
+  if (method === 'POST' && resource === 'manual' && id === 'dry-run') {
+    const outcome = await service.manualDryRun({
+      telegramUserId: identity.userId,
+      role: identity.role,
+    });
+    logMutation('manual.dry_run', outcome.kind);
+    return jsonResponse(200, outcome);
   }
 
   if (method === 'POST' && resource === 'drafts' && id !== undefined && action === 'approve') {

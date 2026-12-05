@@ -25,7 +25,8 @@ import type { TelegramLoginData } from '../../src/application/web-panel/telegram
  * flag, the static surface, the Telegram Login auth, the session, every
  * read screen, the mode golden path (flip + audit row + restore), draft
  * approve → outbox → cancel, the provider toggle, the reviewer denial,
- * the honestly-disabled actions, and admin management (read-only while
+ * the engine actions (ADR-0089: Send Now, Force tick, Test AI, Manual
+ * trigger), and admin management (read-only while
  * the flag is off, working while on). The ONLY artificial pieces are
  * the fixture bot token/secret (deliberately NOT token-shaped) and the
  * minted session cookies (the same HMAC the handler verifies).
@@ -43,7 +44,7 @@ const BASE_OVERRIDES: Record<string, unknown> = {
   WEBHOOK_SECRET,
   OWNER_TELEGRAM_ID: String(OWNER_ID),
   TARGET_CHANNEL: '@pixellores',
-  APP_VERSION: '1.51.0',
+  APP_VERSION: '1.52.0',
   APP_COMMIT: '0123456789abcdef0123456789abcdef01234567',
   ENVIRONMENT: 'development',
 };
@@ -492,19 +493,30 @@ describe('web panel permissions and honest gaps', () => {
     expect(missing.body.kind).toBe('not_found');
   });
 
-  it('answers honestly disabled for Send Now, Force tick, Test AI, and Manual trigger', async () => {
+  // ADR-0089 — the four engine actions are wired to the bot v2 seams:
+  // Send Now → publishOne, Force tick → the shared bridge tick,
+  // Test AI → the Workers AI probe, Manual trigger → the bot's
+  // stock-based publish path. On the empty seeded DB every one answers
+  // honestly (no fake success, no `{available:false}` anymore).
+  it('wires Send Now, Force tick, Test AI, and Manual trigger to the engine seams', async () => {
     const cookie = await ownerCookie();
     expect(
       (await call({ method: 'POST', path: '/api/admin/queue/pub:x/send-now', cookie, body: {} }))
         .body,
-    ).toMatchObject({ available: false, reason: 'send_now_unavailable' });
+    ).toMatchObject({ kind: 'not_found' });
     expect(
       (await call({ method: 'POST', path: '/api/admin/schedule/force-tick', cookie, body: {} }))
         .body,
-    ).toMatchObject({ available: false, reason: 'force_tick_unavailable' });
+    ).toMatchObject({
+      kind: 'tick_done',
+      bridged: 0,
+      enqueued: 0,
+      readySent: 0,
+      published: 0,
+    });
     expect(
       (await call({ method: 'POST', path: '/api/admin/soul/test-ai', cookie, body: {} })).body,
-    ).toMatchObject({ available: false, reason: 'test_ai_unavailable' });
+    ).toMatchObject({ kind: 'test_failed', reason: 'no_provider' });
     expect(
       (
         await call({
@@ -514,10 +526,33 @@ describe('web panel permissions and honest gaps', () => {
           body: {},
         })
       ).body,
-    ).toMatchObject({ available: false, reason: 'manual_trigger_unavailable' });
+    ).toMatchObject({ kind: 'manual_no_items' });
+    expect(
+      (await call({ method: 'POST', path: '/api/admin/manual/category/news', cookie, body: {} }))
+        .body,
+    ).toMatchObject({ kind: 'manual_no_drafts' });
     expect(
       (await call({ method: 'POST', path: '/api/admin/manual/dry-run', cookie, body: {} })).body,
-    ).toMatchObject({ available: false, reason: 'manual_trigger_unavailable' });
+    ).toMatchObject({ kind: 'manual_no_drafts' });
+  });
+
+  it('denies the engine actions to a role without publication.publish', async () => {
+    const cookie = await issueAdminSession({
+      userId: REVIEWER_ID,
+      firstName: 'Reviewer',
+      secret: WEBHOOK_SECRET,
+      nowMs: Date.now(),
+    });
+    for (const path of [
+      '/api/admin/queue/pub:x/send-now',
+      '/api/admin/schedule/force-tick',
+      '/api/admin/soul/test-ai',
+      `/api/admin/manual/provider/${SOURCE_ID}`,
+      '/api/admin/manual/category/news',
+      '/api/admin/manual/dry-run',
+    ]) {
+      expect((await call({ method: 'POST', path, cookie, body: {} })).body.kind).toBe('denied');
+    }
   });
 
   it('reports transport_unavailable for pin without a bot token', async () => {

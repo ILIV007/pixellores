@@ -1,6 +1,6 @@
 {
   "name": "pixel",
-  "version": "1.51.0",
+  "version": "1.52.0",
   "private": true,
   "description": "Pixel — Persian-language autonomous Telegram gaming editorial agent for the Pixel lore's channel (@pixellores). Cloudflare Workers foundation.",
   "type": "module",
