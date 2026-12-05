@@ -113,6 +113,21 @@ export const ADMIN_APP_JS = `
     if (res && res.body && res.body.available === false) { toast('Not available'); return true; }
     return false;
   }
+  // ADR-0089 — the Test AI failure reason, in words (the API carries
+  // the stable code only, never raw provider text).
+  function testFailureText(reason) {
+    var map = {
+      no_provider: 'no AI provider',
+      breaker_open: 'AI breaker open',
+      refused: 'AI refused',
+      model_unavailable: 'model unavailable',
+      quota_denied: 'AI quota used',
+      transient: 'AI error',
+      auth_failed: 'AI auth failed',
+      deadline_exceeded: 'AI timed out'
+    };
+    return map[reason] || 'AI error';
+  }
   function denied(res) {
     if (res && res.status === 403) { toast('Not allowed'); return true; }
     return false;
@@ -298,7 +313,7 @@ export const ADMIN_APP_JS = `
 
   function manualHtml(m) {
     var html = '<div class="card"><h2>Manual Post</h2>';
-    html += '<p class="muted">Pick a provider to run its pipeline once. Manual trigger needs the bot engine seam — not available yet.</p>';
+    html += '<p class="muted">Pick a provider to run its pipeline once.</p>';
     html += '<h3>Providers</h3>';
     m.providers.forEach(function (p) {
       html += '<div class="row"><span>' + esc(p.name) + (p.enabled ? '' : ' (off)') + ' · ' + p.readyCount + ' ready</span>' +
@@ -386,9 +401,21 @@ export const ADMIN_APP_JS = `
       if (kind === 'owner_protected') { toast('Owner protected'); return; }
       if (kind === 'no_destination') { toast('No channel'); return; }
       if (kind === 'transport_unavailable') { toast('Bot unavailable'); return; }
-      if (kind === 'enqueue_failed' || kind === 'pin_failed' || kind === 'unpin_failed' || kind === 'delete_failed' || kind === 'edit_failed') { toast('Failed'); return; }
+      if (kind === 'enqueue_failed' || kind === 'pin_failed' || kind === 'unpin_failed' || kind === 'delete_failed' || kind === 'edit_failed' || kind === 'dead_lettered' || kind === 'publish_failed' || kind === 'tick_failed' || kind === 'preview_failed') { toast('Failed'); return; }
       if (kind === 'edit_failed_retryable' || kind === 'no_capture') { toast('Try again'); return; }
-      if (kind === 'no_change' || kind === 'already_approved' || kind === 'already_rejected' || kind === 'already_active' || kind === 'already_disabled' || kind === 'already_pinned' || kind === 'not_pinned') { toast('No change'); render(); return; }
+      if (kind === 'no_change' || kind === 'already_approved' || kind === 'already_rejected' || kind === 'already_active' || kind === 'already_disabled' || kind === 'already_pinned' || kind === 'not_pinned' || kind === 'already_processed') { toast('No change'); render(); return; }
+      // ADR-0089 — the engine actions' own toasts.
+      if (kind === 'published') { toast('Published'); return; }
+      if (kind === 'cap_reached') { toast('Cap reached'); return; }
+      if (kind === 'send_uncertain') { toast('Uncertain — check channel'); return; }
+      if (kind === 'retry_scheduled' || kind === 'manual_queued') { toast('Queued'); return; }
+      if (kind === 'tick_done') { toast('Tick done'); return; }
+      if (kind === 'test_ok') { toast('AI OK'); return; }
+      if (kind === 'test_failed') { toast('AI failed: ' + testFailureText(res.body.reason)); return; }
+      if (kind === 'manual_no_items') { toast('No items'); return; }
+      if (kind === 'manual_no_drafts') { toast('No drafts'); return; }
+      if (kind === 'preview_sent') { toast('Preview sent'); return; }
+      if (kind === 'paused') { toast('Paused'); return; }
       toast(kind === 'applied' ? 'Saved' : 'Done');
       if (done) done(res.body);
       render();

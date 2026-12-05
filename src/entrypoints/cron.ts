@@ -43,24 +43,7 @@ import type {
   DailyDraftHeadroom,
   ResurrectDeadLettersReport,
 } from '../application/editorial/resurrect-dead-letters';
-import { bridgeReadyDrafts } from '../application/publishing/auto-publish-bridge';
-import {
-  createBotApiPublicationTransport,
-  createPublicationScheduler,
-  createStoriesPolicyContextProvider,
-} from '../application/publishing/scheduler';
-import {
-  createReadyPostService,
-  readyPublishedLine,
-} from '../application/admin-panel/ready-post-service';
-import { mintPanelToken } from '../application/admin-panel/panel-tokens';
-import { ADMIN_PANEL_STRINGS } from '../admin/panel-strings';
-import { DEFAULT_ADMIN_UI_LANGUAGE } from '../admin/ui-language';
-import { createAdminUiLanguageStore } from '../adapters/db/admin-ui-language-store';
-import { listPublicationMessages } from '../adapters/db/publication-outbox-store';
-import { composeTelegramHtml, escapeTelegramHtml, telegramBold } from '../admin/telegram-html';
-import { readExplicitPublishMode } from '../adapters/db/publishing-settings-store';
-import { createMediaAssetStore } from '../adapters/db/media-asset-store';
+import { runBridgeTick } from '../application/publishing/bridge-tick';
 import { parseTelegramPhase2Config } from '../shared/config/phase2';
 import { parseAdminReviewConfig } from '../shared/config/phase9';
 import { parseAiConfig } from '../shared/config/phase6';
@@ -70,8 +53,6 @@ import { createBotApiClient } from '../adapters/telegram/bot-api-client';
 import { createConnectorRegistry } from '../connectors/registry';
 import { createDbExecutor } from '../adapters/db/db-executor';
 import { systemClock } from '../shared/time/clock';
-import { tehranTimeHHMM } from '../shared/time/tehran-day';
-import type { PublishMode } from '../domain/publishing/publishing-settings';
 
 export async function handleScheduled(
   controller: ScheduledController,
@@ -249,220 +230,49 @@ export async function handleScheduled(
     }
   }
 
-  // The mode is read ONCE for the bridge + the send gate, and a missing
-  // or corrupt mode row is `paused` (never the panel default `auto` —
-  // see readExplicitPublishMode).
-  let mode: PublishMode = 'paused';
+  // Slice 9 — the autonomous chain, publish half (Links 4/4.5/5):
+  // the SHARED bridge tick (ADR-0089). The site panel's Force tick
+  // calls the same function; the drain above (Link 2) and the DLQ
+  // passes are the cron's own passes, not the bridge tick.
   try {
-    mode = (await readExplicitPublishMode(executor)) ?? 'paused';
-  } catch {
-    logger.warn('cron.publish_mode_unreadable', { errorCode: 'internal_error' });
-    mode = 'paused';
-  }
-
-  // Link 4 — bridge ready drafts into the outbox (mode-gated inside).
-  // The destination is the operator-configured TARGET_CHANNEL, never a
-  // hardcoded fallback: without it the bridge AND the scan below both
-  // skip (an enqueued publication to an unknown destination must never
-  // exist).
-  const destination = phase2TargetChannel(env);
-  if (destination === undefined) {
-    logger.warn('cron.auto_publish_skipped', { reason: 'target_channel_missing' });
-  } else {
-    // ADR-0085 — the publications created THIS pass, for the READY-post
-    // sender below (Link 4.5): only this pass's rows are previewed, once.
-    let bridgedPublications: readonly {
-      readonly publicationId: string;
-      readonly draftId: string;
-    }[] = [];
-    try {
-      const bridged = await bridgeReadyDrafts({
-        executor,
-        destination,
-        mode,
-        nowMs: Date.now(),
-        // ADR-0070: the rewrite seam — threaded from the resolved
-        // engine flag (Link 4 runs after resolveJobsEngine, so the
-        // per-invocation flag is already parsed and fail-closed).
-        rewriteRequired: resolution.rewriteEnabled,
-        logger,
-      });
-      if (bridged.kind === 'bridged') {
-        bridgedPublications = bridged.enqueuedPublications;
-        logger.info('cron.auto_publish_bridged', {
-          scanned: bridged.scanned,
-          approved: bridged.approved,
-          enqueued: bridged.enqueued,
-          duplicates: bridged.duplicates,
-          requiresReview: bridged.requiresReview,
-          refused: bridged.refused,
-          reevaluated: bridged.reevaluated,
-          reevaluationSkipped: bridged.reevaluationSkipped,
-          deferredGuideLane: bridged.deferredGuideLane,
-          deferredCategoryCap: bridged.deferredCategoryCap,
-          deferredRewrite: bridged.deferredRewrite,
-          failedRewrite: bridged.failedRewrite,
-          rejectedOffTopic: bridged.rejectedOffTopic,
-          retiredGate: bridged.retiredGate,
-          rejected: bridged.rejected,
-        });
-      } else {
-        logger.debug('cron.auto_publish_skipped', { reason: bridged.reason });
-      }
-    } catch {
-      logger.warn('cron.auto_publish_bridge_failed', { errorCode: 'internal_error' });
-    }
-
-    // Link 4.5 (ADR-0085) — the READY-post sender: every publication the
-    // bridge created THIS pass is previewed to the owner's PV (rendered
-    // draft + Send Now / Cancel) BEFORE the scan below publishes it.
-    // At-most-once, no retry, no new tables; a failed preview is a
-    // logged warn — the publication still publishes on the scan. Gated
-    // on the panel flag (the preview exists only for the panel's owner);
-    // in approval mode the bridge enqueues nothing, so this is a no-op
-    // there by construction.
-    if (bridgedPublications.length > 0) {
-      try {
-        const panelEnabled = parseAdminReviewConfig(env as Readonly<Record<string, unknown>>).config
-          .panelEnabled;
-        const phase2 = parseTelegramPhase2Config(env as Readonly<Record<string, unknown>>);
-        const ownerTelegramId = phase2.config?.ownerTelegramId;
-        const botToken = phase2BotToken(env);
-        if (panelEnabled && ownerTelegramId !== undefined && botToken !== undefined) {
-          const botApi = createBotApiClient({ botToken, logger });
-          const preference =
-            await createAdminUiLanguageStore(executor).findPreference(ownerTelegramId);
-          const strings = ADMIN_PANEL_STRINGS[preference?.language ?? DEFAULT_ADMIN_UI_LANGUAGE];
-          const readyPost = createReadyPostService({
-            executor,
-            ownerChatId: ownerTelegramId,
-            ownerTelegramId,
-            botApi,
-            logger,
-            mintToken: (input) => mintPanelToken(executor, ownerTelegramId, input),
-          });
-          let sent = 0;
-          for (const row of bridgedPublications) {
-            const outcome = await readyPost.sendReadyPost({
-              publicationId: row.publicationId,
-              mode: mode === 'approval' ? 'approval' : 'auto',
-              strings,
-              nowMs: Date.now(),
-            });
-            if (outcome.kind === 'sent') sent += 1;
-          }
-          logger.info('cron.ready_posts_sent', {
-            attempted: bridgedPublications.length,
-            sent,
-          });
-        }
-      } catch {
-        logger.warn('cron.ready_posts_failed', { errorCode: 'internal_error' });
-      }
-    }
-  }
-
-  // Link 5 — scan due publications (the scheduler's own send gate is
-  // resolved from the SAME mode; the transport is the REAL Bot API
-  // client — the same instance shape the webhook wires — and NO send
-  // happens while the mode is not auto/safe-auto).
-  try {
+    const destination = phase2TargetChannel(env);
     const botToken = phase2BotToken(env);
-    if (destination === undefined) {
-      logger.warn('cron.publication_scan_skipped', { reason: 'target_channel_missing' });
-    } else {
-      const botApi = botToken !== undefined ? createBotApiClient({ botToken, logger }) : undefined;
-      // ADR-0072: the image service is constructed ONLY while the
-      // AI_IMAGE_ENABLED flag is on AND the Workers AI binding is
-      // present; otherwise the scheduler dep stays undefined and
-      // no-photo posts go out as text exactly as before. The service
-      // itself re-checks the flag (defense in depth: a wired service
-      // never implies a live generation).
-      const aiImageFlags = parseAiConfig(env as Readonly<Record<string, unknown>>);
-      const imageGeneration =
-        aiImageFlags.config.AI_IMAGE_ENABLED && env.AI !== undefined
-          ? createImageGenerationService({
-              executor,
-              clock: systemClock,
-              logger,
-              port: createWorkersAiImageAdapter(env.AI),
-              config: { imageEnabled: true, bindingPresent: true },
-            })
-          : undefined;
-      const scheduler = createPublicationScheduler({
-        executor,
-        destination,
-        transport: botApi === undefined ? undefined : createBotApiPublicationTransport(botApi),
-        // ADR-0068 + ADR-0071: the ledger for the photo paths (the
-        // DURABLE-album media seam stays unwired here — the ledger may
-        // exist alone; the editorial album rides the channel transport
-        // above, not the media seam).
-        mediaAssets: createMediaAssetStore(executor),
-        // ADR-0072: the image-generation service (undefined while the
-        // flag is off or the binding is absent — the scheduler then
-        // has no generated fallback). ADR-0086 §5: with the media seam
-        // wired (above), a photo-less post is NEVER sent as text — it
-        // retries in 10 minutes (`photo_missing`) until its attempt
-        // budget is spent.
-        imageGeneration,
-        sendGate: { enabled: mode === 'auto' || mode === 'safe-auto' },
-        contextProvider: createStoriesPolicyContextProvider(executor),
-        clock: systemClock,
-        logger,
-      });
-      const report = await scheduler.scanDuePublications();
-      logger.info('cron.publications_scanned', {
-        gateEnabled: report.gateEnabled,
-        decisionOnly: report.decisionOnly,
-        misconfigured: report.misconfigured,
-        dueCount: report.dueCount,
-        processed: report.processed,
-        reclaimed: report.reclaimed,
-        uncertainParked: report.uncertainParked,
-        uncertaintyHealed: report.uncertaintyHealed,
-      });
-      // ADR-0085 §7 — the tick publish report: one compact `✅ Published`
-      // message to the owner's PV per row THIS scan actually sent (heals
-      // excluded — they were already published earlier). Best-effort:
-      // a failed report never fails the scan. Gated on the panel flag.
-      try {
-        const panelEnabled = parseAdminReviewConfig(env as Readonly<Record<string, unknown>>).config
-          .panelEnabled;
-        const phase2 = parseTelegramPhase2Config(env as Readonly<Record<string, unknown>>);
-        const ownerTelegramId = phase2.config?.ownerTelegramId;
-        const sentDetails = report.details.filter((detail) => detail.outcome === 'sent');
-        if (panelEnabled && ownerTelegramId !== undefined && sentDetails.length > 0) {
-          const preference =
-            await createAdminUiLanguageStore(executor).findPreference(ownerTelegramId);
-          const strings = ADMIN_PANEL_STRINGS[preference?.language ?? DEFAULT_ADMIN_UI_LANGUAGE];
-          for (const detail of sentDetails) {
-            const messages = await listPublicationMessages(executor, detail.publicationId);
-            const messageId = messages[0]?.message_id;
-            const line =
-              messageId === undefined
-                ? `${tehranTimeHHMM(report.scannedAtMs)} · ${detail.publicationId}`
-                : readyPublishedLine(strings, {
-                    nowMs: report.scannedAtMs,
-                    messageId,
-                    publicationId: detail.publicationId,
-                  });
-            if (botApi !== undefined) {
-              await botApi.sendMessage({
-                chatId: ownerTelegramId,
-                text: composeTelegramHtml([
-                  telegramBold(strings.readyPublishedTitle),
-                  escapeTelegramHtml(line),
-                ]),
-              });
-            }
-          }
-        }
-      } catch {
-        logger.warn('cron.publish_reports_failed', { errorCode: 'internal_error' });
-      }
-    }
+    const botApi = botToken !== undefined ? createBotApiClient({ botToken, logger }) : undefined;
+    const panelEnabled = parseAdminReviewConfig(env as Readonly<Record<string, unknown>>).config
+      .panelEnabled;
+    const ownerTelegramId = parseTelegramPhase2Config(env as Readonly<Record<string, unknown>>)
+      .config?.ownerTelegramId;
+    // ADR-0072: the image service is constructed ONLY while the
+    // AI_IMAGE_ENABLED flag is on AND the Workers AI binding is
+    // present; otherwise the scheduler dep stays undefined.
+    const aiImageFlags = parseAiConfig(env as Readonly<Record<string, unknown>>);
+    const imageGeneration =
+      aiImageFlags.config.AI_IMAGE_ENABLED && env.AI !== undefined
+        ? createImageGenerationService({
+            executor,
+            clock: systemClock,
+            logger,
+            port: createWorkersAiImageAdapter(env.AI),
+            config: { imageEnabled: true, bindingPresent: true },
+          })
+        : undefined;
+    await runBridgeTick({
+      executor,
+      destination,
+      rewriteEnabled: resolution.rewriteEnabled,
+      panelEnabled,
+      ownerTelegramId,
+      botApi,
+      imageGeneration,
+      clock: systemClock,
+      logger,
+      source: 'cron',
+    });
   } catch {
-    logger.warn('cron.publication_scan_failed', { errorCode: 'internal_error' });
+    // The tick is independently fail-closed per step and never throws
+    // by contract; this is the last-resort guard so a tick failure
+    // can never abort the pass.
+    logger.warn('cron.bridge_tick_failed', { errorCode: 'internal_error' });
   }
 }
 

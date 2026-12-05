@@ -25,24 +25,35 @@
  *   `verdict` / `gameName` are read when present (the PR-B renderer
  *   fields); on main today they are absent, and the preview says so
  *   honestly instead of deriving them.
- * - Honestly-disabled actions (Send Now, Manual trigger, Force tick,
- *   Test AI) are NOT methods here — there is no engine seam to call.
- *   The handler answers `{available:false}` for them directly.
+ * - The four engine actions (Send Now, Manual trigger, Force tick,
+ *   Test AI) call the SAME seams the bot panel calls (ADR-0089):
+ *   the scheduler's `publishOne` (Send Now + Manual publish), the
+ *   stock-based manual composition (approve + `pub:manual:` enqueue +
+ *   `publishOne` / READY preview), the shared `runBridgeTick`
+ *   (Force tick), and the `runTestAiProbe` probe (Test AI). The
+ *   publisher / ready-post service / image service are built exactly
+ *   as the webhook builds them; `sendGate` stays `{enabled:false}`
+ *   for the publisher (publishOne only, never the scan).
  */
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import type { Clock } from '../../shared/time/clock';
 import type { Logger } from '../../observability/logger';
+import { createLogger } from '../../observability/logger';
 import { roleHasPermission, type AdminRole } from '../../admin/roles';
 import {
   countDraftsByStatus,
   countEditorialTotals,
   countAiRunsByProvider,
   countReadyDraftsByContentType,
+  findOldestReadyDraftByContentType,
+  findOldestReadyDraftBySource,
+  findStorySourceForManual,
   getDraftById,
   listReadyDrafts,
   type AiRunsByProviderRow,
   type DraftStatusCounts,
   type EditorialTotals,
+  type ReadyDraftRow,
 } from '../../adapters/db/editorial-store';
 import {
   approveDraftForHumanPublication,
@@ -52,6 +63,7 @@ import {
   cancelPublicationById,
   countPublicationsByStatus,
   enqueuePublication,
+  findPublicationById,
   listCancellablePublications,
   type PublicationStatusCounts,
 } from '../../adapters/db/publication-outbox-store';
@@ -87,12 +99,37 @@ import {
   type PostManagementTransport,
 } from '../publishing/post-management-service';
 import {
+  createBotApiPublicationTransport,
+  createPublicationScheduler,
+  createStoriesPolicyContextProvider,
+  type PublicationScheduler,
+} from '../publishing/scheduler';
+import { createMediaAssetStore } from '../../adapters/db/media-asset-store';
+import { createWorkersAiImageAdapter } from '../../adapters/ai/image/workers-ai-image-adapter';
+import { createImageGenerationService } from '../ai/image-generation-service';
+import { createReadyPostService } from '../admin-panel/ready-post-service';
+import { mintPanelToken } from '../admin-panel/panel-tokens';
+import { ADMIN_PANEL_STRINGS } from '../../admin/panel-strings';
+import { DEFAULT_ADMIN_UI_LANGUAGE } from '../../admin/ui-language';
+import { createAdminUiLanguageStore } from '../../adapters/db/admin-ui-language-store';
+import { composeTelegramHtml, escapeTelegramHtml, telegramBold } from '../../admin/telegram-html';
+import {
+  runBridgeTick,
+  type BridgeTickDeps,
+  type BridgeTickReport,
+} from '../publishing/bridge-tick';
+import { runTestAiProbe, type TestAiProbeDeps, type TestAiProbeResult } from '../ai/test-ai-probe';
+import type {
+  TelegramBotApiClient,
+  TelegramRichTextClient,
+} from '../../adapters/telegram/bot-api-client';
+import {
   effectiveDailyCap,
   isPublishMode,
   type PublishMode,
 } from '../../domain/publishing/publishing-settings';
 import type { ChannelPostRefType, RetentionRule } from '../../domain/publishing/post-management';
-import { msUntilNextTehranMidnight } from '../../shared/time/tehran-day';
+import { msUntilNextTehranMidnight, tehranTimeHHMM } from '../../shared/time/tehran-day';
 import { randomToken } from '../../domain/admin-post/fingerprint';
 
 /** The bridge tick cadence (wrangler.jsonc triggers: every 5 minutes). */
@@ -128,6 +165,23 @@ export interface WebPanelServiceDeps {
   /** The Bot API transport. Absent (no BOT_TOKEN) = pin/unpin/delete/
    *  edit honestly report `transport_unavailable`. */
   readonly transport?: PostManagementTransport;
+  /** The full Bot API client (plain + rich sends) — the publisher's
+   *  transport, the READY-post sender, and the manual PM report all
+   *  use this one instance, the same shape the webhook wires. Absent
+   *  = the publish actions honestly report `transport_unavailable`. */
+  readonly botApi?: TelegramBotApiClient & TelegramRichTextClient;
+  /** The native Workers AI binding. Absent = the image service stays
+   *  unwired and the Test AI probe reports `no_provider`. */
+  readonly aiBinding?: Ai;
+  /** The BOT panel flag (`ADMIN_PANEL_ENABLED`) — the tick's READY
+   *  previews and `✅ Published` reports exist only for the panel's
+   *  owner, exactly as the cron gates them. */
+  readonly panelEnabled: boolean;
+  /** Injectable engine seams (tests only — production passes nothing
+   *  and gets the real seams built from `botApi` / the binding). */
+  readonly publisher?: PublicationScheduler;
+  readonly bridgeTick?: (input: BridgeTickDeps) => Promise<BridgeTickReport>;
+  readonly testAi?: (input: TestAiProbeDeps) => Promise<TestAiProbeResult>;
   /** The bootstrap owner id (server config) — the owner-protection
    *  guard for admin deactivation lives here, not in the store. */
   readonly ownerTelegramId: number;
@@ -289,6 +343,70 @@ export type RejectDraftOutcome =
   | { readonly kind: 'draft_not_found' }
   | { readonly kind: 'not_ready' };
 
+/** The `publishOne` outcome mapped to a web-panel kind (the bot's
+ *  `publishFailureToast` mapping, as data instead of a toast). */
+export type SendNowOutcome =
+  | { readonly kind: 'published'; readonly channelMessageId?: number }
+  | { readonly kind: 'cap_reached' }
+  | { readonly kind: 'send_uncertain' }
+  | { readonly kind: 'retry_scheduled' }
+  | { readonly kind: 'already_processed' }
+  | { readonly kind: 'dead_lettered' }
+  | { readonly kind: 'publish_failed' }
+  | { readonly kind: 'transport_unavailable' }
+  | { readonly kind: 'no_destination' }
+  | { readonly kind: 'not_found' }
+  | { readonly kind: 'denied' };
+
+export type ManualTriggerOutcome =
+  | {
+      readonly kind: 'published';
+      readonly channelMessageId?: number;
+      readonly publicationId: string;
+      readonly sourceName: string;
+    }
+  | { readonly kind: 'manual_queued'; readonly publicationId: string }
+  | { readonly kind: 'manual_no_items' }
+  | { readonly kind: 'manual_no_drafts' }
+  | { readonly kind: 'paused' }
+  | { readonly kind: 'not_ready' }
+  | { readonly kind: 'not_found' }
+  | { readonly kind: 'enqueue_failed' }
+  | { readonly kind: 'cap_reached' }
+  | { readonly kind: 'send_uncertain' }
+  | { readonly kind: 'retry_scheduled' }
+  | { readonly kind: 'already_processed' }
+  | { readonly kind: 'dead_lettered' }
+  | { readonly kind: 'publish_failed' }
+  | { readonly kind: 'transport_unavailable' }
+  | { readonly kind: 'no_destination' }
+  | { readonly kind: 'denied' };
+
+export type ManualDryRunOutcome =
+  | { readonly kind: 'preview_sent'; readonly draftId: string }
+  | { readonly kind: 'preview_failed' }
+  | { readonly kind: 'manual_no_drafts' }
+  | { readonly kind: 'transport_unavailable' }
+  | { readonly kind: 'denied' };
+
+export type ForceTickOutcome =
+  | {
+      readonly kind: 'tick_done';
+      readonly bridged: number;
+      readonly enqueued: number;
+      readonly readySent: number;
+      readonly published: number;
+      readonly gateEnabled: boolean;
+    }
+  | { readonly kind: 'tick_failed' }
+  | { readonly kind: 'no_destination' }
+  | { readonly kind: 'denied' };
+
+/** Test AI answers with the probe's own outcome (ADR-0089) — or
+ *  `denied` for a role without `publication.publish` (the probe
+ *  spends AI budget, so a reviewer must not trigger it). */
+export type TestAiOutcome = TestAiProbeResult | { readonly kind: 'denied' };
+
 export type CancelPublicationOutcome =
   | { readonly kind: 'applied'; readonly priorStatus: string }
   | { readonly kind: 'denied' }
@@ -352,6 +470,34 @@ export interface WebPanelService {
     readonly role: AdminRole;
     readonly publicationId: string;
   }): Promise<CancelPublicationOutcome>;
+  /** ADR-0089 — the four engine actions, same seams as the bot panel. */
+  sendNow(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly publicationId: string;
+  }): Promise<SendNowOutcome>;
+  manualProvider(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly sourceId: string;
+  }): Promise<ManualTriggerOutcome>;
+  manualCategory(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly category: string;
+  }): Promise<ManualTriggerOutcome>;
+  manualDryRun(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+  }): Promise<ManualDryRunOutcome>;
+  forceTick(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+  }): Promise<ForceTickOutcome>;
+  testAi(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+  }): Promise<TestAiOutcome>;
   clearQueue(input: {
     readonly telegramUserId: number;
     readonly role: AdminRole;
@@ -586,11 +732,22 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
     clock,
     channelChatId,
     transport,
+    botApi,
+    aiBinding,
+    panelEnabled,
     ownerTelegramId,
     adminManageEnabled,
     aiFlags,
     buildInfo,
+    publisher: injectedPublisher,
+    bridgeTick: injectedBridgeTick,
+    testAi: injectedTestAi,
   } = deps;
+
+  // The scheduler / ready-post service / bridge tick take a
+  // non-optional Logger; the handler always passes one, and direct
+  // test constructions fall back to the module logger.
+  const logger = deps.logger ?? createLogger({ base: { evt: 'webpanel' } });
 
   // The post-management service is built exactly as the webhook builds
   // it (same transport, same channel) — pin/unpin/delete/edit/auto-pin/
@@ -618,6 +775,292 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
     return {
       enabled: providers.filter((provider) => provider.enabled).length,
       total: providers.length,
+    };
+  }
+
+  // --- ADR-0089 engine seams (the bot panel's publish path) -----------
+
+  /** The image service, built exactly as the webhook builds it (only
+   *  while the flag is on AND the binding is present). */
+  function buildImageGeneration() {
+    return aiFlags.imageEnabled && aiBinding !== undefined
+      ? createImageGenerationService({
+          executor,
+          clock,
+          logger,
+          port: createWorkersAiImageAdapter(aiBinding),
+          config: { imageEnabled: true, bindingPresent: true },
+        })
+      : undefined;
+  }
+
+  /** The scheduler's `publishOne` handle (ADR-0085): the SAME factory
+   *  the cron tick and the webhook use, the SAME transport adapter,
+   *  the SAME media ledger. `sendGate` stays `{enabled:false}` —
+   *  publishOne only; the scan never runs from the panel. Undefined
+   *  while the panel gate is off in the webhook sense: no bot client
+   *  or no channel means publishing is honestly unavailable. */
+  function buildPublisher(): PublicationScheduler | undefined {
+    if (injectedPublisher !== undefined) {
+      return injectedPublisher;
+    }
+    if (botApi === undefined || channelChatId === undefined) {
+      return undefined;
+    }
+    return createPublicationScheduler({
+      executor,
+      destination: String(channelChatId),
+      transport: createBotApiPublicationTransport(botApi),
+      mediaAssets: createMediaAssetStore(executor),
+      imageGeneration: buildImageGeneration(),
+      sendGate: { enabled: false },
+      contextProvider: createStoriesPolicyContextProvider(executor),
+      clock,
+      logger,
+    });
+  }
+
+  /** The READY-post sender (ADR-0085), built exactly as the webhook
+   *  builds it — the token minter is the panel's own. Undefined
+   *  without a Bot API client. */
+  function buildReadyPost() {
+    if (botApi === undefined) {
+      return undefined;
+    }
+    return createReadyPostService({
+      executor,
+      ownerChatId: ownerTelegramId,
+      ownerTelegramId,
+      botApi,
+      logger,
+      mintToken: (input) => mintPanelToken(executor, ownerTelegramId, input),
+    });
+  }
+
+  /** The owner's stored panel language (the cron reads it the same
+   *  way) — the READY post and the manual report speak it. */
+  async function panelStrings() {
+    const preference = await createAdminUiLanguageStore(executor).findPreference(ownerTelegramId);
+    return ADMIN_PANEL_STRINGS[preference?.language ?? DEFAULT_ADMIN_UI_LANGUAGE];
+  }
+
+  /** The bot's `publishFailureToast` mapping, as a web-panel kind. */
+  function mapPublishOneOutcome(detail: {
+    readonly outcome: string;
+  }): Extract<
+    SendNowOutcome,
+    | { kind: 'published' }
+    | { kind: 'cap_reached' }
+    | { kind: 'send_uncertain' }
+    | { kind: 'retry_scheduled' }
+    | { kind: 'already_processed' }
+    | { kind: 'dead_lettered' }
+    | { kind: 'publish_failed' }
+  > {
+    switch (detail.outcome) {
+      case 'sent':
+      case 'healed_from_evidence':
+        return { kind: 'published' };
+      case 'deferred_policy':
+        return { kind: 'cap_reached' };
+      case 'failed_unconfirmed':
+        return { kind: 'send_uncertain' };
+      case 'retry_scheduled':
+        return { kind: 'retry_scheduled' };
+      case 'not_claimable':
+      case 'fence_rejected':
+        return { kind: 'already_processed' };
+      case 'dead_lettered':
+        return { kind: 'dead_lettered' };
+      default:
+        return { kind: 'publish_failed' };
+    }
+  }
+
+  /** `snake_case` content type → Title Case display label (the bot
+   *  panel's helper, same four lines — the report's category line). */
+  function displayContentType(contentType: string): string {
+    return contentType
+      .split('_')
+      .map((word) => (word.length === 0 ? word : word[0]!.toUpperCase() + word.slice(1)))
+      .join(' ');
+  }
+
+  /**
+   * The shared approve + enqueue (the bot panel's `approveAndEnqueue`,
+   * step for step): the fenced human transition, then the outbox
+   * enqueue through the existing engine path. The `prefix` is the
+   * only difference between the draft Approve flow (`pub:human`) and
+   * the Manual trigger (`pub:manual`). Idempotent: a draft that is
+   * already `approved` retries the enqueue alone.
+   */
+  async function approveAndEnqueue(input: {
+    readonly draftId: string;
+    readonly actorId: number;
+    readonly prefix: 'pub:human' | 'pub:manual';
+    readonly nowMs: number;
+  }): Promise<
+    | {
+        readonly kind: 'ok';
+        readonly publicationId: string;
+        readonly approvalMode: 'approval' | 'safe_auto' | 'auto';
+        readonly alreadyApproved: boolean;
+      }
+    | {
+        readonly kind: 'error';
+        readonly reason: 'paused' | 'no_destination' | 'not_found' | 'not_ready' | 'enqueue_failed';
+      }
+  > {
+    const settings = await readPublishingSettings(executor);
+    if (settings.mode === 'paused') {
+      return { kind: 'error', reason: 'paused' };
+    }
+    if (channelChatId === undefined) {
+      return { kind: 'error', reason: 'no_destination' };
+    }
+    const approval = await approveDraftForHumanPublication(executor, {
+      draftId: input.draftId,
+      actorId: input.actorId,
+      nowMs: input.nowMs,
+    });
+    if (approval.kind === 'draft_not_found') {
+      return { kind: 'error', reason: 'not_found' };
+    }
+    if (approval.kind === 'not_ready') {
+      return { kind: 'error', reason: 'not_ready' };
+    }
+    const soulVersion = await getCurrentSoulVersion(executor);
+    const approvalMode =
+      settings.mode === 'approval'
+        ? 'approval'
+        : settings.mode === 'safe-auto'
+          ? 'safe_auto'
+          : 'auto';
+    const outcome = await enqueuePublication(executor, {
+      publicationId: `${input.prefix}:${input.draftId}`,
+      draftId: input.draftId,
+      destination: String(channelChatId),
+      priorityScore: HUMAN_PUBLISH_PRIORITY_SCORE,
+      approvalMode,
+      nowMs: input.nowMs,
+      soulVersion,
+    });
+    if (outcome.kind === 'created' || outcome.kind === 'duplicate') {
+      return {
+        kind: 'ok',
+        publicationId: `${input.prefix}:${input.draftId}`,
+        approvalMode,
+        alreadyApproved: approval.kind === 'already_approved',
+      };
+    }
+    // The draft stays `approved` — the next Approve tap retries the
+    // enqueue alone (the transition absorbs as already_approved).
+    return { kind: 'error', reason: 'enqueue_failed' };
+  }
+
+  /**
+   * The Manual trigger's publish step (the bot's `manualTrigger`
+   * tail): in approval mode the READY preview goes to the owner's PV
+   * and the publication waits; otherwise `publishOne` sends it now
+   * (or queues it for the tick when no publisher exists). On a send,
+   * the `MANUAL PUBLISH` report goes to the owner's PV, best-effort —
+   * a failed report never fails the publish.
+   */
+  async function publishManualDraft(input: {
+    readonly telegramUserId: number;
+    readonly draft: ReadyDraftRow;
+    readonly sourceId?: string;
+    readonly sourceNameHint?: string;
+    readonly nowMs: number;
+  }): Promise<ManualTriggerOutcome> {
+    const strings = await panelStrings();
+    const approved = await approveAndEnqueue({
+      draftId: input.draft.id,
+      actorId: input.telegramUserId,
+      prefix: 'pub:manual',
+      nowMs: input.nowMs,
+    });
+    if (approved.kind === 'error') {
+      switch (approved.reason) {
+        case 'paused':
+          return { kind: 'paused' };
+        case 'no_destination':
+          return { kind: 'no_destination' };
+        case 'not_found':
+          return { kind: 'not_found' };
+        case 'not_ready':
+          return { kind: 'not_ready' };
+        case 'enqueue_failed':
+          return { kind: 'enqueue_failed' };
+      }
+    }
+    if (approved.approvalMode === 'approval') {
+      // The READY post IS the approval preview; the queue screen is
+      // the fallback when no Bot API client exists to send it.
+      const readyPost = buildReadyPost();
+      if (readyPost !== undefined) {
+        await readyPost.sendReadyPost({
+          publicationId: approved.publicationId,
+          mode: 'approval',
+          strings,
+          nowMs: input.nowMs,
+        });
+      }
+      return { kind: 'manual_queued', publicationId: approved.publicationId };
+    }
+    const publisher = buildPublisher();
+    if (publisher === undefined) {
+      return { kind: 'manual_queued', publicationId: approved.publicationId };
+    }
+    const published = await publisher.publishOne({ publicationId: approved.publicationId });
+    const mapped = mapPublishOneOutcome(published.detail);
+    if (mapped.kind !== 'published') {
+      if (mapped.kind === 'retry_scheduled') {
+        return { kind: 'manual_queued', publicationId: approved.publicationId };
+      }
+      return mapped;
+    }
+    const info = await findStorySourceForManual(executor, {
+      storyId: input.draft.story_id,
+      ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
+    });
+    const headline = parseDraftDocument(input.draft.document_json).headline ?? input.draft.id;
+    // The report names the source; a sourceless story falls back to
+    // its content-type label so the title never reads '—'.
+    const sourceName =
+      input.sourceNameHint ??
+      info?.sourceName ??
+      (info === null ? '—' : displayContentType(info.contentType));
+    if (botApi !== undefined) {
+      try {
+        await botApi.sendMessage({
+          chatId: ownerTelegramId,
+          text: composeTelegramHtml([
+            telegramBold(strings.manualReportTitle(sourceName)),
+            escapeTelegramHtml(
+              `${strings.manualReportCategoryLabel} ${info === null ? '—' : displayContentType(info.contentType)}`,
+            ),
+            escapeTelegramHtml(`${strings.manualReportSourceLabel} ${sourceName}`),
+            escapeTelegramHtml(
+              `${strings.manualReportMessageLabel} ${published.channelMessageId === undefined ? '—' : `#${published.channelMessageId}`}`,
+            ),
+            escapeTelegramHtml(`${strings.manualReportContentLabel} ${info?.sourceItemId ?? '—'}`),
+            escapeTelegramHtml(`${strings.manualReportUrlLabel} ${info?.canonicalUrl ?? '—'}`),
+            escapeTelegramHtml(`${strings.manualReportHeadlineLabel} ${headline}`),
+            escapeTelegramHtml(
+              `${strings.manualReportPublishedLabel} ${tehranTimeHHMM(input.nowMs)}`,
+            ),
+          ]),
+        });
+      } catch {
+        deps.logger?.warn('webpanel.manual_report_failed', { errorCode: 'internal_error' });
+      }
+    }
+    return {
+      kind: 'published',
+      channelMessageId: published.channelMessageId,
+      publicationId: approved.publicationId,
+      sourceName,
     };
   }
 
@@ -778,6 +1221,166 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
         actorId: String(input.telegramUserId),
         nowMs: clock.now(),
       });
+    },
+
+    /**
+     * ADR-0089 — Send Now: the scheduler's `publishOne` (the same
+     * claim-protected path the bridge tick and the bot's READY Send
+     * Now use). A double-tap or a racing tick cannot double-send —
+     * the claim fence is the guard either way.
+     */
+    async sendNow(input): Promise<SendNowOutcome> {
+      if (!roleHasPermission(input.role, 'publication.publish')) {
+        return { kind: 'denied' };
+      }
+      if (channelChatId === undefined) {
+        return { kind: 'no_destination' };
+      }
+      const publisher = buildPublisher();
+      if (publisher === undefined) {
+        return { kind: 'transport_unavailable' };
+      }
+      const publication = await findPublicationById(executor, input.publicationId);
+      if (publication === null) {
+        return { kind: 'not_found' };
+      }
+      if (
+        publication.status === 'published' ||
+        publication.status === 'claimed' ||
+        publication.status === 'publishing' ||
+        publication.status === 'cancelled' ||
+        publication.status === 'dead_letter' ||
+        publication.status === 'superseded'
+      ) {
+        return { kind: 'already_processed' };
+      }
+      const published = await publisher.publishOne({ publicationId: input.publicationId });
+      const mapped = mapPublishOneOutcome(published.detail);
+      if (mapped.kind === 'published') {
+        return { kind: 'published', channelMessageId: published.channelMessageId };
+      }
+      return mapped;
+    },
+
+    /**
+     * ADR-0089 — Manual trigger, By Provider: the bot's stock-based
+     * path (oldest ready draft attributed to the source → approve +
+     * `pub:manual:` enqueue → publish now / READY preview).
+     */
+    async manualProvider(input): Promise<ManualTriggerOutcome> {
+      if (!roleHasPermission(input.role, 'publication.publish')) {
+        return { kind: 'denied' };
+      }
+      const providers = await listProvidersWithHealth(executor);
+      const provider = providers.find((row) => row.id === input.sourceId);
+      const draft = await findOldestReadyDraftBySource(executor, { sourceId: input.sourceId });
+      if (draft === null) {
+        return { kind: 'manual_no_items' };
+      }
+      return publishManualDraft({
+        telegramUserId: input.telegramUserId,
+        draft,
+        sourceId: input.sourceId,
+        sourceNameHint: provider?.name,
+        nowMs: clock.now(),
+      });
+    },
+
+    /** ADR-0089 — Manual trigger, By Category: oldest ready draft of
+     *  the type, then the same publish step as By Provider. */
+    async manualCategory(input): Promise<ManualTriggerOutcome> {
+      if (!roleHasPermission(input.role, 'publication.publish')) {
+        return { kind: 'denied' };
+      }
+      const draft = await findOldestReadyDraftByContentType(executor, {
+        contentType: input.category,
+      });
+      if (draft === null) {
+        return { kind: 'manual_no_drafts' };
+      }
+      return publishManualDraft({
+        telegramUserId: input.telegramUserId,
+        draft,
+        nowMs: clock.now(),
+      });
+    },
+
+    /** ADR-0089 — Manual dry run: the queue head's preview to the
+     *  owner's PV — no publish, no queue (the bot's `manualDryRun`,
+     *  via the same ready-post service). */
+    async manualDryRun(input): Promise<ManualDryRunOutcome> {
+      if (!roleHasPermission(input.role, 'publication.publish')) {
+        return { kind: 'denied' };
+      }
+      const drafts = await listReadyDrafts(executor, { limit: 1 });
+      const head = drafts[0];
+      if (head === undefined) {
+        return { kind: 'manual_no_drafts' };
+      }
+      const readyPost = buildReadyPost();
+      if (readyPost === undefined) {
+        return { kind: 'transport_unavailable' };
+      }
+      const outcome = await readyPost.sendDryRunPreview({
+        draftId: head.id,
+        strings: await panelStrings(),
+        nowMs: clock.now(),
+      });
+      if (outcome.kind === 'sent') {
+        return { kind: 'preview_sent', draftId: head.id };
+      }
+      return { kind: 'preview_failed' };
+    },
+
+    /**
+     * ADR-0089 — Force tick: the SHARED bridge tick (bridge → READY
+     * previews → publish scan). It does NOT run ingestion, the drain,
+     * or DLQ resurrection — those are the cron's own passes.
+     */
+    async forceTick(input): Promise<ForceTickOutcome> {
+      if (!roleHasPermission(input.role, 'publication.publish')) {
+        return { kind: 'denied' };
+      }
+      if (channelChatId === undefined) {
+        return { kind: 'no_destination' };
+      }
+      const tick = injectedBridgeTick ?? runBridgeTick;
+      try {
+        const report = await tick({
+          executor,
+          destination: String(channelChatId),
+          rewriteEnabled: aiFlags.geminiRewriteEnabled,
+          panelEnabled,
+          ownerTelegramId,
+          botApi,
+          imageGeneration: buildImageGeneration(),
+          clock,
+          logger,
+          source: 'web-panel',
+        });
+        return {
+          kind: 'tick_done',
+          bridged: report.bridged,
+          enqueued: report.enqueued,
+          readySent: report.readySent,
+          published: report.published,
+          gateEnabled: report.gateEnabled,
+        };
+      } catch {
+        return { kind: 'tick_failed' };
+      }
+    },
+
+    /** ADR-0089 — Test AI: the probe's own outcome, unmapped. A
+     *  reviewer may read the Soul screen but must not spend AI
+     *  budget on a probe (same permission as the other three
+     *  engine actions). */
+    async testAi(input): Promise<TestAiOutcome> {
+      if (!roleHasPermission(input.role, 'publication.publish')) {
+        return { kind: 'denied' };
+      }
+      const probe = injectedTestAi ?? runTestAiProbe;
+      return probe({ executor, aiBinding, clock, logger: deps.logger });
     },
 
     async clearQueue(
