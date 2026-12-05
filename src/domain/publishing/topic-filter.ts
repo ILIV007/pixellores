@@ -60,8 +60,27 @@ const TITLE_PATTERNS: readonly TopicPattern[] = [
   },
 ];
 
+/**
+ * Entertainment-vertical off-topic (ADR-0088 §2 stage 1): TV/film-only
+ * stories on a gaming channel. Narrow by construction: a bare
+ * season/episode NEVER matches (a game's Season 2 is gaming news —
+ * "Dispatch Season 2 announced" stays); only a recap OF a season or
+ * episode, a red-carpet premiere, or a box-office figure matches.
+ * Tested over title + excerpt + claim texts, like the deal patterns.
+ */
+const ENTERTAINMENT_PATTERNS: readonly TopicPattern[] = [
+  {
+    key: 'tv_recap',
+    test: (text) => /\brecap\b/i.test(text) && /\b(season|episode)\b/i.test(text),
+  },
+  { key: 'red_carpet', test: (text) => /red carpet/i.test(text) },
+  { key: 'box_office', test: (text) => /box office/i.test(text) },
+];
+
 export type TopicClassification =
-  { readonly kind: 'ok' } | { readonly kind: 'off_topic_discount'; readonly matched: string };
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'off_topic_discount'; readonly matched: string }
+  | { readonly kind: 'off_topic_entertainment'; readonly matched: string };
 
 /**
  * Classify one item/draft by its text. Checks in a FIXED order, so the
@@ -83,6 +102,11 @@ export function classifyTopicText(input: {
   for (const pattern of DEAL_PATTERNS) {
     if (pattern.test(joined)) {
       return { kind: 'off_topic_discount', matched: pattern.key };
+    }
+  }
+  for (const pattern of ENTERTAINMENT_PATTERNS) {
+    if (pattern.test(joined)) {
+      return { kind: 'off_topic_entertainment', matched: pattern.key };
     }
   }
   return { kind: 'ok' };

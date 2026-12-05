@@ -33,7 +33,8 @@ export type EnqueueEditorialPrepareDraftResult =
   | { readonly kind: 'created' | 'existing' | 'conflict'; readonly jobId: string }
   | {
       readonly kind: 'rejected';
-      readonly reason: 'source_item_missing' | 'invalid_input' | 'off_topic_discount';
+      readonly reason:
+        'source_item_missing' | 'invalid_input' | 'off_topic_discount' | 'off_topic_entertainment';
     };
 
 export async function enqueueEditorialPrepareDraft(
@@ -57,6 +58,9 @@ export async function enqueueEditorialPrepareDraft(
   });
   if (topic.kind === 'off_topic_discount') {
     return { kind: 'rejected', reason: 'off_topic_discount' };
+  }
+  if (topic.kind === 'off_topic_entertainment') {
+    return { kind: 'rejected', reason: 'off_topic_entertainment' };
   }
   const idempotencyKey = await editorialPrepareDraftIdempotencyKey(item.id, item.content_hash);
   const result: CreateDurableJobResult = await input.engine.createDurableJob({

@@ -99,6 +99,17 @@ apply` with explicit owner approval (NONE requested or executed); in
   receives it exclusively through `wrangler d1 migrations apply` with
   explicit owner approval (NONE requested or executed); in tests it reaches
   disposable workerd D1 databases as step 10 of the LINEAR default plan.
+- `0014_dlq_resurrection.sql` — the ADR-0088 DLQ resurrection counters
+  (`jobs.resurrect_count` INTEGER NOT NULL DEFAULT 0 CHECK >= 0,
+  `jobs.resurrected_at_ms` INTEGER NULL, index
+  `idx_jobs_dlq_resurrect (status, last_error, resurrect_count)`) +
+  `schema_metadata` 13 → 14. Stands ON TOP of
+  `0013_bridge_gate_progress` in the linear chain. A real database
+  receives it exclusively through `wrangler d1 migrations apply` with
+  explicit owner approval; in tests it reaches disposable workerd D1
+  databases as step 14 of the LINEAR default plan. NOTE: OD-024 claimed
+  0014 in prose only (no file exists) — the DLQ ships first and takes
+  0014, so OD-024's migration is renumbered to 0015.
 
 ## Rules (ADR-0019, AGENTS.md §6)
 

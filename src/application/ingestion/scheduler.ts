@@ -154,7 +154,8 @@ export async function scheduleDueSources(deps: ScheduleDueSourcesDeps): Promise<
     capability.kind === 'known_v10_soul' ||
     capability.kind === 'known_v11_autonomous_soul' ||
     capability.kind === 'known_v12_ai_image' ||
-    capability.kind === 'known_v13_bridge_gate_progress';
+    capability.kind === 'known_v13_bridge_gate_progress' ||
+    capability.kind === 'known_v14_dlq_resurrection';
 
   // Catalog completeness probe (R08): which registry sources are missing
   // a `sources` row or a `source_state` row — even when the table is NOT

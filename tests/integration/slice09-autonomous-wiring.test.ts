@@ -61,7 +61,7 @@ const ITEM_B_ID = 'e2e09-item-b';
 const ITEM_A_TITLE = 'استودیوی نمونه از عرضهٔ نسخهٔ تازه خبر داد';
 const ITEM_A_BODY =
   'استودیوی نمونه امروز اعلام کرد که نسخهٔ تازهٔ بازی نمونه با بخش داستانی گسترده و بهبود عملکرد منتشر شده است.';
-const ITEM_B_TITLE = 'استودیوی دوم از عرضهٔ بستهٔ تازه خبر داد';
+const ITEM_B_TITLE = 'بستهٔ تازهٔ بازی دوم منتشر شد';
 const ITEM_B_BODY =
   'استودیوی دوم امروز اعلام کرد که بستهٔ تازهٔ بازی دوم با مرحله‌های تازه و بهبود عملکرد منتشر شده است.';
 const DESTINATION = '@pixel_channel_e2e09';
@@ -329,17 +329,45 @@ beforeEach(async () => {
 describe('slice 9 — the wired autonomous chain', () => {
   it('drain: fresh items -> prepare_draft jobs (bounded, oldest-first, claimed once)', async () => {
     const chain = await createChain(() => GROUNDED_CLAIMS_A);
+    // ADR-0088 §2: a template twin of A (the same headline shape from
+    // a third studio) is held by the funnel's within-set near-dup
+    // stage — title Jaccard 0.78, the review band — never silently
+    // merged and never drafted; it stays `new` for a later pass.
+    const twinId = 'e2e09-item-c';
+    const twinTitle = 'استودیوی سوم از عرضهٔ نسخهٔ تازه خبر داد';
+    const twinBody =
+      'استودیوی سوم امروز اعلام کرد که نسخهٔ تازهٔ بازی سوم با بخش داستانی گسترده و بهبود عملکرد منتشر شده است.';
+    const twinHash = await sha256Hex(`${twinId}\u001f${twinTitle}\u001f${twinBody}`);
+    await chain.executor.run({
+      sql: `INSERT INTO source_items (id, source_id, external_id, canonical_url, title, body_excerpt,
+              author, published_at, fetched_at, content_hash, raw_json, processing_status)
+            VALUES (?, ?, ?, ?, ?, ?, 'نویسندهٔ آزمون', ?, ?, ?, ?, 'new')`,
+      params: [
+        twinId,
+        SOURCE_ID,
+        `${twinId}-ext`,
+        `https://example.com/${twinId}`,
+        twinTitle,
+        twinBody,
+        NOW - 500,
+        NOW,
+        twinHash,
+        JSON.stringify({}),
+      ],
+    });
     const first = await enqueueFreshSourceItems({
       executor: chain.executor,
       engine: chain.engine,
       logger,
     });
     expect(first).toEqual({
-      scanned: 2,
+      scanned: 3,
       enqueued: 2,
       alreadyQueued: 0,
       rejected: 0,
       filteredOffTopic: 0,
+      filteredEntertainment: 0,
+      heldNearDup: 1,
       conflicts: 0,
     });
     const statuses = await chain.executor.query<{ processing_status: string }>({
@@ -348,15 +376,22 @@ describe('slice 9 — the wired autonomous chain', () => {
     expect(statuses.rows).toEqual([
       { processing_status: 'queued' },
       { processing_status: 'queued' },
+      // The twin stays `new` — held, not rejected, not queued.
+      { processing_status: 'new' },
     ]);
-    // The second pass observes nothing fresh — no duplicate jobs.
+    // The second pass re-scans the held twin ALONE — the funnel's
+    // near-dup is within-set only, so with no twin in the set the item
+    // is kept and drafts. The hold is a one-pass delay, never a
+    // rejection; the deeper story-level dedup (if any) is the draft
+    // handler's job, not the drain's.
     const second = await enqueueFreshSourceItems({
       executor: chain.executor,
       engine: chain.engine,
       logger,
     });
-    expect(second.scanned).toBe(0);
-    expect(second.enqueued).toBe(0);
+    expect(second.scanned).toBe(1);
+    expect(second.enqueued).toBe(1);
+    expect(second.heldNearDup).toBe(0);
   });
 
   it('drain intake pre-filter (ADR-0086 §8): a toaster-shape item is rejected terminally with zero AI tokens; a free-game item is NOT filtered', async () => {
@@ -403,10 +438,16 @@ describe('slice 9 — the wired autonomous chain', () => {
     });
     expect(report).toEqual({
       scanned: 4,
-      enqueued: 3,
+      // ADR-0088 §2 stage 3: the per-source cap (2) takes the two
+      // oldest survivors (A, B); the free-game item is the third from
+      // the same source, so it is NOT selected this pass — it stays
+      // `new`, unfiltered, and drafts on the next pass.
+      enqueued: 2,
       alreadyQueued: 0,
       rejected: 0,
       filteredOffTopic: 1,
+      filteredEntertainment: 0,
+      heldNearDup: 0,
       conflicts: 0,
     });
     const statuses = await chain.executor.query<{ id: string; processing_status: string }>({
@@ -416,7 +457,7 @@ describe('slice 9 — the wired autonomous chain', () => {
       { id: ITEM_A_ID, processing_status: 'queued' },
       { id: ITEM_B_ID, processing_status: 'queued' },
       { id: toasterId, processing_status: 'rejected' },
-      { id: freeId, processing_status: 'queued' },
+      { id: freeId, processing_status: 'new' },
     ]);
     // Zero jobs for the toaster — it never reached the queue, so no AI
     // tokens were ever spent on it.
@@ -425,13 +466,16 @@ describe('slice 9 — the wired autonomous chain', () => {
       params: [toasterId],
     });
     expect(toasterJobs.rows[0]?.n).toBe(0);
-    // A second drain pass sees nothing fresh — the toaster never re-enters.
+    // A second drain pass sees the unselected free-game item (still
+    // `new`) and enqueues it — it was never filtered, only capped. The
+    // toaster never re-enters.
     const second = await enqueueFreshSourceItems({
       executor: chain.executor,
       engine: chain.engine,
       logger,
     });
-    expect(second.scanned).toBe(0);
+    expect(second.scanned).toBe(1);
+    expect(second.enqueued).toBe(1);
     expect(second.filteredOffTopic).toBe(0);
   });
 
@@ -485,8 +529,8 @@ describe('slice 9 — the wired autonomous chain', () => {
           draftId: 'eddr_2c00aaf42a2fb18691f1fb8910c1ca71',
         },
         {
-          publicationId: 'pub:auto:eddr_bc203593293384d3671777ca9e1f5846',
-          draftId: 'eddr_bc203593293384d3671777ca9e1f5846',
+          publicationId: 'pub:auto:eddr_469a67a4f02620fe5fe7f7f35140273f',
+          draftId: 'eddr_469a67a4f02620fe5fe7f7f35140273f',
         },
       ],
     });

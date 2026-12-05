@@ -1,0 +1,210 @@
+import { describe, expect, it } from 'vitest';
+import {
+  resurrectDeadLetters,
+  computeDailyDraftHeadroom,
+  DAILY_DRAFT_ALLOWANCE,
+  DLQ_MAX_RESURRECTIONS,
+  type DailyDraftHeadroom,
+} from '../../src/application/editorial/resurrect-dead-letters';
+import type { DbExecutor } from '../../src/adapters/db/db-executor';
+import { AI_CIRCUIT_BREAKER_COOLDOWN_MS } from '../../src/application/ai/ai-circuit-breaker';
+
+/**
+ * ADR-0088 — the DLQ resurrection pass, offline. The stub executor serves
+ * canned rows per SQL shape (the real SQL is covered by the
+ * `dlq-resurrection` integration test on real D1) and captures the
+ * guarded UPDATE batch so the stagger + fencing are pinned here.
+ */
+
+const NOW = 1_796_500_000_000;
+
+interface CapturedBatch {
+  sql: string;
+  params: readonly unknown[];
+}
+
+function stubExecutor(input: {
+  candidates: readonly Record<string, unknown>[];
+  budgetsUsed?: number;
+  createdToday?: number;
+  resurrectedToday?: number;
+  publishedToday?: number;
+}): { executor: DbExecutor; batches: CapturedBatch[][]; queries: string[] } {
+  const batches: CapturedBatch[][] = [];
+  const queries: string[] = [];
+  const executor = {
+    query: async (statement: { sql: string; params?: readonly unknown[] }) => {
+      queries.push(statement.sql);
+      if (statement.sql.includes('FROM jobs j')) {
+        return { rows: input.candidates };
+      }
+      if (statement.sql.includes('entity_aliases')) {
+        return { rows: [] };
+      }
+      if (statement.sql.includes('FROM publications p')) {
+        return {
+          rows: Array.from({ length: input.publishedToday ?? 0 }, (_, i) => ({
+            id: `pub-${i}`,
+            draft_id: `draft-${i}`,
+            published_at: NOW - 1000,
+            document_json: '{}',
+          })),
+        };
+      }
+      return { rows: [] };
+    },
+    first: async (statement: { sql: string; params?: readonly unknown[] }) => {
+      queries.push(statement.sql);
+      if (statement.sql.includes('FROM budgets')) {
+        return (input.budgetsUsed ?? 0) === 0 ? null : { requests: input.budgetsUsed };
+      }
+      if (statement.sql.includes('created_at >=')) {
+        return { n: input.createdToday ?? 0 };
+      }
+      if (statement.sql.includes('resurrected_at_ms')) {
+        return { n: input.resurrectedToday ?? 0 };
+      }
+      return null;
+    },
+    run: async () => ({ changes: 0 }),
+    batch: async (statements: readonly { sql: string; params?: readonly unknown[] }[]) => {
+      const captured = statements.map((s) => ({
+        sql: s.sql,
+        params: s.params ?? [],
+      }));
+      batches.push(captured);
+      return captured.map(() => ({ changes: 1 }));
+    },
+  } as unknown as DbExecutor;
+  return { executor, batches, queries };
+}
+
+function candidate(overrides: Record<string, unknown>): Record<string, unknown> {
+  return {
+    job_id: 'job-1',
+    item_id: 'item-1',
+    source_id: 'playstation_blog',
+    trust_tier: 96,
+    title: 'PlayStation Partner Awards 2026 Japan Asia winners announced',
+    body_excerpt: null,
+    published_at_ms: NOW - 60 * 60 * 1000,
+    resurrect_count: 0,
+    ...overrides,
+  };
+}
+
+const FULL_HEADROOM: DailyDraftHeadroom = {
+  allowanceRemaining: DAILY_DRAFT_ALLOWANCE,
+  workersAiHeadroom: 114,
+  publishedToday: 0,
+};
+
+describe('DLQ resurrection pass (ADR-0088)', () => {
+  it('resurrects the top 3, staggered by the breaker cooldown', async () => {
+    const { executor, batches } = stubExecutor({
+      candidates: [
+        candidate({
+          job_id: 'job-a',
+          item_id: 'item-a',
+          published_at_ms: NOW - 3 * 60 * 60 * 1000,
+        }),
+        candidate({
+          job_id: 'job-b',
+          item_id: 'item-b',
+          source_id: 'ign_games',
+          trust_tier: 84,
+          title: 'New Call of Duty map is a single hallway',
+          published_at_ms: NOW - 2 * 60 * 60 * 1000,
+        }),
+        candidate({
+          job_id: 'job-c',
+          item_id: 'item-c',
+          source_id: 'gematsu_news',
+          trust_tier: 86,
+          title: 'Famitsu Sales: 11/23/26 – 11/29/26',
+          published_at_ms: NOW - 60 * 60 * 1000,
+        }),
+        candidate({
+          job_id: 'job-d',
+          item_id: 'item-d',
+          source_id: 'vgc_news',
+          trust_tier: 86,
+          title: 'GTA 6 tops Japan physical charts for a second week',
+          published_at_ms: NOW - 30 * 60 * 1000,
+        }),
+      ],
+    });
+    const report = await resurrectDeadLetters({
+      executor,
+      nowMs: NOW,
+      headroom: FULL_HEADROOM,
+    });
+    expect(report.scanned).toBe(4);
+    expect(report.selected).toBe(3);
+    expect(report.resurrected).toBe(3);
+    expect(report.allowanceRemainingAfter).toBe(DAILY_DRAFT_ALLOWANCE - 3);
+    // One atomic batch, three fenced UPDATEs, run_after staggered 0/15/30 min.
+    expect(batches).toHaveLength(1);
+    const runAfters = batches[0]!.map((s) => s.params[0] as number);
+    expect(runAfters).toEqual([
+      NOW,
+      NOW + AI_CIRCUIT_BREAKER_COOLDOWN_MS,
+      NOW + 2 * AI_CIRCUIT_BREAKER_COOLDOWN_MS,
+    ]);
+    // Every statement fences on the observed resurrect_count (0) and
+    // re-checks freshness at write time.
+    for (const statement of batches[0]!) {
+      expect(statement.sql).toContain("status = 'dead_letter'");
+      expect(statement.sql).toContain('resurrect_count = ?');
+      expect(statement.sql).toContain('published_at > ?');
+      expect(statement.params).toContain(0);
+    }
+  });
+
+  it('skips everything at zero allowance (and scans nothing)', async () => {
+    const { executor, batches } = stubExecutor({ candidates: [candidate({})] });
+    const report = await resurrectDeadLetters({
+      executor,
+      nowMs: NOW,
+      headroom: { allowanceRemaining: 0, workersAiHeadroom: 114, publishedToday: 6 },
+    });
+    expect(report.scanned).toBe(0);
+    expect(report.resurrected).toBe(0);
+    expect(batches).toHaveLength(0);
+  });
+
+  it('skips on zero AI headroom (jobs would only park on budget_pressure)', async () => {
+    const { executor, batches } = stubExecutor({ candidates: [candidate({})] });
+    const report = await resurrectDeadLetters({
+      executor,
+      nowMs: NOW,
+      headroom: { allowanceRemaining: 10, workersAiHeadroom: 0, publishedToday: 0 },
+    });
+    expect(report.resurrected).toBe(0);
+    expect(report.skippedBudget).toBe(3);
+    expect(batches).toHaveLength(0);
+  });
+
+  it('asks the scan for at most 2 resurrections per row (the durable cap)', async () => {
+    const { executor, queries } = stubExecutor({ candidates: [] });
+    await resurrectDeadLetters({ executor, nowMs: NOW, headroom: FULL_HEADROOM });
+    const scan = queries.find((sql) => sql.includes('FROM jobs j'))!;
+    expect(scan).toContain('resurrect_count < ?');
+    expect(DLQ_MAX_RESURRECTIONS).toBe(2);
+  });
+
+  it('computes the shared headroom: allowance minus created minus resurrected', async () => {
+    const { executor } = stubExecutor({
+      candidates: [],
+      budgetsUsed: 100,
+      createdToday: 4,
+      resurrectedToday: 3,
+      publishedToday: 2,
+    });
+    const headroom = await computeDailyDraftHeadroom({ executor, nowMs: NOW });
+    expect(headroom.allowanceRemaining).toBe(DAILY_DRAFT_ALLOWANCE - 4 - 3);
+    // Effective cap 120 − reserve 6 − used 100 = 14.
+    expect(headroom.workersAiHeadroom).toBe(14);
+    expect(headroom.publishedToday).toBe(2);
+  });
+});

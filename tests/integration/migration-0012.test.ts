@@ -10,8 +10,8 @@ import { createDbExecutor } from '../../src/adapters/db/db-executor';
  * upgrade path of a POPULATED schema-v11 database:
  *
  *  1. apply ONLY migrations 0001..0011 -> a genuine schema-v11 database;
- *  2. apply the real append-only plan -> ONLY 0012 is pending;
- *  3. schema version becomes 12 with the 0012 migration id;
+ *  2. apply the real append-only plan -> ONLY 0012 + 0013 + 0014 are pending;
+ *  3. schema version becomes 14 with the 0014 migration id;
  *  4. the four nullable `media_assets.ai_*` columns exist and accept
  *     valid provenance (NULL seed for the seed-less flux model), and
  *     the `ai_seed` CHECK refuses negative seeds at the DATABASE level;
@@ -44,23 +44,23 @@ beforeEach(async () => {
   // Build the version-11 baseline ONCE per test; storage persists across
   // tests WITHIN this file, so on later tests the V11 plan is a no-op.
   await applyMigrations(db, V11_ONLY);
-  // Upgrade to the real append-only plan — on the first run ONLY 0012 + 0013
+  // Upgrade to the real append-only plan — on the first run ONLY 0012 + 0013 + 0014
   // are pending; on later tests this is an idempotent no-op. Either way the
-  // database ends at version 13.
+  // database ends at version 14.
   const upgrade = await applyMigrations(db);
-  expect(upgrade.finalVersion).toBe(13);
+  expect(upgrade.finalVersion).toBe(14);
 });
 
 describe('ADR-0072 — migration 0012: AI image provenance (schema 11 → 12)', () => {
-  it('lands at version 13 with the 0013 migration id on a fresh schema-v11 database (0012 + 0013 pending)', async () => {
+  it('lands at version 14 with the 0014 migration id on a fresh schema-v11 database (0012 + 0013 + 0014 pending)', async () => {
     const rerun = await applyMigrations(db);
     expect(rerun.applied).toEqual([]);
-    expect(rerun.finalVersion).toBe(13);
-    expect(await appliedSchemaVersion()).toBe(13);
+    expect(rerun.finalVersion).toBe(14);
+    expect(await appliedSchemaVersion()).toBe(14);
     const idRow = await executor.first<{ value: string }>({
       sql: `SELECT value FROM schema_metadata WHERE key = 'migration_id'`,
     });
-    expect(idRow?.value).toBe('0013_bridge_gate_progress');
+    expect(idRow?.value).toBe('0014_dlq_resurrection');
   });
 
   it('adds the four nullable ai_* columns; pre-existing rows stay NULL', async () => {
