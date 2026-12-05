@@ -54,7 +54,8 @@ export const DLQ_RESCAN_LIMIT = 25;
 /**
  * Shared daily draft allowance (ADR-0088 §3): publish cap 6/day
  * (ADR-0084) + gate-loss margin 4. Counts drain-created prepare-draft
- * jobs today + jobs resurrected today. If the panel cap ever changes,
+ * jobs today (live drafts only — dead-lettered rows excluded, ADR-0088
+ * amendment 2026-12-05) + jobs resurrected today. If the panel cap ever changes,
  * this constant follows it (a follow-up could read the live cap; the
  * cap-binding lives in the scheduler's store and this pass deliberately
  * does not couple to it).
@@ -162,9 +163,19 @@ export async function resurrectDeadLetters(input: {
     allowanceRemainingAfter: input.headroom.allowanceRemaining,
   };
   if (perPass === 0 || input.headroom.allowanceRemaining <= 0) {
+    // ADR-0088 amendment: the skip was SILENT on the first live day
+    // (2026-12-05 — allowance zeroed by 29 pre-cap dead-lettered jobs,
+    // no log line anywhere). Warn so a frozen pass is visible.
+    input.logger?.warn('editorial.dlq_skipped_allowance', {
+      allowanceRemaining: input.headroom.allowanceRemaining,
+      publishedToday: input.headroom.publishedToday,
+    });
     return report;
   }
   if (input.headroom.workersAiHeadroom <= 0) {
+    input.logger?.warn('editorial.dlq_skipped_budget', {
+      workersAiHeadroom: input.headroom.workersAiHeadroom,
+    });
     // Nothing to draft with: the jobs would only park on
     // budget_pressure (ADR-0083). Skip honestly, spend nothing.
     report.skippedBudget = perPass;

@@ -734,6 +734,16 @@ export async function resurrectJobs(
  * ADR-0088 §3 — prepare-draft jobs the drain created today (Tehran day,
  * `sinceMs` = `tehranDayStartMs(nowMs)`): one half of the shared daily
  * draft allowance. COUNT aggregate — one result row, never a content read.
+ *
+ * ADR-0088 amendment (live 2026-12-05, PR #58): dead-lettered rows do
+ * NOT count. A dead-lettered job produced no draft and charged 0 AI
+ * budget (verified live: 29 dead-lettered jobs created 2026-12-05
+ * 00:10–04:40 Tehran, workers-ai requests 0) — yet counting them zeroed
+ * the allowance on the DLQ's first live day and froze both the
+ * resurrection and the drain. The allowance bounds DRAFTS, and a failure
+ * is not a draft; the resurrection's own counters (resurrected-today)
+ * still bound the recovery, and the AI headroom gate still bounds real
+ * spend.
  */
 export async function countPrepareDraftJobsCreatedToday(
   executor: DbExecutor,
@@ -741,7 +751,8 @@ export async function countPrepareDraftJobsCreatedToday(
 ): Promise<number> {
   const row = await executor.first<{ n: number }>({
     sql: `SELECT COUNT(*) AS n FROM jobs
-           WHERE type = 'editorial.prepare_draft' AND created_at >= ?`,
+           WHERE type = 'editorial.prepare_draft' AND created_at >= ?
+             AND status != 'dead_letter'`,
     params: [input.sinceMs],
   });
   return row?.n ?? 0;
