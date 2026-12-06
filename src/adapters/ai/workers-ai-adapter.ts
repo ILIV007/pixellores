@@ -106,8 +106,8 @@ export function classifyBindingError(error: unknown): AiCallOutcome {
  * Defensive extraction of the binding's post-processed output. Known
  * shapes, in order:
  *
- * 1. OpenAI-compatible `chat.completion` (what gemma-4-26b / qwen3.8-27b
- *    actually return through the binding): `{ choices: [{ message:
+ * 1. OpenAI-compatible `chat.completion` (what llama-3.1-8b /
+ *    llama-3.3-70b actually return through the binding — ai-policy-v2.5; `{ choices: [{ message:
  *    { content, reasoning_content }, finish_reason }], usage }`. The
  *    answer is the FIRST choice whose `message.content` is a non-empty
  *    string. `reasoning_content` is the model's thinking — NEVER the

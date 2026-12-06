@@ -421,7 +421,9 @@ describe('scenario 1 — one news → story + source_report + evidence + ai_run 
     expect(aiRun).toMatchObject({
       task: 'news_draft',
       provider: 'workers-ai',
-      model: '@cf/google/gemma-4-26b-a4b-it',
+      // ai-policy-v2.5 (ADR-0093): Llama — the v2 gemma/qwen reasoning
+      // models return EMPTY content on the v5 prompt.
+      model: '@cf/meta/llama-3.1-8b-instruct',
       prompt_version: 'pixel-news-draft-v5',
       status: 'succeeded',
       input_tokens: 42,

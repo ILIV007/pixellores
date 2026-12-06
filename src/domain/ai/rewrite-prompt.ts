@@ -3,7 +3,7 @@
  *
  * Gemini is the SOLE author of the final post: this prompt carries the
  * Soul v1 rules that prompt v2 carried for the draft stage and prompt v3
- * deliberately dropped. Workers AI (gemma/qwen) do RAW extraction only;
+ * deliberately dropped. Workers AI (Llama, ai-policy-v2.5) do RAW extraction only;
  * ONLY Gemini — through this prompt — fixes up, organizes, and REWRITES
  * the raw draft into the Soul voice.
  *

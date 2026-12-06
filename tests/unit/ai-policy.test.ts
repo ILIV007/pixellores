@@ -24,7 +24,7 @@ import {
  * ADR-0041). These pin the fail-closed/free-only policy surface.
  */
 
-describe('AI model policy (ai-policy-v2.3)', () => {
+describe('AI model policy (ai-policy-v2.5)', () => {
   it('ships a small immutable allowlist: CF primary + CF alternate + CF BACKUP (same ids) + conditional Gemini', () => {
     expect(AI_MODEL_ALLOWLIST_V2).toHaveLength(7);
     expect(listModelsForProvider('workers-ai').map((model) => model.role)).toEqual([
@@ -38,9 +38,11 @@ describe('AI model policy (ai-policy-v2.3)', () => {
     ]);
     // ai-policy-v2.3: the backup account carries the SAME two model ids —
     // the ladder is the same ladder one account over (ADR-0069).
+    // ai-policy-v2.5 (ADR-0093): Llama — the v2 gemma/qwen reasoning
+    // models return EMPTY content on the v5 prompt.
     expect(listModelsForProvider('workers-ai-backup').map((model) => model.modelId)).toEqual([
-      '@cf/google/gemma-4-26b-a4b-it',
-      '@cf/qwen/qwen3.8-27b',
+      '@cf/meta/llama-3.1-8b-instruct',
+      '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     ]);
     expect(listModelsForProvider('workers-ai-backup').map((model) => model.role)).toEqual([
       'primary',
@@ -85,15 +87,17 @@ describe('AI model policy (ai-policy-v2.3)', () => {
   });
 
   it('rejects unknown model ids for every provider', () => {
-    expect(isAllowedModel('workers-ai', '@cf/google/gemma-4-26b-a4b-it')).toBe(true);
-    expect(isAllowedModel('workers-ai', '@cf/qwen/qwen3.8-27b')).toBe(true);
+    expect(isAllowedModel('workers-ai', '@cf/meta/llama-3.1-8b-instruct')).toBe(true);
+    expect(isAllowedModel('workers-ai', '@cf/meta/llama-3.3-70b-instruct-fp8-fast')).toBe(true);
     expect(isAllowedModel('workers-ai', 'auto')).toBe(false);
     expect(isAllowedModel('workers-ai', 'gpt-4o')).toBe(false);
     expect(isAllowedModel('gemini', 'gemini-3.5-flash-lite')).toBe(true);
     expect(isAllowedModel('gemini', 'gemini-3.1-flash-lite')).toBe(true);
     expect(isAllowedModel('gemini', 'gemini-3.8-flash')).toBe(true);
-    expect(isAllowedModel('workers-ai-backup', '@cf/google/gemma-4-26b-a4b-it')).toBe(true);
-    expect(isAllowedModel('workers-ai-backup', '@cf/qwen/qwen3.8-27b')).toBe(true);
+    expect(isAllowedModel('workers-ai-backup', '@cf/meta/llama-3.1-8b-instruct')).toBe(true);
+    expect(isAllowedModel('workers-ai-backup', '@cf/meta/llama-3.3-70b-instruct-fp8-fast')).toBe(
+      true,
+    );
     expect(isAllowedModel('workers-ai-backup', 'auto')).toBe(false);
     expect(isAllowedModel('gemini', 'gemini-pro-unlisted')).toBe(false);
   });
@@ -108,12 +112,23 @@ describe('AI model policy (ai-policy-v2.3)', () => {
     expect(isAllowedModel('workers-ai', '@cf/qwen/qwen3-30b-a3b-fp8')).toBe(false);
   });
 
+  it('rejects the retired ai-policy-v2.4 Workers AI ids (reasoning models, ADR-0093)', () => {
+    // v2.5: gemma-4-26b / qwen3.8-27b return EMPTY content on the v5
+    // prompt (they spend the whole token budget thinking) — Dec 6 live
+    // probe. They are no longer in the allowlist.
+    expect(isAllowedModel('workers-ai', '@cf/google/gemma-4-26b-a4b-it')).toBe(false);
+    expect(isAllowedModel('workers-ai', '@cf/qwen/qwen3.8-27b')).toBe(false);
+    expect(isAllowedModel('workers-ai-backup', '@cf/google/gemma-4-26b-a4b-it')).toBe(false);
+    expect(isAllowedModel('workers-ai-backup', '@cf/qwen/qwen3.8-27b')).toBe(false);
+  });
+
   it('pins the validated application bounds', () => {
     expect(AI_BOUNDS.maxInputUtf8Bytes).toBe(16 * 1024);
     // ai-policy-v2.4 (ADR-0087): 2,048 → 1,024 — at 2,048 tokens gemma
     // took 40–60 s and hit the 60 s wall on every call Dec 4–5 (zero
-    // drafts); 1,024 ≈ content (~400–600 tokens) + thinking headroom,
-    // ~22 s at gemma speed (Nov 21 probe: 768 tokens → 16.5 s).
+    // drafts); 1,024 ≈ content (~400–600 tokens) + thinking headroom.
+    // ai-policy-v2.5 (ADR-0093): Llama 3.1 8B returns a valid draft in
+    // ~2 s at 1,024 tokens live — the bound now has ample headroom.
     expect(AI_BOUNDS.maxOutputTokens).toBe(1024);
     expect(AI_BOUNDS.totalWallDeadlineMs).toBe(60_000);
     // ai-policy-v2.4 (ADR-0087): NEW per-attempt deadline — one slow
@@ -136,7 +151,7 @@ describe('AI model policy (ai-policy-v2.3)', () => {
     // allowance — the same 120, on its OWN per-account row.
     expect(AI_DAILY_REQUEST_ATTEMPT_CAPS['workers-ai-backup']).toBe(120);
     expect(AI_DAILY_REQUEST_ATTEMPT_CAPS.gemini).toBe(40);
-    expect(AI_POLICY_VERSION).toBe('ai-policy-v2.4');
+    expect(AI_POLICY_VERSION).toBe('ai-policy-v2.5');
   });
 
   it('pins the budget-pressure thresholds BEFORE the 120 hard cap (ai-policy-v2.3)', () => {
