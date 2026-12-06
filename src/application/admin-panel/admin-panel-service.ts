@@ -2882,6 +2882,10 @@ export function createAdminPanelService(deps: {
         rewriteEnabled: rewriteEnabled ?? false,
         // The service is only constructed when the panel gate is on.
         panelEnabled: true,
+        // Phase 65 — the bot panel carries no review flag: fail closed
+        // to NO auto preview (human-approved publications are still
+        // previewed — they are the human-approval path).
+        reviewEnabled: false,
         ownerTelegramId,
         botApi,
         imageGeneration,

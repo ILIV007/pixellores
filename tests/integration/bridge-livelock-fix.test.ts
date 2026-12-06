@@ -25,9 +25,10 @@ import front5Fixture from '../fixtures/bridge-livelock-front5.json';
  *  - the re-evaluation path rebuilds each stored report with the
  *    CURRENT folded lens and the findings clear (audited, five
  *    `fact_guard_reevaluated` rows) — and the drafts then bridge as
- *    SHORT NEWS (ADR-0092 §2: the live drafts carry 1–2 claims each
- *    with a 19–26-word summary, so they meet the short bar instead of
- *    going to human review on substance; the re-evaluation layer is
+ *    SHORT NEWS (ADR-0092 §2 + Phase 65 order 5: the live drafts carry
+ *    2 distinct claims each with a 19–26-word summary, so they meet
+ *    the raised short bar (≥2 distinct facts or a real quote) instead
+ *    of going to human review on substance; the re-evaluation layer is
  *    what this suite pins, and the substance verdict is the new gate
  *    doing its job);
  *  - a genuinely ungrounded number is NOT laundered: the rebuild is
@@ -227,9 +228,10 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
     });
     // The re-evaluation clears the folded-lens findings (reevaluated 5)
     // — and the substance gate then bridges all five as SHORT NEWS
-    // (ADR-0092 §2): the live drafts carry 1–2 claims each with a
-    // 19–26-word summary, so they meet the short bar (15–99 words,
-    // ≥1 grounded claim) instead of going to human review on substance.
+    // (ADR-0092 §2 + Phase 65 order 5): the live drafts carry 2 distinct
+    // claims each with a 19–26-word summary, so they meet the raised
+    // short bar (15–99 words, ≥2 distinct facts or a real quote)
+    // instead of going to human review on substance.
     expect(bridged).toEqual({
       kind: 'bridged',
       scanned: 5,

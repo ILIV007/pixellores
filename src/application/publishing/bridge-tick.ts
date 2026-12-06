@@ -58,6 +58,13 @@ export interface BridgeTickDeps {
   /** The panel flag — the READY previews and the `✅ Published`
    *  reports exist only for the panel's owner. */
   readonly panelEnabled: boolean;
+  /** The review flag (`ADMIN_REVIEW_ENABLED`) — AUTO-bridged
+   *  publications are previewed ONLY while review is ON (owner
+   *  order, Phase 65: with review OFF the owner gets no
+   *  approval-framed preview for auto posts). Human-approved
+   *  publications are previewed ALWAYS — they are the
+   *  human-approval path. Absent/undefined = false (fail closed). */
+  readonly reviewEnabled?: boolean;
   readonly ownerTelegramId?: number;
   /** The full Bot API client (plain + rich sends) — the same instance
    *  shape the webhook wires. */
@@ -189,6 +196,12 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
   // the owner sees the Soul text with Send Now / Cancel (auto) or
   // Publish / Reject (approval) before the scan publishes them. Runs
   // in every mode except paused — a paused tick enqueues nothing.
+  // Phase 65 — the sweep's rows are tracked SEPARATELY from the
+  // auto-bridged rows: swept publications are the human-approval
+  // path and are previewed ALWAYS, while auto-bridged ones are
+  // previewed only while review is ON (see Link 4.5 below).
+  let sweptPublications: readonly { readonly publicationId: string; readonly draftId: string }[] =
+    [];
   if (effectiveMode !== 'paused') {
     try {
       const swept = await sweepHumanApprovedDrafts({
@@ -199,7 +212,7 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
         logger,
       });
       if (swept.enqueuedPublications.length > 0) {
-        bridgedPublications = [...bridgedPublications, ...swept.enqueuedPublications];
+        sweptPublications = swept.enqueuedPublications;
       }
       logger.info(`${source}.human_approval_swept`, {
         enqueued: swept.enqueued,
@@ -242,22 +255,32 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
     };
   }
 
-  // Link 4.5 (ADR-0085) — the READY-post sender: every publication the
-  // bridge created THIS pass is previewed to the owner's PV (rendered
-  // draft + Send Now / Cancel) BEFORE the scan below publishes it.
+  // Link 4.5 (ADR-0085) — the READY-post sender: the publications
+  // created THIS pass are previewed to the owner's PV (rendered draft
+  // + Send Now / Cancel) BEFORE the scan below publishes them.
   // At-most-once, no retry, no new tables; a failed preview is a
   // logged warn — the publication still publishes on the scan. Gated
-  // on the panel flag (the preview exists only for the panel's owner);
-  // in approval mode the bridge enqueues nothing, so this is a no-op
-  // there by construction.
+  // on the panel flag (the preview exists only for the panel's owner).
+  // Phase 65 — the list is SPLIT by origin: swept (human-approved)
+  // publications are previewed ALWAYS — they are the human-approval
+  // path — while auto-bridged publications are previewed ONLY while
+  // review is ON (`reviewEnabled`, absent = false = no auto preview):
+  // with review OFF the owner gets no approval-framed preview for
+  // auto posts; the post publishes on schedule and the Link 5 rich
+  // report follows. In approval mode the bridge enqueues nothing, so
+  // the auto list is a no-op there by construction.
+  const previewPublications =
+    deps.reviewEnabled === true
+      ? [...bridgedPublications, ...sweptPublications]
+      : [...sweptPublications];
   let readySent = 0;
-  if (bridgedPublications.length > 0) {
+  if (previewPublications.length > 0) {
     try {
       const built = await buildReadyPost();
       if (built !== undefined) {
         const { readyPost, strings } = built;
         let sent = 0;
-        for (const row of bridgedPublications) {
+        for (const row of previewPublications) {
           const outcome = await readyPost.sendReadyPost({
             publicationId: row.publicationId,
             mode: effectiveMode === 'approval' ? 'approval' : 'auto',
@@ -268,7 +291,7 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
         }
         readySent = sent;
         logger.info(`${source}.ready_posts_sent`, {
-          attempted: bridgedPublications.length,
+          attempted: previewPublications.length,
           sent,
         });
       }

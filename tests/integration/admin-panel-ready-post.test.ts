@@ -7,6 +7,7 @@ import { createLogger } from '../../src/observability/logger';
 import { ADMIN_PANEL_STRINGS } from '../../src/admin/panel-strings';
 import { createAdminPanelService } from '../../src/application/admin-panel/admin-panel-service';
 import { createReadyPostService } from '../../src/application/admin-panel/ready-post-service';
+import { renderEditorialPostText } from '../../src/domain/admin-post/editorial-post-render';
 import {
   mintPanelToken,
   ADMIN_PANEL_TOKEN_ACTIONS,
@@ -179,8 +180,23 @@ describe('the READY-post sender (ADR-0085 §19.1)', () => {
     expect(result).toEqual({ kind: 'sent', messageId: 1001 });
     expect(sends).toHaveLength(1);
     expect(sends[0]?.chatId).toBe(OWNER_ID);
-    expect(sends[0]?.text).toContain('📅 Ready to publish');
-    expect(sends[0]?.text).toContain('⏰ Next bridge tick: ~5 min');
+    // Phase 65 — the preview IS the rendered post, nothing else: no
+    // header lines at all, and the text equals exactly what the
+    // scheduler sends to the channel.
+    const rendered = renderEditorialPostText(
+      JSON.stringify({
+        schemaVersion: 1,
+        headlineFa: 'تیتر خبر گیمینگ',
+        summaryFa: 'خلاصهٔ خبر برای خوانندهٔ فارسی‌زبان',
+        modelClaims: [],
+      }),
+    );
+    expect(rendered.ok).toBe(true);
+    if (rendered.ok) {
+      expect(sends[0]?.text).toBe(rendered.envelope.text);
+    }
+    expect(sends[0]?.text).not.toContain('Ready to publish');
+    expect(sends[0]?.text).not.toContain('Next bridge tick');
     const labels = sends[0]?.buttons.flat().map((button) => button.text) ?? [];
     expect(labels).toEqual(['❌ Cancel', '🚀 Send Now']);
     // The buttons are owner-bound panel tokens (the a: contract).
@@ -283,7 +299,21 @@ describe('the READY-post sender (ADR-0085 §19.1)', () => {
     });
     expect(result.kind).toBe('sent');
     expect(sends).toHaveLength(1);
-    expect(sends[0]?.text).toContain('🧪 Dry run');
+    // Phase 65 — the dry-run preview is the rendered post alone, no
+    // '🧪 Dry run' header, and no buttons (as before).
+    const rendered = renderEditorialPostText(
+      JSON.stringify({
+        schemaVersion: 1,
+        headlineFa: 'تیتر خبر گیمینگ',
+        summaryFa: 'خلاصهٔ خبر برای خوانندهٔ فارسی‌زبان',
+        modelClaims: [],
+      }),
+    );
+    expect(rendered.ok).toBe(true);
+    if (rendered.ok) {
+      expect(sends[0]?.text).toBe(rendered.envelope.text);
+    }
+    expect(sends[0]?.text).not.toContain('Dry run');
     expect(sends[0]?.buttons).toHaveLength(0);
     const pubs = await db.prepare('SELECT COUNT(*) AS n FROM publications').first<{ n: number }>();
     expect(pubs?.n).toBe(0);

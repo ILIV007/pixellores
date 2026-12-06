@@ -99,18 +99,28 @@ export const AUTO_GATE_MIN_SUMMARY_SENTENCES = 2 as const;
 export const AUTO_GATE_MIN_SUMMARY_WORDS = 100 as const;
 
 /**
- * SHORT NEWS (ADR-0092 §2, owner order 2026-12-06): a compact post
- * format for brief items. The Dec 6 live evidence: 3 drafts refused
- * for `insufficient_summary` (source excerpts ~100 chars — too thin
- * for a 100-word body, but real news). A brief is a legitimate format,
- * NOT a thin main post: it needs at least one grounded claim and a
- * real summary (≥1 sentence, ≥15 words), and it is still on-topic
- * (the topic filter runs BEFORE this), still real facts, still a
- * photo (the send-time photo rule is unchanged), and a quote only
- * from a named source (the quote rule is unchanged). NO verdict is
- * required — a brief is a news flash, not an analysis. The 100–200
+ * SHORT NEWS (ADR-0092 §2, owner order 2026-12-06; bar raised Phase 65
+ * order 5, owner order 2026-12-06): a compact post format for brief
+ * items. The Dec 6 live evidence: 3 drafts refused for
+ * `insufficient_summary` (source excerpts ~100 chars — too thin for a
+ * 100-word body, but real news). A brief is a legitimate format, NOT
+ * a thin main post: it needs at least TWO distinct facts OR a real
+ * quote, and a real summary (≥1 sentence, ≥15 words), and it is still
+ * on-topic (the topic filter runs BEFORE this), still real facts,
+ * still a photo (the send-time photo rule is unchanged), and a quote
+ * only from a named source (the quote rule is unchanged). NO verdict
+ * is required — a brief is a news flash, not an analysis. The 100–200
  * word bar stays for the main editorial posts; short news is a
  * separate, legitimate format.
+ *
+ * The bar was RAISED from ≥1 claim because the old bar let an
+ * ANNOUNCEMENT through: the Dec 6 ~23:18 Corenswet / Superman DCU
+ * draft had exactly ONE vague claim, no quote, and a one-sentence
+ * summary ("he reacted and talked about the path ahead") — a topic
+ * with no substance, not a post. One vague fact is not a brief; a
+ * brief needs a second distinct fact to stand on, or a real quote
+ * (the mapper guarantees credible attribution when it writes the
+ * `quote` field, so its presence IS a real quote).
  *
  * The summary must ALSO be a BRIEF (<100 words, the full bar's
  * floor): a 1-claim draft with a 113-word body is a thin MAIN post
@@ -118,6 +128,7 @@ export const AUTO_GATE_MIN_SUMMARY_WORDS = 100 as const;
  * Only a genuinely short body qualifies as short news.
  */
 export const AUTO_GATE_SHORT_MIN_CLAIMS = 1 as const;
+export const AUTO_GATE_SHORT_MIN_DISTINCT_CLAIMS = 2 as const;
 export const AUTO_GATE_SHORT_MIN_SENTENCES = 1 as const;
 export const AUTO_GATE_SHORT_MIN_WORDS = 15 as const;
 export const AUTO_GATE_SHORT_MAX_WORDS = 99 as const;
@@ -227,25 +238,41 @@ function countDistinctClaims(claimTexts: readonly string[]): number {
   return new Set(claimTexts.map((text) => normalizeClaimText(text))).size;
 }
 
+/** Whether the stored document carries a real quote (ADR-0086 §6):
+ * the mapper writes the `quote` field ONLY with credible attribution,
+ * so a present, non-empty quote text IS a real quote — no
+ * re-validation here. */
+function hasDocumentQuote(document: Record<string, unknown>): boolean {
+  const quote = document['quote'];
+  if (typeof quote !== 'object' || quote === null || Array.isArray(quote)) {
+    return false;
+  }
+  const text = (quote as Record<string, unknown>)['text'];
+  return typeof text === 'string' && text.trim().length > 0;
+}
+
 /**
- * ADR-0092 §2 — the short-news bar. A draft that fails the full
- * (100-word / 3-claim) bar is a SHORT NEWS candidate when it still
- * has at least one grounded claim, at least one distinct fact, and a
- * real BRIEF summary (≥1 sentence, 15–99 words). The topic filter
- * already ran (step 6), so a short-news item is on-topic by
- * construction. A fragment (0 sentences or <15 words) is not a brief
- * — it stays thin. A long body (≥100 words) is not a brief either —
- * it is a thin main post, and stays `insufficient_claims`.
+ * ADR-0092 §2, bar raised Phase 65 order 5 — the short-news bar. A
+ * draft that fails the full (100-word / 3-claim) bar is a SHORT NEWS
+ * candidate when it still has at least one grounded claim, at least
+ * TWO distinct facts OR a real quote, and a real BRIEF summary (≥1
+ * sentence, 15–99 words). The topic filter already ran (step 6), so
+ * a short-news item is on-topic by construction. A fragment (0
+ * sentences or <15 words) is not a brief — it stays thin. A long
+ * body (≥100 words) is not a brief either — it is a thin main post,
+ * and stays `insufficient_claims`. A single vague claim with no
+ * quote is an announcement, not a brief — it stays thin too.
  */
 function meetsShortNewsBar(input: {
   readonly claimCount: number;
   readonly distinctClaimCount: number;
+  readonly hasQuote: boolean;
   readonly summaryText: string;
 }): boolean {
   const words = countSummaryWords(input.summaryText);
   return (
     input.claimCount >= AUTO_GATE_SHORT_MIN_CLAIMS &&
-    input.distinctClaimCount >= AUTO_GATE_SHORT_MIN_CLAIMS &&
+    (input.distinctClaimCount >= AUTO_GATE_SHORT_MIN_DISTINCT_CLAIMS || input.hasQuote) &&
     countSummarySentences(input.summaryText) >= AUTO_GATE_SHORT_MIN_SENTENCES &&
     words >= AUTO_GATE_SHORT_MIN_WORDS &&
     words <= AUTO_GATE_SHORT_MAX_WORDS
@@ -409,13 +436,14 @@ export function evaluateAutoPublishGate(documentJson: string): AutoGateVerdict {
   // the reason, not any one claim — and the report's limitation labels
   // ride verbatim.
   // ADR-0092 §2: before returning `insufficient_claims`, check the
-  // SHORT-NEWS bar — a brief with ≥1 grounded claim and a real
-  // summary is eligible as short news, not a thin main post.
+  // SHORT-NEWS bar — a brief with ≥2 distinct facts (or a real quote)
+  // and a real summary is eligible as short news, not a thin main post.
   const summaryText = typeof document['summaryFa'] === 'string' ? document['summaryFa'] : '';
   const distinctClaimCount = countDistinctClaims(claimTexts);
   const shortNewsBar = {
     claimCount: modelClaims.length,
     distinctClaimCount,
+    hasQuote: hasDocumentQuote(document),
     summaryText,
   };
   if (modelClaims.length < AUTO_GATE_MIN_CLAIMS) {

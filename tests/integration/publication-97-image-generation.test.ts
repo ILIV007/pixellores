@@ -408,7 +408,7 @@ describe('publication-97 image generation (ADR-0072)', () => {
     expect(messageCalls).toHaveLength(0);
   });
 
-  it('defers when generation fails (ADR-0086 §5: never blocks the post with a text send)', async () => {
+  it('sends as text on the photo-less slot when generation fails (Order 3: regen-first falls back, never blocks the post)', async () => {
     await insertStory('s-gen-4');
     await insertDraft('d-gen-4', 's-gen-4');
     await insertSourceItem('item-gen-4', 's-gen-4', null, 'https://example.com/article-4');
@@ -417,15 +417,17 @@ describe('publication-97 image generation (ADR-0072)', () => {
     await enqueue('pub-gen-4', 'd-gen-4');
     const report = await buildScheduler(transport, imageService).scanDuePublications();
 
+    // Order 3: the window is empty, so this is slot 1 (regen-first) —
+    // generation failed, so the post falls back to the photo-less slot
+    // and sends as text instead of deferring.
     expect(report.details[0]).toMatchObject({
       publicationId: 'pub-gen-4',
-      outcome: 'retry_scheduled',
-      code: 'photo_missing',
+      outcome: 'sent',
     });
     expect(imageService.calls).toBe(1);
     expect(bytesCalls).toHaveLength(0);
     expect(photoCalls).toHaveLength(0);
-    expect(messageCalls).toHaveLength(0);
+    expect(messageCalls).toHaveLength(1);
     // No generated asset row was written (the ledger insert happens
     // only after a successful generation).
     const assets = await executor.query<{ id: string }>({
@@ -434,7 +436,7 @@ describe('publication-97 image generation (ADR-0072)', () => {
     expect(assets.rows).toHaveLength(0);
   });
 
-  it('defers without spending generation when the caption cannot fit the disclosure (ADR-0086 §5)', async () => {
+  it('sends as text on the photo-less slot without spending generation when the caption cannot fit the disclosure (Order 3)', async () => {
     await insertStory('s-gen-5');
     await insertDraft('d-gen-5', 's-gen-5', 'خ'.repeat(1200));
     await insertSourceItem('item-gen-5', 's-gen-5', null, 'https://example.com/article-5');
@@ -443,19 +445,21 @@ describe('publication-97 image generation (ADR-0072)', () => {
     await enqueue('pub-gen-5', 'd-gen-5');
     const report = await buildScheduler(transport, imageService).scanDuePublications();
 
+    // Order 3: slot 1 (regen-first) — the caption cannot carry the
+    // disclosure, so generation is never attempted and the post falls
+    // back to the photo-less slot as text.
     expect(report.details[0]).toMatchObject({
       publicationId: 'pub-gen-5',
-      outcome: 'retry_scheduled',
-      code: 'photo_missing',
+      outcome: 'sent',
     });
     // The caption envelope is validated BEFORE the service call: zero
     // generation spent on a post that cannot carry the disclosure.
     expect(imageService.calls).toBe(0);
     expect(bytesCalls).toHaveLength(0);
-    expect(messageCalls).toHaveLength(0);
+    expect(messageCalls).toHaveLength(1);
   });
 
-  it('defers when the image service is not wired (ADR-0086 §5: no text send without a photo)', async () => {
+  it('sends as text on the photo-less slot when the image service is not wired (Order 3)', async () => {
     await insertStory('s-gen-6');
     await insertDraft('d-gen-6', 's-gen-6');
     await insertSourceItem('item-gen-6', 's-gen-6', null, 'https://example.com/article-6');
@@ -463,13 +467,14 @@ describe('publication-97 image generation (ADR-0072)', () => {
     await enqueue('pub-gen-6', 'd-gen-6');
     const report = await buildScheduler(transport, undefined).scanDuePublications();
 
+    // Order 3: slot 1 (regen-first) with no image service — generation
+    // is unavailable, so the post falls back to the photo-less slot.
     expect(report.details[0]).toMatchObject({
       publicationId: 'pub-gen-6',
-      outcome: 'retry_scheduled',
-      code: 'photo_missing',
+      outcome: 'sent',
     });
     expect(bytesCalls).toHaveLength(0);
-    expect(messageCalls).toHaveLength(0);
+    expect(messageCalls).toHaveLength(1);
   });
 
   it('sends 2 source photos as ONE media group (real only, caption ordinal 0)', async () => {

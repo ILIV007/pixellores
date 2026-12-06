@@ -1434,6 +1434,10 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
           destination: String(channelChatId),
           rewriteEnabled: aiFlags.geminiRewriteEnabled,
           panelEnabled,
+          // Phase 65 — the web panel carries no review flag: fail
+          // closed to NO auto preview (human-approved publications
+          // are still previewed — they are the human-approval path).
+          reviewEnabled: false,
           ownerTelegramId,
           botApi,
           imageGeneration: buildImageGeneration(),

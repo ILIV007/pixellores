@@ -38,7 +38,14 @@
  *   5. Verdict — the stored `document.verdict` sentence, with NO label
  *      (the old «حرف آخر:» label is gone by owner order). Absent when the
  *      document carries none — the sentence is never invented.
- *   6. House footer — the trailing `👾 @pixellores` blockquote, byte-pinned.
+ *   6. Postscript — a trailing «پ.ن: …» the rewrite appended to the
+ *      summary, split out at RENDER time (Phase 65 order 7, owner order
+ *      2026-12-06 23:25): the VERY LAST content line, after the verdict,
+ *      before the footer. The stored summary is untouched (the auto-gate
+ *      still reads `summaryFa` with the پ.ن for the summary floor).
+ *      Absent when the summary carries no trailing پ.ن — a mid-summary
+ *      «پ.ن» stays in the body.
+ *   7. House footer — the trailing `👾 @pixellores` blockquote, byte-pinned.
  *
  * Honesty contract (mirrors the whole admin-post pipeline):
  * - The stored editorial document is NOT trusted: it is parsed defensively
@@ -452,10 +459,74 @@ function readGamePageUrl(value: unknown): string | null | undefined {
 }
 
 // ---------------------------------------------------------------------------
+// Trailing postscript split (Phase 65 order 7)
+// ---------------------------------------------------------------------------
+
+/**
+ * Split a trailing «پ.ن» out of the summary at RENDER time (Phase 65
+ * order 7, owner order 2026-12-06 23:25 — live msg 35 had the پ.ن in
+ * the MIDDLE, at the end of the summary, with the verdict after it):
+ * when a پ.ن appears, it is the last content line — after the verdict,
+ * before the footer. The stored document is never rewritten; the split
+ * is a pure projection, so the auto-gate (which reads `summaryFa` for
+ * the summary floor) is unaffected.
+ *
+ * Mirrors the two trailing shapes `stripTrailingPostscript`
+ * (src/domain/ai/rewrite-prompt.ts, Order 2) recognizes — a final line
+ * starting with «پ.ن» and an inline trailing «پ.ن: …» after the last
+ * sentence. A mid-summary «پ.ن» (more content follows it) is NOT
+ * trailing and stays in the body, and a summary that would empty out
+ * is returned unsplit.
+ */
+export function splitTrailingPostscript(summary: string): {
+  readonly body: string;
+  readonly postscript: string | undefined;
+} {
+  const postscriptLinePattern = /^\s*پ\.\s*ن\s*:?/;
+  const lines = summary.split('\n');
+  let end = lines.length;
+  while (end > 0 && lines[end - 1]!.trim() === '') {
+    end -= 1;
+  }
+  if (end > 0 && postscriptLinePattern.test(lines[end - 1]!)) {
+    const postscript = lines[end - 1]!.trim();
+    const kept = lines.slice(0, end - 1);
+    while (kept.length > 0 && kept[kept.length - 1]!.trim() === '') {
+      kept.pop();
+    }
+    const body = kept.join('\n');
+    if (body.trim().length > 0) {
+      return { body, postscript };
+    }
+    return { body: summary, postscript: undefined };
+  }
+  const text = lines.slice(0, end).join('\n');
+  const inlinePattern = /پ\.\s*ن\s*:/g;
+  let last: RegExpExecArray | null = null;
+  let match: RegExpExecArray | null;
+  while ((match = inlinePattern.exec(text)) !== null) {
+    last = match;
+  }
+  if (last !== null) {
+    const after = text.slice(last.index + last[0].length);
+    // Trailing only: nothing on a later line after it, and no further
+    // sentence after its own closing punctuation.
+    if (!after.includes('\n') && !/[.!؟]\s+\S/.test(after)) {
+      const body = text.slice(0, last.index).trimEnd();
+      const postscript = text.slice(last.index).trim();
+      if (body.length > 0 && postscript.length > 0) {
+        return { body, postscript };
+      }
+    }
+  }
+  return { body: summary, postscript: undefined };
+}
+
+// ---------------------------------------------------------------------------
 // Block composition
 // ---------------------------------------------------------------------------
 
-type BlockRole = 'title' | 'body' | 'quote' | 'figures' | 'verdict' | 'footer';
+type BlockRole = 'title' | 'body' | 'quote' | 'figures' | 'verdict' | 'postscript' | 'footer';
 
 interface RenderBlock {
   readonly role: BlockRole;
@@ -653,6 +724,14 @@ function buildVerdictBlock(verdict: string): RenderBlock {
   };
 }
 
+function buildPostscriptBlock(postscript: string): RenderBlock {
+  return {
+    role: 'postscript',
+    text: isolateLatinSpan(foldDigitsToLatin(postscript)),
+    entities: [],
+  };
+}
+
 function buildFooterBlock(): RenderBlock {
   return {
     role: 'footer',
@@ -669,13 +748,19 @@ function buildFooterBlock(): RenderBlock {
 
 /**
  * Compose the v3 blocks in canonical order: title, body, quote, figures,
- * verdict, footer. Sections the document does not carry are absent —
- * nothing is invented to fill them.
+ * verdict, postscript, footer. Sections the document does not carry are
+ * absent — nothing is invented to fill them.
  */
 function buildBlocks(document: ParsedEditorialDocument): RenderBlock[] {
   const blocks: RenderBlock[] = [buildTitleBlock(document)];
-  if (document.summary.length > 0) {
-    blocks.push(buildBodyBlock(document.summary));
+  // Phase 65 order 7: a trailing «پ.ن» inside the summary is split out
+  // at render time into its own postscript block — it renders AFTER the
+  // verdict, as the last content line before the footer (msg 35: the پ.ن
+  // sat in the middle, at the end of the summary, with the verdict
+  // after it). The stored summary is untouched.
+  const { body, postscript } = splitTrailingPostscript(document.summary);
+  if (body.length > 0) {
+    blocks.push(buildBodyBlock(body));
   }
   if (document.quote !== undefined) {
     blocks.push(buildQuoteBlock(document.quote));
@@ -693,6 +778,9 @@ function buildBlocks(document: ParsedEditorialDocument): RenderBlock[] {
   }
   if (document.verdict !== undefined) {
     blocks.push(buildVerdictBlock(document.verdict));
+  }
+  if (postscript !== undefined) {
+    blocks.push(buildPostscriptBlock(postscript));
   }
   blocks.push(buildFooterBlock());
   return blocks;
@@ -748,7 +836,11 @@ const CAPTION_ROLE_PRIORITY: Readonly<Record<BlockRole, number>> = {
   body: 2,
   quote: 3,
   verdict: 4,
-  footer: 5,
+  // Phase 65 order 7: the postscript is kept AFTER the verdict — a
+  // postscript that would push the caption over budget is trimmed with
+  // the rest, never silently dropped ahead of the verdict.
+  postscript: 5,
+  footer: 6,
 };
 
 /** Drop the game line, then hard-trim the title line with '…' (absurd-headline edge). */
@@ -803,10 +895,10 @@ function wordTrimBlock(block: RenderBlock, room: number): RenderBlock | null {
 /**
  * Shrink the block list to the caption budget (1024 units incl. footer):
  * title + footer are mandatory; the middle blocks are kept in
- * figures > body > quote > verdict priority while they fit; the body —
- * the only prose block — may be word-trimmed to the remaining room, and
- * is dropped when even a trimmed sliver would not fit. Deterministic:
- * the same blocks always shrink to the same caption.
+ * figures > body > quote > verdict > postscript priority while they fit;
+ * the body — the only prose block — may be word-trimmed to the remaining
+ * room, and is dropped when even a trimmed sliver would not fit.
+ * Deterministic: the same blocks always shrink to the same caption.
  */
 function selectCaptionBlocks(blocks: readonly RenderBlock[]): {
   readonly blocks: readonly RenderBlock[];

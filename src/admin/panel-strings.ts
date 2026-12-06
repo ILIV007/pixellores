@@ -315,8 +315,6 @@ export interface AdminPanelUiStrings {
   readonly helpWindowLine: (cap: number) => string;
   readonly helpWebPanel: string;
   /** READY post (design §7). */
-  readonly readyTitle: string;
-  readonly readyNextTickLine: string;
   readonly readyCancelButton: string;
   readonly readySendButton: string;
   readonly readySentButton: string;
@@ -324,7 +322,6 @@ export interface AdminPanelUiStrings {
   readonly readyRejectButton: string;
   readonly readyCancelledTitle: string;
   readonly readyRejectedTitle: string;
-  readonly readyDryRunTitle: string;
   readonly readyPublishedTitle: string;
   readonly readyPublishedLine: (time: string, messageId: number, publicationId: string) => string;
   /** The rich `✅ Published` report (ADR-0094): headline + post link + practical details. */
@@ -630,8 +627,6 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     helpChangeMode: 'Change mode/cap: /menu schedule.',
     helpWindowLine: (cap) => `Window: 07:00–02:00 Tehran · Cap: ${cap}.`,
     helpWebPanel: 'Web panel: Phase 3.',
-    readyTitle: '📅 Ready to publish',
-    readyNextTickLine: '⏰ Next bridge tick: ~5 min',
     readyCancelButton: '❌ Cancel',
     readySendButton: '🚀 Send Now',
     readySentButton: '🚀 Sent',
@@ -639,7 +634,6 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     readyRejectButton: '❌ Reject',
     readyCancelledTitle: '🚫 Cancelled',
     readyRejectedTitle: '🚫 Rejected',
-    readyDryRunTitle: '🧪 Dry run',
     readyPublishedTitle: '✅ Published',
     readyPublishedLine: (time, messageId, publicationId) =>
       `${time} · #${messageId} · ${publicationId}`,
@@ -940,8 +934,6 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     helpChangeMode: 'تغییر حالت/سقف: /menu schedule.',
     helpWindowLine: (cap) => `پنجره: ۰۷:۰۰ تا ۰۲:۰۰ تهران · سقف: ${cap}.`,
     helpWebPanel: 'پنل وب: فاز ۳.',
-    readyTitle: '📅 آمادهٔ انتشار',
-    readyNextTickLine: '⏰ تیک بعدی پل: حدود ۵ دقیقه',
     readyCancelButton: '❌ لغو',
     readySendButton: '🚀 ارسال فوری',
     readySentButton: '🚀 ارسال شد',
@@ -949,7 +941,6 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     readyRejectButton: '❌ رد',
     readyCancelledTitle: '🚫 لغو شد',
     readyRejectedTitle: '🚫 رد شد',
-    readyDryRunTitle: '🧪 تست خشک',
     readyPublishedTitle: '✅ منتشر شد',
     readyPublishedLine: (time, messageId, publicationId) =>
       `${time} · #${messageId} · ${publicationId}`,

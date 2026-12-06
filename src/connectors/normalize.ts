@@ -225,6 +225,9 @@ export function buildRawProvenance(fields: {
   readonly originLabel: string;
   /** ADR-0068: the feed/og:image image URL (bounded https, else absent). */
   readonly imageUrl?: string | null;
+  /** Order 6 — every usable article-page image URL (distinct, at
+   * most 4, first entry === imageUrl); absent unless > 1 image. */
+  readonly imageUrls?: readonly string[] | null;
 }): Record<string, unknown> {
   const provenance: Record<string, unknown> = {
     connector: fields.connector,
@@ -244,8 +247,21 @@ export function buildRawProvenance(fields: {
   if (fields.imageUrl !== undefined && fields.imageUrl !== null) {
     provenance.imageUrl = truncateBounded(fields.imageUrl, 2048);
   }
+  // Order 6 — the extra images ride ONLY when there is more than one
+  // (a single image is already `imageUrl`); each entry is bounded
+  // like `imageUrl`, so the array costs at most 4 × 2048 chars.
+  if (fields.imageUrls !== undefined && fields.imageUrls !== null) {
+    const stored = fields.imageUrls
+      .filter((url) => typeof url === 'string' && url.length > 0)
+      .slice(0, 4)
+      .map((url) => truncateBounded(url, 2048));
+    if (stored.length > 1) {
+      provenance.imageUrls = stored;
+    }
+  }
   // Enforce the byte bound defensively (structured fields stay far below).
   if (JSON.stringify(provenance).length > INGESTION_LIMITS.rawJsonMaxBytes) {
+    delete provenance.imageUrls;
     delete provenance.link;
     delete provenance.publishedRaw;
     delete provenance.itemId;
@@ -268,6 +284,8 @@ export async function normalizeRawItem(input: {
     readonly guidPermalink?: string | null;
     /** ADR-0068: the feed/og:image image URL (validated upstream). */
     readonly imageUrl?: string | null;
+    /** Order 6 — every usable article-page image URL (validated upstream). */
+    readonly imageUrls?: readonly string[] | null;
   };
   readonly stripDownloads: boolean;
   readonly nowMs: number;
@@ -288,10 +306,26 @@ export async function normalizeRawItem(input: {
   }
   // ADR-0068: the image URL is re-validated at the persistence
   // boundary — an invalid value never reaches raw_json or the output.
-  const validatedImageUrl: string | null =
-    raw.imageUrl !== undefined && raw.imageUrl !== null && isHttpImageUrl(raw.imageUrl)
-      ? raw.imageUrl
-      : null;
+  // Order 6: the same validation over EVERY article-page image —
+  // distinct, document order, at most 4; `imageUrl` stays the first
+  // (the legacy carrier) and `imageUrls` the full list.
+  const imageCandidates: readonly string[] =
+    raw.imageUrls !== undefined && raw.imageUrls !== null && raw.imageUrls.length > 0
+      ? raw.imageUrls
+      : raw.imageUrl !== undefined && raw.imageUrl !== null
+        ? [raw.imageUrl]
+        : [];
+  const validatedImageUrls: string[] = [];
+  {
+    const seen = new Set<string>();
+    for (const candidate of imageCandidates) {
+      if (validatedImageUrls.length >= 4) break;
+      if (!isHttpImageUrl(candidate) || seen.has(candidate)) continue;
+      seen.add(candidate);
+      validatedImageUrls.push(candidate);
+    }
+  }
+  const validatedImageUrl: string | null = validatedImageUrls[0] ?? null;
 
   let bodyText = raw.bodyText === null ? '' : htmlToPlainText(raw.bodyText);
   let strippedCount = 0;
@@ -344,8 +378,10 @@ export async function normalizeRawItem(input: {
         fetchedAtMs: input.nowMs,
         originLabel: input.originLabel,
         imageUrl: validatedImageUrl,
+        imageUrls: validatedImageUrls.length > 1 ? validatedImageUrls : null,
       }),
       imageUrl: validatedImageUrl,
+      imageUrls: validatedImageUrls,
     },
     strippedDownloadLinkCount: strippedCount,
   };
@@ -363,4 +399,9 @@ export interface NormalizedItemOut {
   readonly rawJson: Record<string, unknown>;
   /** ADR-0068: the validated image URL, else null (never fetched here). */
   readonly imageUrl: string | null;
+  /** Order 6 — every validated image URL (distinct, at most 4, first
+   * entry === imageUrl); empty/absent when the item carries no image.
+   * Optional so hand-built items (design tests, other connectors'
+   * mocks) keep compiling — the normalizer always sets it. */
+  readonly imageUrls?: readonly string[];
 }

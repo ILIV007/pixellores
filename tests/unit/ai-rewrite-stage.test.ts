@@ -9,6 +9,8 @@ import {
   AI_REWRITE_SOUL_VERSION,
   buildNewsRewriteSystemPrompt,
   buildNewsRewriteUserPrompt,
+  pickCloserShape,
+  stripTrailingPostscript,
 } from '../../src/domain/ai/rewrite-prompt';
 import {
   aiRewriteOutputSchema,
@@ -17,7 +19,9 @@ import {
 } from '../../src/domain/ai/rewrite-schema';
 import {
   checkInboundRewritePreservesNumbers,
+  checkRewriteAddsSoul,
   checkRewritePreservesNumbers,
+  checkRewriteVerdictRepetition,
   foldDigitsForRewriteGuard,
 } from '../../src/domain/ai/rewrite-guard';
 import { createAiRewriteService } from '../../src/application/ai/rewrite-service';
@@ -53,23 +57,39 @@ import { createLogger } from '../../src/observability/logger';
  * ai-draft-service.test.ts (no native binding, no network, no real D1).
  */
 
-describe('rewrite prompt v2 (ADR-0070 §3, ADR-0086 §3)', () => {
+describe('rewrite prompt v3 (ADR-0070 §3, ADR-0086 §3, Phase 65 orders 1–2)', () => {
   it('is deterministic and version-stamped', () => {
     const first = buildNewsRewriteSystemPrompt();
     const second = buildNewsRewriteSystemPrompt();
     expect(first).toBe(second);
     expect(first).toContain(AI_REWRITE_PROMPT_VERSION);
-    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v2');
+    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v3');
     expect(AI_REWRITE_SOUL_VERSION).toBe('v1');
   });
 
-  it('ADR-0086 §3: prompt v2 demands a verdict, the rumor rule, the admin-voice aside and verbatim naming', () => {
+  it('Phase 65 order 1: prompt v3 demands a new-angle verdict, never a restatement', () => {
     const system = buildNewsRewriteSystemPrompt();
     expect(system).toContain('"verdict"');
     expect(system).toContain('برداشتِ بسته‌کننده');
+    expect(system).toContain('زاویهٔ تازه');
+    expect(system).toContain('هرگز فکت‌های خلاصه را دوباره');
+    expect(system).toContain('جمع‌بندی خنثیِ همان فکت‌ها verdict نیست');
+    expect(system).toContain('قلابِ کوتاه و تیز');
     expect(system).toContain('«احتمال» یا');
     expect(system).toContain('«پ.ن: …»');
     expect(system).toContain('عین شکل لاتینِ پیش‌نویس خام');
+  });
+
+  it('Phase 65 order 2: prompt v3 makes the summary closing vary — the پ.ن is the exception, not the default', () => {
+    const system = buildNewsRewriteSystemPrompt();
+    expect(system).toContain('پایان‌بندی خلاصه از پستی به پست دیگر فرق می‌کند');
+    expect(system).toContain('یک سؤال از');
+    expect(system).toContain('یک واکنش یک‌خطی');
+    expect(system).toContain('یک نکتهٔ کوتاه زمینه‌ای');
+    expect(system).toContain('یا هیچ');
+    expect(system).toContain('پایان‌بندی اضافه‌ای');
+    expect(system).toContain('«پ.ن» استثناست، نه پیش‌فرض');
+    expect(system).toContain('قابل‌پیش‌بینی');
   });
 
   it('carries the Soul v1 voice rules that left the Workers AI draft prompt', () => {
@@ -122,6 +142,35 @@ describe('rewrite prompt v2 (ADR-0070 §3, ADR-0086 §3)', () => {
         sourceName: 'منبع رسمی',
       }),
     );
+  });
+
+  it('Phase 65 order 2: an assigned closer shape is named per post; without one, no shape line appears', () => {
+    const withShape = buildNewsRewriteUserPrompt({
+      headlineFa: 'تیتر خام',
+      summaryFa: 'خلاصهٔ خام',
+      claimTexts: ['ادعای اول'],
+      sourceName: 'منبع رسمی',
+      closerShape: 'question',
+    });
+    expect(withShape).toContain('شکل پایان‌بندی این پست:');
+    expect(withShape).toContain('یک سؤال کوتاه از خواننده');
+    expect(withShape).toContain('فقط همین یک شکل را به کار ببر');
+    expect(withShape).not.toContain('«پ.ن: …»');
+    const noneShape = buildNewsRewriteUserPrompt({
+      headlineFa: 'تیتر خام',
+      summaryFa: 'خلاصهٔ خام',
+      claimTexts: ['ادعای اول'],
+      sourceName: 'منبع رسمی',
+      closerShape: 'none',
+    });
+    expect(noneShape).toContain('بدون پایان‌بندی اضافه');
+    const noShape = buildNewsRewriteUserPrompt({
+      headlineFa: 'تیتر خام',
+      summaryFa: 'خلاصهٔ خام',
+      claimTexts: ['ادعای اول'],
+      sourceName: 'منبع رسمی',
+    });
+    expect(noShape).not.toContain('شکل پایان‌بندی این پست');
   });
 });
 
@@ -308,6 +357,184 @@ describe('claim-preservation guard (ADR-0070 §3, ADR-0066 digit folding)', () =
       rewrittenVerdictFa: 'برداشت پایانی: خبر تازه‌ای است.',
     });
     expect(outcome.ok).toBe(true);
+  });
+});
+
+describe('verdict-repetition guard (rewrite v3, Phase 65 order 1)', () => {
+  // The two live December 6 auto-approved posts, verbatim: in both,
+  // the verdict restates the summary and the summary ends with an
+  // identical «پ.ن:» line.
+  const POST_A_SUMMARY =
+    'توسعه‌دهنده nWay اعلام کرده که بازی مبارزه‌ای Power Rangers: Battle for the Grid که سال ۲۰۱۹ منتشر شده بود، قراره از همه پلتفرم‌ها حذف بشه و پشتیبانی آنلاینش هم اواخر همین ماه پرونده‌اش بسته می‌شه. این یعنی به زودی دیگه دسترسی به بازی برای بازیکنان ممکن نیست. پ.ن: اگه این بازی رو داری، بهتره از همین روزهای آخرش لذت ببری.';
+  const POST_A_VERDICT =
+    'بازی Power Rangers: Battle for the Grid به زودی از تمامی پلتفرم‌ها حذف شده و سرورهای آنلاین آن اواخر همین ماه خاموش خواهند شد.';
+  const POST_B_SUMMARY =
+    'بازی‌های تازه‌ای مثل Attack on Titan 3 و Professor Layton and the New World of Steam بالاخره تو ژاپن عرضه شدن و برای پلتفرم‌های مختلفی مثل پلی‌استیشن ۵، ایکس‌باکس سری، سوییچ ۲ و پی‌سی در دسترس قرار گرفتن. این عرضه یکی از خبرهای مهم این هفته تو حوزه گیم ژاپنه. پ.ن: دیدن این حجم از انتشار بازی روی پلتفرم‌های مختلف، نشون میده این هفته بازار ژاپن حسابی شلوغ بوده.';
+  const POST_B_VERDICT = 'این بازی‌های تازه الان برای پلتفرم‌های مختلف در ژاپن عرضه شده‌اند.';
+
+  it('refuses the Power Rangers verdict: it restates the summary', () => {
+    const outcome = checkRewriteVerdictRepetition({
+      summaryFa: POST_A_SUMMARY,
+      verdictFa: POST_A_VERDICT,
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.code).toBe('verdict_repeats_summary');
+    }
+  });
+
+  it('refuses the Japan-releases verdict: it restates the summary', () => {
+    const outcome = checkRewriteVerdictRepetition({
+      summaryFa: POST_B_SUMMARY,
+      verdictFa: POST_B_VERDICT,
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.code).toBe('verdict_repeats_summary');
+    }
+  });
+
+  it('passes a genuine new-angle verdict on the same summary', () => {
+    const outcome = checkRewriteVerdictRepetition({
+      summaryFa: POST_A_SUMMARY,
+      verdictFa: 'اگه بازی رو داری، این هفته آخرین فرصتته',
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  it('passes a short verdict: under four content words it cannot restate', () => {
+    const outcome = checkRewriteVerdictRepetition({
+      summaryFa: POST_A_SUMMARY,
+      verdictFa: 'خبر مهمی است',
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  it('passes a verdict that shares only a word or two with the summary', () => {
+    const outcome = checkRewriteVerdictRepetition({
+      summaryFa: POST_B_SUMMARY,
+      verdictFa: 'حالا باید دید سونی برای این هفته چه برنامه‌ای دارد',
+    });
+    expect(outcome.ok).toBe(true);
+  });
+});
+
+describe('dryness guard (rewrite v3, Phase 65 order 5)', () => {
+  // The Dec 6 Corenswet lesson: the Soul rewrite RAN but stayed dry
+  // because there was nothing to rewrite WITH — a rewrite that echoes
+  // the raw summary word-for-word is not Soul, it is a re-polish.
+  // The overlap is the fraction of the rewritten summary's content
+  // stems that appear in the raw summary's stem set (the same
+  // normalization as the verdict-repetition guard).
+  const RAW_SUMMARY =
+    'استودیو بازی تازه را معرفی کرد و جزئیات گیم‌پلی را نشان داد و تاریخ انتشار را هم اعلام کرد.';
+
+  it('refuses a verbatim echo: overlap 1.0', () => {
+    const outcome = checkRewriteAddsSoul({
+      rawSummaryFa: RAW_SUMMARY,
+      rewrittenSummaryFa: RAW_SUMMARY,
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.code).toBe('rewrite_still_dry');
+    }
+  });
+
+  it('refuses a near-echo: one word changed on a 13-stem summary (12/13 ≈ 0.92)', () => {
+    const outcome = checkRewriteAddsSoul({
+      rawSummaryFa: RAW_SUMMARY,
+      rewrittenSummaryFa:
+        'استودیو بازی جدید را معرفی کرد و جزئیات گیم‌پلی را نشان داد و تاریخ انتشار را هم اعلام کرد.',
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.code).toBe('rewrite_still_dry');
+    }
+  });
+
+  it('refuses at the threshold: 4 of 5 kept words (0.8) is still an echo', () => {
+    const outcome = checkRewriteAddsSoul({
+      rawSummaryFa: 'استودیو بازی تازه را معرفی کرد',
+      rewrittenSummaryFa: 'استودیو بازی تازه را رونمایی کرد',
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.code).toBe('rewrite_still_dry');
+    }
+  });
+
+  it('passes a genuinely revoiced rewrite: same facts, new wording (~0.15)', () => {
+    const outcome = checkRewriteAddsSoul({
+      rawSummaryFa: RAW_SUMMARY,
+      rewrittenSummaryFa:
+        'بالاخره نوبت رونمایی رسید؛ سازنده‌ها از گیم‌پلی پرده برداشتند و گفتند کی می‌تونید بازی کنید.',
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  it('passes just below the threshold: 3 of 5 kept words (0.6)', () => {
+    const outcome = checkRewriteAddsSoul({
+      rawSummaryFa: 'استودیو بازی تازه را معرفی کرد',
+      rewrittenSummaryFa: 'سازنده بازی تازه را رونمایی کرد',
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  it('passes an empty rewritten summary here: emptiness is the numbers guard’s job, not this one’s', () => {
+    const outcome = checkRewriteAddsSoul({
+      rawSummaryFa: RAW_SUMMARY,
+      rewrittenSummaryFa: '   ',
+    });
+    expect(outcome.ok).toBe(true);
+  });
+});
+
+describe('closer shape picker + postscript sanitizer (rewrite v3, Phase 65 order 2)', () => {
+  it('distributes across draft ids and is stable for the same id', () => {
+    const shapes = new Set(
+      [
+        'edd_test',
+        'draft-1',
+        'draft-2',
+        'draft-3',
+        'draft-4',
+        'draft-5',
+        'draft-6',
+        'draft-7',
+        'draft-8',
+        'draft-9',
+        'draft-10',
+        'item-0001',
+      ].map((draftId) => pickCloserShape(draftId)),
+    );
+    expect(shapes.size).toBeGreaterThanOrEqual(3);
+    expect(pickCloserShape('edd_test')).toBe(pickCloserShape('edd_test'));
+    expect(pickCloserShape('draft-2')).toBe('ps');
+    expect(pickCloserShape('edd_test')).toBe('context');
+  });
+
+  it('drops a trailing پ.ن line when the shape is not ps, and keeps it when it is', () => {
+    const summary = 'خلاصهٔ خبر اینجاست.\nپ.ن: نکتهٔ اضافهٔ ادمین.';
+    expect(stripTrailingPostscript(summary, 'question')).toBe('خلاصهٔ خبر اینجاست.');
+    expect(stripTrailingPostscript(summary, 'none')).toBe('خلاصهٔ خبر اینجاست.');
+    expect(stripTrailingPostscript(summary, 'ps')).toBe(summary);
+  });
+
+  it('drops an inline trailing پ.ن after the last sentence when the shape is not ps', () => {
+    const summary =
+      'استودیو بازی تازه را معرفی کرد. پ.ن: اگه این بازی رو داری، بهتره از همین روزهای آخرش لذت ببری.';
+    expect(stripTrailingPostscript(summary, 'reaction')).toBe('استودیو بازی تازه را معرفی کرد.');
+    expect(stripTrailingPostscript(summary, 'ps')).toBe(summary);
+  });
+
+  it('leaves a mid-summary پ.ن alone: only a trailing one is stripped', () => {
+    const summary = 'خلاصهٔ خبر اینجاست.\nپ.ن: نکتهٔ وسط.\nادامهٔ خبر اینجا تمام می‌شود.';
+    expect(stripTrailingPostscript(summary, 'question')).toBe(summary);
+  });
+
+  it('leaves a summary without any پ.ن untouched, and never empties a summary', () => {
+    expect(stripTrailingPostscript('خلاصهٔ سادهٔ خبر.', 'none')).toBe('خلاصهٔ سادهٔ خبر.');
+    expect(stripTrailingPostscript('پ.ن: فقط همین.', 'none')).toBe('پ.ن: فقط همین.');
   });
 });
 
@@ -514,7 +741,7 @@ describe('mapper: soulForm optional + rewrite block (ADR-0070 §4)', () => {
       categoryEmoji: '🔵',
       trustLabel: '#گزارش‌شده',
       model: 'gemini-3.5-flash-lite',
-      promptVersion: 'pixel-news-rewrite-v2',
+      promptVersion: 'pixel-news-rewrite-v3',
       soulVersion: 'v1',
       attempts: 1,
       rewrittenAtMs: 1_700_000_000_000,
@@ -762,7 +989,7 @@ describe('rewrite service (ADR-0070 §3)', () => {
       expect(outcome.attempts).toHaveLength(1);
       expect(outcome.attempts[0]?.modelId).toBe('gemini-3.5-flash-lite');
       expect(outcome.attempts[0]?.outcome).toBe('succeeded');
-      expect(outcome.attempts[0]?.promptVersion).toBe('pixel-news-rewrite-v2');
+      expect(outcome.attempts[0]?.promptVersion).toBe('pixel-news-rewrite-v3');
     }
     expect(port.calls).toHaveLength(1);
     expect(port.calls[0]?.maxOutputTokens).toBe(AI_REWRITE_MAX_OUTPUT_TOKENS);
@@ -865,6 +1092,102 @@ describe('rewrite service (ADR-0070 §3)', () => {
       expect(outcome.attempts[1]?.modelId).toBe('gemini-3.1-flash-lite');
     }
     expect(port.calls).toHaveLength(2);
+  });
+
+  it('Phase 65 order 1: a verdict that repeats the summary is an invalid_output attempt and the ladder continues', async () => {
+    const repeatingRewrite = JSON.stringify({
+      headlineFa: 'تیتر بازنویسی‌شده',
+      summaryFa: 'استودیو بازی تازه را معرفی کرد و جزئیات گیم‌پلی را نشان داد.',
+      verdict: 'استودیو بازی تازه را معرفی کرد و جزئیات گیم‌پلی را نشان داد.',
+      categoryEmoji: '🔵',
+      trustLabel: '#گزارش‌شده',
+    });
+    const { service, port } = baseRewriteService({
+      port: createFakeGeminiPort([
+        { kind: 'ok', rawText: repeatingRewrite },
+        { kind: 'ok', rawText: VALID_REWRITE_JSON },
+      ]),
+    });
+    const outcome = await service.rewriteNewsDraft(REWRITE_REQUEST);
+    expect(outcome.kind).toBe('rewritten');
+    if (outcome.kind === 'rewritten') {
+      expect(outcome.attempts).toHaveLength(2);
+      expect(outcome.attempts[0]?.outcome).toBe('invalid_output');
+      expect(outcome.attempts[0]?.modelId).toBe('gemini-3.5-flash-lite');
+      expect(outcome.attempts[1]?.outcome).toBe('succeeded');
+      expect(outcome.attempts[1]?.modelId).toBe('gemini-3.1-flash-lite');
+    }
+    expect(port.calls).toHaveLength(2);
+  });
+
+  it('Phase 65 order 5: a rewritten summary that echoes the raw summary is an invalid_output attempt and the ladder continues', async () => {
+    // The raw summary is 'خلاصهٔ خام' (REWRITE_REQUEST) and the first
+    // model returns it word-for-word — a dry echo, not Soul. The
+    // dryness guard refuses it AFTER the numbers and repetition guards
+    // pass (no numbers, no verdict repetition), and the ladder falls
+    // to the next Gemini model.
+    const echoRewrite = JSON.stringify({
+      headlineFa: 'تیتر بازنویسی‌شده',
+      summaryFa: 'خلاصهٔ خام',
+      verdict: 'برداشت Soul: خبر ارزش دنبال‌کردن دارد.',
+      categoryEmoji: '🔵',
+      trustLabel: '#گزارش‌شده',
+    });
+    const { service, port } = baseRewriteService({
+      port: createFakeGeminiPort([
+        { kind: 'ok', rawText: echoRewrite },
+        { kind: 'ok', rawText: VALID_REWRITE_JSON },
+      ]),
+    });
+    const outcome = await service.rewriteNewsDraft(REWRITE_REQUEST);
+    expect(outcome.kind).toBe('rewritten');
+    if (outcome.kind === 'rewritten') {
+      expect(outcome.attempts).toHaveLength(2);
+      expect(outcome.attempts[0]?.outcome).toBe('invalid_output');
+      expect(outcome.attempts[0]?.modelId).toBe('gemini-3.5-flash-lite');
+      expect(outcome.attempts[1]?.outcome).toBe('succeeded');
+      expect(outcome.attempts[1]?.modelId).toBe('gemini-3.1-flash-lite');
+      expect(outcome.rewrite.summaryFa).toBe('خلاصهٔ بازنویسی‌شده');
+    }
+    expect(port.calls).toHaveLength(2);
+  });
+
+  it('Phase 65 order 2: the service strips a trailing پ.ن when the assigned shape is not ps', async () => {
+    // 'edd_test' hashes to the 'context' shape (see the picker test).
+    const withPostscript = JSON.stringify({
+      headlineFa: 'تیتر بازنویسی‌شده',
+      summaryFa: 'خلاصهٔ بازنویسی‌شده\nپ.ن: نکتهٔ اضافهٔ ادمین.',
+      verdict: 'برداشت Soul: خبر ارزش دنبال‌کردن دارد.',
+      categoryEmoji: '🔵',
+      trustLabel: '#گزارش‌شده',
+    });
+    const { service } = baseRewriteService({
+      port: createFakeGeminiPort([{ kind: 'ok', rawText: withPostscript }]),
+    });
+    const outcome = await service.rewriteNewsDraft(REWRITE_REQUEST);
+    expect(outcome.kind).toBe('rewritten');
+    if (outcome.kind === 'rewritten') {
+      expect(outcome.rewrite.summaryFa).toBe('خلاصهٔ بازنویسی‌شده');
+    }
+  });
+
+  it('Phase 65 order 2: the service keeps a trailing پ.ن when the assigned shape is ps', async () => {
+    // 'draft-2' hashes to the 'ps' shape (see the picker test).
+    const withPostscript = JSON.stringify({
+      headlineFa: 'تیتر بازنویسی‌شده',
+      summaryFa: 'خلاصهٔ بازنویسی‌شده\nپ.ن: نکتهٔ اضافهٔ ادمین.',
+      verdict: 'برداشت Soul: خبر ارزش دنبال‌کردن دارد.',
+      categoryEmoji: '🔵',
+      trustLabel: '#گزارش‌شده',
+    });
+    const { service } = baseRewriteService({
+      port: createFakeGeminiPort([{ kind: 'ok', rawText: withPostscript }]),
+    });
+    const outcome = await service.rewriteNewsDraft({ ...REWRITE_REQUEST, draftId: 'draft-2' });
+    expect(outcome.kind).toBe('rewritten');
+    if (outcome.kind === 'rewritten') {
+      expect(outcome.rewrite.summaryFa).toBe('خلاصهٔ بازنویسی‌شده\nپ.ن: نکتهٔ اضافهٔ ادمین.');
+    }
   });
 
   it('a guard failure on every model defers as provider_unavailable', async () => {

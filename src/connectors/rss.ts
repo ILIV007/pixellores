@@ -65,6 +65,39 @@ const OG_IMAGE_TIMEOUT_MS = 5_000;
 /** Bounded meta-tag scan (a pathological page cannot loop forever). */
 const OG_IMAGE_MAX_META_TAGS = 100;
 
+/** Order 6 — at most this many article-page images per item (the
+ * editorial album cap: EDITORIAL_ALBUM_MAX_PHOTOS / POST_ALBUM_MAX_ITEMS). */
+export const OG_IMAGES_MAX_PER_ITEM = 4;
+
+/**
+ * Extract ALL usable image URLs from article HTML — every `og:image`
+ * plus `twitter:image` (`property` or `name` attribute, either quote
+ * style, either attribute order), distinct, in document order, at
+ * most OG_IMAGES_MAX_PER_ITEM. A missing, relative, or non-https
+ * value is skipped; `og:image:width` / `:height` / `:secure_url`
+ * siblings are not images and never match (the property must be
+ * exactly `og:image` or `twitter:image`). No inline `<img>` scraping:
+ * the article body is too noisy (ads, avatars, related thumbnails).
+ */
+export function extractOgImages(html: string, max = OG_IMAGES_MAX_PER_ITEM): string[] {
+  const metaTags = html.match(/<meta\b[^>]*>/gi) ?? [];
+  const bounded = metaTags.slice(0, OG_IMAGE_MAX_META_TAGS);
+  const seen = new Set<string>();
+  const urls: string[] = [];
+  for (const tag of bounded) {
+    if (urls.length >= max) break;
+    const property = /(?:property|name)\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    const name = (property?.[1] ?? property?.[2] ?? '').toLowerCase();
+    if (name !== 'og:image' && name !== 'twitter:image') continue;
+    const content = /content\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    const url = content?.[1] ?? content?.[2] ?? null;
+    if (url === null || !isHttpImageUrl(url) || seen.has(url)) continue;
+    seen.add(url);
+    urls.push(url);
+  }
+  return urls;
+}
+
 /**
  * Extract the first valid `og:image` URL from article HTML. The
  * `<meta property="og:image" content="...">` tag is matched
@@ -72,15 +105,7 @@ const OG_IMAGE_MAX_META_TAGS = 100;
  * order; a missing, relative, or non-https value yields null.
  */
 export function extractOgImage(html: string): string | null {
-  const metaTags = html.match(/<meta\b[^>]*>/gi) ?? [];
-  const bounded = metaTags.slice(0, OG_IMAGE_MAX_META_TAGS);
-  for (const tag of bounded) {
-    if (!/\bog:image\b/i.test(tag)) continue;
-    const content = /content\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
-    const url = content?.[1] ?? content?.[2] ?? null;
-    if (url !== null && isHttpImageUrl(url)) return url;
-  }
-  return null;
+  return extractOgImages(html, 1)[0] ?? null;
 }
 
 function parseCursor(cursor: string | null): FeedCursor {
@@ -135,6 +160,9 @@ function parseCursor(cursor: string | null): FeedCursor {
  * request count is honestly carried (each attempt charged exactly
  * what the transport reports). The returned item ORDER is unchanged
  * (feed order); only the FETCH order is newest-first.
+ * Order 6: one article fetch now captures ALL of the page's usable
+ * images (og:image + twitter:image, at most 4 per item) — a story
+ * whose source article has several photos carries them all.
  */
 async function resolveOgImages(input: {
   readonly items: readonly ParsedFeedItem[];
@@ -179,9 +207,18 @@ async function resolveOgImages(input: {
       continue;
     }
     if (result.status !== 200) continue;
-    const ogImage = extractOgImage(result.bodyText);
-    if (ogImage !== null) {
-      items[index] = { ...item, imageUrl: ogImage };
+    // Order 6 — the article page may carry SEVERAL photos: keep them
+    // all (distinct, at most 4 per item). `imageUrl` stays the first
+    // (the legacy single-photo carrier); `imageUrls` is set only when
+    // the page had more than one, so a single-image article is stored
+    // exactly as before.
+    const ogImages = extractOgImages(result.bodyText);
+    if (ogImages.length > 0) {
+      items[index] = {
+        ...item,
+        imageUrl: ogImages[0]!,
+        ...(ogImages.length > 1 ? { imageUrls: ogImages } : {}),
+      };
     }
   }
   return { items, requestCount };
@@ -359,6 +396,7 @@ export function createRssConnector(): SourceConnector {
               author: rawItem.author,
               publishedRaw: rawItem.publishedRaw,
               imageUrl: rawItem.imageUrl,
+              imageUrls: rawItem.imageUrls,
             },
             stripDownloads,
             nowMs: effects.nowMs(),

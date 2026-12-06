@@ -43,6 +43,11 @@ export interface ParsedFeedItem {
   /** First https image URL (feed enclosure / media:content /
    * media:thumbnail, Atom enclosure link), else null. */
   readonly imageUrl: string | null;
+  /** Order 6 — every usable article-page image URL for this item
+   * (og:image + twitter:image, distinct, at most 4), set by the RSS
+   * connector's article fetch; absent when the item carries at most
+   * one image. `imageUrl` is always the first entry. */
+  readonly imageUrls?: readonly string[];
 }
 
 export interface ParsedFeed {
