@@ -358,7 +358,7 @@ describe('bridge rewrite seam — Gemini only after the gate (ADR-0086 §4, owne
   const REWRITTEN_BLOCK = {
     status: 'rewritten',
     model: 'gemini',
-    promptVersion: 'pixel-news-rewrite-v2',
+    promptVersion: 'pixel-news-rewrite-v3',
     soulVersion: 'v1',
     attempts: 1,
     rewrittenAtMs: NOW,

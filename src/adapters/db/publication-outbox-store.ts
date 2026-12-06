@@ -48,6 +48,7 @@ import {
   transitionPublication,
   type PublicationStatus,
 } from '../../domain/publishing/outbox-lifecycle';
+import { PHOTO_LESS_WINDOW, PHOTO_LESS_WINDOW_MS } from '../../domain/publishing/photo-less-policy';
 
 const MAX_DESTINATION_LENGTH = 256;
 const MAX_LAST_ERROR_LENGTH = 128;
@@ -1221,6 +1222,58 @@ export async function listRecentPublishedHistory(
       // previous send).
       .reverse()
   );
+}
+
+/** The photo-less budget window read (Order 3 — see photo-less-policy). */
+export interface PhotoLessBudgetWindow {
+  readonly total: number;
+  readonly photoLess: number;
+}
+
+/**
+ * Order 3 (owner order 2026-12-06) — the photo-less budget window: the
+ * last `limit` published posts inside the trailing `windowDaysMs`
+ * window, and how many of them went out photo-less. A publication
+ * counts as photo-less iff it has ZERO media_usages rows (a text send
+ * records no usage rows — only photo/generated sends do — so
+ * "published with 0 media usages" IS photo-less). Two bounded reads:
+ * one for the ids (newest-first by published_at, id), one GROUP BY over
+ * the usages of exactly those ids (the PK covers publication_id +
+ * ordinal, so the lookup is index-backed). The window bound keeps
+ * pre-policy photo-less posts from consuming slots.
+ */
+export async function readPhotoLessBudgetWindow(
+  executor: DbExecutor,
+  input: { readonly nowMs: number; readonly limit?: number; readonly windowDaysMs?: number },
+): Promise<PhotoLessBudgetWindow> {
+  const limit = Math.max(1, Math.min(512, Math.floor(input.limit ?? PHOTO_LESS_WINDOW)));
+  const windowDaysMs = input.windowDaysMs ?? PHOTO_LESS_WINDOW_MS;
+  const rows = await executor.query<{ readonly id: string }>({
+    sql: `SELECT id FROM publications
+          WHERE status = 'published' AND published_at IS NOT NULL
+            AND published_at <= ? AND published_at >= ?
+          ORDER BY published_at DESC, id DESC
+          LIMIT ?`,
+    params: [input.nowMs, input.nowMs - windowDaysMs, limit],
+  });
+  const ids = rows.rows.map((row) => row.id);
+  if (ids.length === 0) {
+    return { total: 0, photoLess: 0 };
+  }
+  const placeholders = ids.map(() => '?').join(', ');
+  const used = await executor.query<{
+    readonly publication_id: string;
+    readonly usage_count: number;
+  }>({
+    sql: `SELECT publication_id, COUNT(*) AS usage_count FROM media_usages
+          WHERE publication_id IN (${placeholders}) GROUP BY publication_id`,
+    params: ids,
+  });
+  const withUsage = new Set(used.rows.map((row) => row.publication_id));
+  return {
+    total: ids.length,
+    photoLess: ids.filter((id) => !withUsage.has(id)).length,
+  };
 }
 
 export interface TodayPublishedRow {

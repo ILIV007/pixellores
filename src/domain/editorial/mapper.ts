@@ -460,7 +460,7 @@ export interface EditorialDraftRewriteBlock {
   readonly status: 'rewritten' | 'failed' | 'pending';
   /** Provider that authored the final text ('gemini' — never Workers AI). */
   readonly model: string;
-  /** Rewrite prompt version (pixel-news-rewrite-v2, ADR-0086 §3). */
+  /** Rewrite prompt version (pixel-news-rewrite-v3, Phase 65). */
   readonly promptVersion: string;
   /** Soul version the rewrite prompt encodes (v1). */
   readonly soulVersion: string;

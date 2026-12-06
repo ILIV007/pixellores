@@ -81,6 +81,9 @@ async function insertSourceItem(
   storyId: string,
   imageUrl: string | null,
   articleUrl: string,
+  /** Order 6 — every image URL of this item (raw_json.imageUrls); the
+   * first entry must equal imageUrl. */
+  imageUrls?: readonly string[],
 ): Promise<void> {
   // One source row per item (a multi-photo story needs several items in
   // one test — the id is per-item, never shared).
@@ -103,7 +106,13 @@ async function insertSourceItem(
       articleUrl,
       NOW_MORNING,
       NOW_MORNING,
-      JSON.stringify(imageUrl === null ? {} : { imageUrl }),
+      JSON.stringify(
+        imageUrl === null
+          ? {}
+          : imageUrls !== undefined
+            ? { imageUrl, imageUrls: [...imageUrls] }
+            : { imageUrl },
+      ),
     ],
   });
   await executor.run({
@@ -231,6 +240,35 @@ function buildScheduler(transport: PublicationChannelTransport) {
   });
 }
 
+async function seedExhaustedPhotoLessBudget(): Promise<void> {
+  // Order 3: two photo-less published posts inside the 7-day window
+  // spend both budget slots, so the next no-photo post retries
+  // (photo_missing) instead of taking a slot. Stamped 2h before the
+  // scan: the policy schedules a send 25–45 min after the last
+  // published post, so a seed stamped "now" would defer the
+  // candidate (deferred_time) instead of reaching the send terminal.
+  for (const suffix of ['seed-a', 'seed-b']) {
+    await insertStory(`s-${suffix}`);
+    await insertDraft(`d-${suffix}`, `s-${suffix}`);
+    await executor.run({
+      sql: `INSERT INTO publications (id, story_id, draft_id, status, priority, approval_mode,
+              scheduled_at, run_after, claimed_at, lease_until, published_at, attempts,
+              max_attempts, idempotency_key, last_error, created_at, updated_at)
+            VALUES (?, ?, ?, 'published', 62, 'safe_auto', NULL, ?, NULL, NULL, ?, 0, 3, ?, NULL, ?, ?)`,
+      params: [
+        `pub-${suffix}`,
+        `s-${suffix}`,
+        `d-${suffix}`,
+        NOW_MORNING,
+        NOW_MORNING - 2 * 60 * 60_000,
+        `pidek-${suffix}`,
+        NOW_MORNING,
+        NOW_MORNING,
+      ],
+    });
+  }
+}
+
 beforeEach(async () => {
   await applyMigrations(db, MIGRATIONS);
   for (const table of [
@@ -323,7 +361,8 @@ describe('publication-94 photo send (ADR-0068)', () => {
     expect(asset?.attribution).toBe('cdn.example.com');
   });
 
-  it('never sends as text when the story has no image (ADR-0086 §5: photo-mandatory)', async () => {
+  it('never sends as text when the story has no image and the photo-less budget is exhausted (ADR-0086 §5, Order 3)', async () => {
+    await seedExhaustedPhotoLessBudget();
     await insertStory('s-photo-3');
     await insertDraft('d-photo-3', 's-photo-3');
     await insertSourceItem('item-3', 's-photo-3', null, 'https://example.com/article-3');
@@ -338,8 +377,9 @@ describe('publication-94 photo send (ADR-0068)', () => {
     });
     const report = await buildScheduler(transport).scanDuePublications();
 
-    // ADR-0086 §5: the text fallback is GONE — no photo means no send.
-    // The row retries in 10 minutes (a photo may arrive) instead of
+    // ADR-0086 §5, as narrowed by Order 3: with both photo-less slots
+    // spent, the text fallback is GONE — no photo means no send. The
+    // row retries in 10 minutes (a photo may arrive) instead of
     // shipping photo-less.
     expect(report.details[0]).toMatchObject({
       publicationId: 'pub-photo-3',
@@ -740,5 +780,222 @@ describe('publication-94 editorial album (ADR-0071)', () => {
       code: 'album_evidence_incomplete',
     });
     expect(mediaGroupCalls).toHaveLength(0);
+  });
+});
+
+describe('publication-94 multi-photo from ONE source item (Order 6)', () => {
+  const IMAGE_B = 'https://cdn.example.com/b.jpg';
+  const IMAGE_C = 'https://cdn.example.com/c.jpg';
+  const IMAGE_D = 'https://cdn.example.com/d.jpg';
+  const IMAGE_E = 'https://cdn.example.com/e.jpg';
+
+  async function insertOneItemThreePhotos(storyId: string): Promise<void> {
+    await insertStory(storyId);
+    await insertDraft(`d-${storyId}`, storyId);
+    await insertSourceItem(`item-${storyId}`, storyId, IMAGE_URL, 'https://example.com/article-1', [
+      IMAGE_URL,
+      IMAGE_B,
+      IMAGE_C,
+    ]);
+    await insertAsset(`asset-${storyId}-1`, `item-${storyId}`, 'attribution_required');
+    await insertAsset(
+      `asset-${storyId}-2`,
+      `item-${storyId}`,
+      'attribution_required',
+      null,
+      IMAGE_B,
+    );
+    await insertAsset(
+      `asset-${storyId}-3`,
+      `item-${storyId}`,
+      'attribution_required',
+      null,
+      IMAGE_C,
+    );
+  }
+
+  async function enqueue(storyId: string): Promise<void> {
+    await enqueuePublication(executor, {
+      publicationId: `pub-${storyId}`,
+      draftId: `d-${storyId}`,
+      destination: DESTINATION,
+      priorityScore: 62,
+      approvalMode: 'safe_auto',
+      nowMs: clock.now(),
+    });
+  }
+
+  it('a story whose ONE source item carries 3 photos publishes all 3 as one media group', async () => {
+    await insertOneItemThreePhotos('multi-1');
+    const { transport, messageCalls, photoCalls, mediaGroupCalls } = makeTransport();
+    await enqueue('multi-1');
+    const report = await buildScheduler(transport).scanDuePublications();
+
+    expect(report.details[0]).toMatchObject({ publicationId: 'pub-multi-1', outcome: 'sent' });
+    expect(messageCalls).toHaveLength(0);
+    expect(photoCalls).toHaveLength(0);
+    expect(mediaGroupCalls).toHaveLength(1);
+    expect(mediaGroupCalls[0]?.items).toHaveLength(3);
+    expect(mediaGroupCalls[0]?.items[0]).toEqual({
+      media: IMAGE_URL,
+      captionText: expect.stringContaining('تیتر خبر گیمینگ'),
+    });
+    expect(mediaGroupCalls[0]?.items[1]).toEqual({ media: IMAGE_B, captionText: null });
+    expect(mediaGroupCalls[0]?.items[2]).toEqual({ media: IMAGE_C, captionText: null });
+
+    const messages = await listPublicationMessages(executor, 'pub-multi-1');
+    expect(messages.map((m) => [m.ordinal, m.message_id])).toEqual([
+      [0, 200],
+      [1, 201],
+      [2, 202],
+    ]);
+    expect(await readUsages('pub-multi-1')).toEqual([
+      { media_asset_id: 'asset-multi-1-1', ordinal: 0 },
+      { media_asset_id: 'asset-multi-1-2', ordinal: 1 },
+      { media_asset_id: 'asset-multi-1-3', ordinal: 2 },
+    ]);
+    const assets = await executor.query<{
+      id: string;
+      status: string;
+      telegram_file_id: string | null;
+    }>({
+      sql: `SELECT id, status, telegram_file_id FROM media_assets WHERE id LIKE 'asset-multi-1-%' ORDER BY id ASC`,
+      params: [],
+    });
+    expect(assets.rows).toEqual([
+      { id: 'asset-multi-1-1', status: 'uploaded', telegram_file_id: 'file-mg-0' },
+      { id: 'asset-multi-1-2', status: 'uploaded', telegram_file_id: 'file-mg-1' },
+      { id: 'asset-multi-1-3', status: 'uploaded', telegram_file_id: 'file-mg-2' },
+    ]);
+  });
+
+  it('caps the album at 4 photos when ONE source item carries 5', async () => {
+    const storyId = 'multi-2';
+    const urls = [IMAGE_URL, IMAGE_B, IMAGE_C, IMAGE_D, IMAGE_E];
+    await insertStory(storyId);
+    await insertDraft(`d-${storyId}`, storyId);
+    await insertSourceItem(
+      `item-${storyId}`,
+      storyId,
+      IMAGE_URL,
+      'https://example.com/article-1',
+      urls,
+    );
+    for (let index = 0; index < urls.length; index += 1) {
+      await insertAsset(
+        `asset-${storyId}-${index + 1}`,
+        `item-${storyId}`,
+        'attribution_required',
+        null,
+        urls[index]!,
+      );
+    }
+    const { transport, mediaGroupCalls } = makeTransport();
+    await enqueue(storyId);
+    const report = await buildScheduler(transport).scanDuePublications();
+
+    expect(report.details[0]).toMatchObject({ publicationId: 'pub-multi-2', outcome: 'sent' });
+    expect(mediaGroupCalls).toHaveLength(1);
+    expect(mediaGroupCalls[0]?.items.map((item) => item.media)).toEqual([
+      IMAGE_URL,
+      IMAGE_B,
+      IMAGE_C,
+      IMAGE_D,
+    ]);
+    expect(await listPublicationMessages(executor, 'pub-multi-2')).toHaveLength(4);
+  });
+
+  it('mints the missing ledger rows at send time when only the first photo was ingested', async () => {
+    // A legacy row: the item was ingested before Order 6 minted one
+    // row per URL, so only the first photo has a media_assets row —
+    // the send still carries all 3 (the resolver inserts the rest).
+    const storyId = 'multi-3';
+    await insertStory(storyId);
+    await insertDraft(`d-${storyId}`, storyId);
+    await insertSourceItem(`item-${storyId}`, storyId, IMAGE_URL, 'https://example.com/article-1', [
+      IMAGE_URL,
+      IMAGE_B,
+      IMAGE_C,
+    ]);
+    await insertAsset(`asset-${storyId}-1`, `item-${storyId}`, 'attribution_required');
+    const { transport, mediaGroupCalls } = makeTransport();
+    await enqueue(storyId);
+    const report = await buildScheduler(transport).scanDuePublications();
+
+    expect(report.details[0]).toMatchObject({ publicationId: 'pub-multi-3', outcome: 'sent' });
+    expect(mediaGroupCalls).toHaveLength(1);
+    expect(mediaGroupCalls[0]?.items.map((item) => item.media)).toEqual([
+      IMAGE_URL,
+      IMAGE_B,
+      IMAGE_C,
+    ]);
+    const minted = await executor.query<{ canonical_url: string; status: string }>({
+      sql: `SELECT canonical_url, status FROM media_assets WHERE source_item_id = ? ORDER BY canonical_url ASC`,
+      params: [`item-${storyId}`],
+    });
+    expect(minted.rows).toEqual([
+      { canonical_url: IMAGE_URL, status: 'uploaded' },
+      { canonical_url: IMAGE_B, status: 'uploaded' },
+      { canonical_url: IMAGE_C, status: 'uploaded' },
+    ]);
+  });
+
+  it('skips a rights-blocked middle photo and still sends the other two as an album', async () => {
+    const storyId = 'multi-4';
+    await insertStory(storyId);
+    await insertDraft(`d-${storyId}`, storyId);
+    await insertSourceItem(`item-${storyId}`, storyId, IMAGE_URL, 'https://example.com/article-1', [
+      IMAGE_URL,
+      IMAGE_B,
+      IMAGE_C,
+    ]);
+    await insertAsset(`asset-${storyId}-1`, `item-${storyId}`, 'attribution_required');
+    await insertAsset(`asset-${storyId}-2`, `item-${storyId}`, 'blocked', null, IMAGE_B);
+    await insertAsset(
+      `asset-${storyId}-3`,
+      `item-${storyId}`,
+      'attribution_required',
+      null,
+      IMAGE_C,
+    );
+    const { transport, photoCalls, mediaGroupCalls } = makeTransport();
+    await enqueue(storyId);
+    const report = await buildScheduler(transport).scanDuePublications();
+
+    expect(report.details[0]).toMatchObject({ publicationId: 'pub-multi-4', outcome: 'sent' });
+    expect(photoCalls).toHaveLength(0);
+    expect(mediaGroupCalls).toHaveLength(1);
+    expect(mediaGroupCalls[0]?.items.map((item) => item.media)).toEqual([IMAGE_URL, IMAGE_C]);
+    expect(await readUsages('pub-multi-4')).toEqual([
+      { media_asset_id: 'asset-multi-4-1', ordinal: 0 },
+      { media_asset_id: 'asset-multi-4-3', ordinal: 1 },
+    ]);
+  });
+
+  it('heals a one-item 3-photo album from a complete proof and reconciles the usages', async () => {
+    await insertOneItemThreePhotos('multi-5');
+    const { transport, messageCalls, photoCalls, mediaGroupCalls } = makeTransport();
+    await enqueue('multi-5');
+    // A crashed earlier generation recorded all three ordinals but
+    // died before the usage binding landed.
+    await insertPublicationMessage('pub-multi-5', 301, 0);
+    await insertPublicationMessage('pub-multi-5', 302, 1);
+    await insertPublicationMessage('pub-multi-5', 303, 2);
+    const report = await buildScheduler(transport).scanDuePublications();
+
+    expect(report.details[0]).toMatchObject({
+      publicationId: 'pub-multi-5',
+      outcome: 'healed_from_evidence',
+    });
+    expect(messageCalls).toHaveLength(0);
+    expect(photoCalls).toHaveLength(0);
+    expect(mediaGroupCalls).toHaveLength(0);
+    const row = await findPublicationById(executor, 'pub-multi-5');
+    expect(row?.status).toBe('published');
+    expect(await readUsages('pub-multi-5')).toEqual([
+      { media_asset_id: 'asset-multi-5-1', ordinal: 0 },
+      { media_asset_id: 'asset-multi-5-2', ordinal: 1 },
+      { media_asset_id: 'asset-multi-5-3', ordinal: 2 },
+    ]);
   });
 });

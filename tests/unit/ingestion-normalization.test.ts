@@ -264,6 +264,73 @@ describe('normalizeRawItem', () => {
     }
   });
 
+  it('carries every imageUrl through and stores imageUrls only when > 1 (Order 6)', async () => {
+    const result = await normalizeRawItem({
+      connector: 'rss',
+      sourceId: 'playstation_blog',
+      originLabel: 'https://blog.playstation.com/feed/',
+      raw: {
+        id: 'ps-imgs',
+        link: 'https://blog.playstation.com/article/imgs',
+        title: 'With images',
+        bodyText: 'Body',
+        author: null,
+        publishedRaw: null,
+        guidPermalink: null,
+        imageUrl: 'https://cdn.example.com/a.jpg',
+        imageUrls: [
+          'https://cdn.example.com/a.jpg',
+          'https://cdn.example.com/b.jpg',
+          'https://cdn.example.com/a.jpg',
+          'http://cdn.example.com/bad.jpg',
+          'https://cdn.example.com/c.jpg',
+        ],
+      },
+      stripDownloads: false,
+      nowMs: NOW,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      // Distinct, valid, document order — the duplicate and the
+      // http URL never reach the output.
+      expect(result.item.imageUrl).toBe('https://cdn.example.com/a.jpg');
+      expect(result.item.imageUrls).toEqual([
+        'https://cdn.example.com/a.jpg',
+        'https://cdn.example.com/b.jpg',
+        'https://cdn.example.com/c.jpg',
+      ]);
+      expect((result.item.rawJson as { imageUrls?: unknown }).imageUrls).toEqual([
+        'https://cdn.example.com/a.jpg',
+        'https://cdn.example.com/b.jpg',
+        'https://cdn.example.com/c.jpg',
+      ]);
+    }
+    // A single image stores NO imageUrls array (byte-identical to before).
+    const single = await normalizeRawItem({
+      connector: 'rss',
+      sourceId: 'playstation_blog',
+      originLabel: 'https://blog.playstation.com/feed/',
+      raw: {
+        id: 'ps-one',
+        link: 'https://blog.playstation.com/article/one',
+        title: 'One image',
+        bodyText: 'Body',
+        author: null,
+        publishedRaw: null,
+        guidPermalink: null,
+        imageUrl: 'https://cdn.example.com/a.jpg',
+        imageUrls: ['https://cdn.example.com/a.jpg'],
+      },
+      stripDownloads: false,
+      nowMs: NOW,
+    });
+    expect(single.ok).toBe(true);
+    if (single.ok) {
+      expect(single.item.imageUrls).toEqual(['https://cdn.example.com/a.jpg']);
+      expect((single.item.rawJson as { imageUrls?: unknown }).imageUrls).toBeUndefined();
+    }
+  });
+
   it('caps the excerpt at 4000 chars so a full article body reaches the model (ADR-0079)', async () => {
     const longBody = 'word '.repeat(1200);
     const result = await normalizeRawItem({

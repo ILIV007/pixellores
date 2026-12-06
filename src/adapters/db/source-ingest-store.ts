@@ -20,6 +20,7 @@
  */
 import type { DbExecutor, DbStatement } from './db-executor';
 import { isAppError } from '../../shared/errors/app-error';
+import { imageUrlHost } from '../../domain/media/image-url';
 
 /** Bounded due-source scheduling batch (ADR-0038 §3). */
 export const INGESTION_SCHEDULE_BATCH = 10;
@@ -142,6 +143,12 @@ export interface IngestItemRow {
   readonly mediaAssetId?: string | null;
   /** ADR-0079: attribution for the image — the image host (else null). */
   readonly imageAttribution?: string | null;
+  /** Order 6 — EVERY image URL of the item (distinct, at most 4);
+   * absent/empty when the item carries at most one image. */
+  readonly imageUrls?: readonly string[] | null;
+  /** Order 6 — one fresh media_assets row id per entry of `imageUrls`
+   * (same order, same length); the store mints one row per URL. */
+  readonly mediaAssetIds?: readonly string[] | null;
 }
 
 export interface PollTerminalState {
@@ -175,6 +182,13 @@ export interface PollCommitResult {
  * attempted row does not exist — never mints an orphan row pointing
  * at a fresh id).
  *
+ * Order 6: one row per DISTINCT image URL of the item (at most 4) —
+ * the item's `imageUrls`/`mediaAssetIds` pair up in order; a legacy
+ * single-image item (no arrays) still mints its one row from
+ * `imageUrl`/`mediaAssetId`. A URL without a paired id is skipped
+ * (the store never invents ids); a duplicate URL inside one item
+ * mints once.
+ *
  * Shape mirrors the scheduler's send-time `insertUrlAsset` call
  * (scheduler.ts `resolveOneEditorialPhotoAsset`): type `photo`,
  * rights `attribution_required`, attribution = the image host, status
@@ -194,28 +208,52 @@ async function insertIngestMediaAssets(
   for (const item of input.items) {
     const imageUrl = item.imageUrl ?? null;
     const mediaAssetId = item.mediaAssetId ?? null;
-    if (imageUrl === null || mediaAssetId === null) {
-      continue;
-    }
-    statements.push({
-      sql: `INSERT INTO media_assets
+    // The multi-photo pairs (Order 6); the legacy single-image shape
+    // is the same pair list with one entry.
+    const urls: readonly string[] =
+      item.imageUrls !== undefined && item.imageUrls !== null && item.imageUrls.length > 0
+        ? item.imageUrls
+        : imageUrl !== null
+          ? [imageUrl]
+          : [];
+    const ids: readonly string[] =
+      item.mediaAssetIds !== undefined &&
+      item.mediaAssetIds !== null &&
+      item.mediaAssetIds.length === urls.length
+        ? item.mediaAssetIds
+        : urls.length === 1 && mediaAssetId !== null
+          ? [mediaAssetId]
+          : [];
+    const seenUrls = new Set<string>();
+    for (let index = 0; index < urls.length; index += 1) {
+      const url = urls[index]!;
+      const id = ids[index];
+      if (id === undefined || seenUrls.has(url)) {
+        continue;
+      }
+      seenUrls.add(url);
+      statements.push({
+        sql: `INSERT INTO media_assets
               (id, source_item_id, type, canonical_url, rights_status, attribution,
                status, created_at, updated_at)
             SELECT ?, ?, 'photo', ?, 'attribution_required', ?, 'validated', ?, ?
             WHERE NOT EXISTS (
               SELECT 1 FROM media_assets WHERE canonical_url = ? OR id = ?
             )`,
-      params: [
-        mediaAssetId,
-        item.id,
-        imageUrl,
-        item.imageAttribution ?? null,
-        input.nowMs,
-        input.nowMs,
-        imageUrl,
-        mediaAssetId,
-      ],
-    });
+        params: [
+          id,
+          item.id,
+          url,
+          // Order 6: the attribution is the URL's own host (several
+          // photos of one item may come from different hosts).
+          imageUrlHost(url) ?? item.imageAttribution ?? null,
+          input.nowMs,
+          input.nowMs,
+          url,
+          id,
+        ],
+      });
+    }
   }
   if (statements.length === 0) {
     return;

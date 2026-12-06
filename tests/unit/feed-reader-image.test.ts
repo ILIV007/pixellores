@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseFeedDocument } from '../../src/connectors/xml/feed-reader';
 import {
   extractImageUrlFromRawJson,
+  extractImageUrlsFromRawJson,
   imageUrlHost,
   isHttpImageUrl,
 } from '../../src/domain/media/image-url';
@@ -115,6 +116,24 @@ describe('image-url helpers (ADR-0068)', () => {
     expect(extractImageUrlFromRawJson(JSON.stringify({ nested: { imageUrl: IMG } }))).toBeNull();
     expect(extractImageUrlFromRawJson('not json')).toBeNull();
     expect(extractImageUrlFromRawJson(null)).toBeNull();
+  });
+
+  it('extractImageUrlsFromRawJson reads the imageUrls array, distinct, in order (Order 6)', () => {
+    expect(
+      extractImageUrlsFromRawJson(JSON.stringify({ imageUrl: IMG, imageUrls: [IMG, IMG2, IMG] })),
+    ).toEqual([IMG, IMG2]);
+    // A non-array, an invalid entry, and a missing key never throw:
+    // invalid entries are dropped, the legacy flat key is the fallback.
+    expect(
+      extractImageUrlsFromRawJson(
+        JSON.stringify({ imageUrl: IMG, imageUrls: ['http://x/y.jpg', IMG2] }),
+      ),
+    ).toEqual([IMG2]);
+    expect(extractImageUrlsFromRawJson(JSON.stringify({ imageUrl: IMG }))).toEqual([IMG]);
+    expect(extractImageUrlsFromRawJson(JSON.stringify({ imageUrls: 'not-an-array' }))).toEqual([]);
+    expect(extractImageUrlsFromRawJson(JSON.stringify({}))).toEqual([]);
+    expect(extractImageUrlsFromRawJson('not json')).toEqual([]);
+    expect(extractImageUrlsFromRawJson(null)).toEqual([]);
   });
 
   it('imageUrlHost returns the lower-cased host, null otherwise', () => {

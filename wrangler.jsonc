@@ -18,7 +18,7 @@
     "enabled": true,
   },
   "vars": {
-    "APP_VERSION": "1.59.0",
+    "APP_VERSION": "1.61.0",
     "ENVIRONMENT": "development",
     "LOG_LEVEL": "info",
     // Phase 1A build/schema metadata (non-secret — ADR-0020). APP_COMMIT is
@@ -245,7 +245,7 @@
     "preview": {
       "name": "pixel-preview",
       "vars": {
-        "APP_VERSION": "1.59.0",
+        "APP_VERSION": "1.61.0",
         "ENVIRONMENT": "preview",
         "LOG_LEVEL": "info",
         "APP_COMMIT": "local-dev",
@@ -311,15 +311,15 @@
         // EVERY published post gets the Gemini Soul rewrite before it
         // goes out (human-approval path + auto bridge + send-terminal
         // guard); if Gemini is down the post defers honestly, never
-        // ships raw. AI_IMAGE_ENABLED and AI_FAILOVER_ENABLED stay
-        // "false".
+        // ships raw. AI_FAILOVER_ENABLED stays "false".
         "AI_ENABLED": "true",
         "AI_GEMINI_ENABLED": "true",
         "AI_GEMINI_REWRITE_ENABLED": "true",
-        // ADR-0072 image-generation gate ships DISABLED on preview too:
-        // the image service defers with zero provider calls and no-photo
-        // posts go out as text exactly as before.
-        "AI_IMAGE_ENABLED": "false",
+        // ADR-0072 image-generation gate ships ENABLED on preview
+        // (owner order Dec 6, Order 3): the regen-first photo-less slot
+        // needs a live image service — a no-photo post tries one
+        // generation before the photo-less slot lets it out as text.
+        "AI_IMAGE_ENABLED": "true",
         // ai-policy-v2.3 (ADR-0066) backup-account failover kill switch
         // ships DISABLED on preview: the backup REST port is built only
         // when this is "true" AND the BACKUP_WORKERS_AI_API_TOKEN secret

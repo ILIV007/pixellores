@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createRssConnector, extractOgImage } from '../../src/connectors/rss';
+import { createRssConnector, extractOgImage, extractOgImages } from '../../src/connectors/rss';
 import { createFetchMock, connectorEffects } from '../helpers/fetch-mock';
 
 /**
@@ -306,6 +306,50 @@ describe('rss connector — og:image (ADR-0068)', () => {
     );
   });
 
+  it('extractOgImages returns every og:image + twitter:image, distinct, in document order (Order 6)', () => {
+    const head = `<meta property="og:image" content="https://cdn.example.com/a.jpg" />
+<meta property="og:image" content="https://cdn.example.com/b.jpg" />
+<meta name="twitter:image" content="https://cdn.example.com/c.jpg" />
+<meta property="og:image" content="https://cdn.example.com/a.jpg" />
+<meta property="og:image:width" content="1280" />
+<meta property="og:image:height" content="720" />
+<meta property="og:image" content="/relative.jpg" />
+<meta name="twitter:image" content="http://x/y.jpg" />`;
+    expect(extractOgImages(`<html><head>${head}</head></html>`)).toEqual([
+      'https://cdn.example.com/a.jpg',
+      'https://cdn.example.com/b.jpg',
+      'https://cdn.example.com/c.jpg',
+    ]);
+    // A twitter:image duplicating og:image is one photo, not two.
+    expect(
+      extractOgImages(
+        `<meta property="og:image" content="https://cdn.example.com/a.jpg" />` +
+          `<meta name="twitter:image" content="https://cdn.example.com/a.jpg" />`,
+      ),
+    ).toEqual(['https://cdn.example.com/a.jpg']);
+    // extractOgImage still returns the first only (the legacy carrier).
+    expect(
+      extractOgImage(
+        `<meta property="og:image" content="https://cdn.example.com/a.jpg" />` +
+          `<meta property="og:image" content="https://cdn.example.com/b.jpg" />`,
+      ),
+    ).toBe('https://cdn.example.com/a.jpg');
+    expect(extractOgImages('<html><head></head></html>')).toEqual([]);
+  });
+
+  it('extractOgImages caps at four images per item (Order 6)', () => {
+    const tags = Array.from(
+      { length: 6 },
+      (_, i) => `<meta property="og:image" content="https://cdn.example.com/${i}.jpg" />`,
+    ).join('\n');
+    expect(extractOgImages(`<html><head>${tags}</head></html>`)).toEqual([
+      'https://cdn.example.com/0.jpg',
+      'https://cdn.example.com/1.jpg',
+      'https://cdn.example.com/2.jpg',
+      'https://cdn.example.com/3.jpg',
+    ]);
+  });
+
   it('resolves og:image for imageless items and counts requests honestly', async () => {
     // ADR-0095 — NEWEST-first: the mock serves the freshest article
     // ('one') first, then 'two'; the returned item ORDER is unchanged.
@@ -413,6 +457,49 @@ describe('rss connector — og:image (ADR-0068)', () => {
     }
     expect(mock.calls).toHaveLength(9);
     expect(mock.calls[1]?.url).toBe('https://blog.playstation.com/article/1');
+  });
+
+  it('carries ALL of one article page images on the item (Order 6)', async () => {
+    // One article fetch, three usable images: the item keeps all
+    // three (imageUrls) with the first as the legacy imageUrl — and
+    // a single-image article stores exactly as before (no imageUrls).
+    const multiPage =
+      `<html><head>` +
+      `<meta property="og:image" content="https://cdn.example.com/a.jpg" />` +
+      `<meta property="og:image" content="https://cdn.example.com/b.jpg" />` +
+      `<meta name="twitter:image" content="https://cdn.example.com/c.jpg" />` +
+      `</head><body>x</body></html>`;
+    const mock = createFetchMock([
+      {
+        status: 200,
+        headers: { 'content-type': 'application/rss+xml' },
+        bodyText: feedTwoImageless,
+      },
+      { status: 200, bodyText: multiPage },
+      { status: 200, bodyText: articleWithOg('https://cdn.example.com/two.jpg') },
+    ]);
+    const result = await rssConnector().fetch({
+      ...fetchInput,
+      effects: connectorEffects(mock.fetchFn),
+    });
+    expect(result.status).toBe('changed');
+    if (result.status === 'changed') {
+      expect(result.items).toHaveLength(2);
+      expect(result.items[0]?.imageUrl).toBe('https://cdn.example.com/a.jpg');
+      expect(result.items[0]?.imageUrls).toEqual([
+        'https://cdn.example.com/a.jpg',
+        'https://cdn.example.com/b.jpg',
+        'https://cdn.example.com/c.jpg',
+      ]);
+      expect(result.items[1]?.imageUrl).toBe('https://cdn.example.com/two.jpg');
+      // The normalized output always carries the full list (even one
+      // entry); only the raw_json `imageUrls` KEY is omitted for a
+      // single image — see the normalization test.
+      expect(result.items[1]?.imageUrls).toEqual(['https://cdn.example.com/two.jpg']);
+    }
+    // Still one article fetch per imageless item — the extra images
+    // ride the same fetch, never extra requests.
+    expect(mock.calls).toHaveLength(3);
   });
 
   it('a budget denial stops og:image for the poll, items still commit', async () => {

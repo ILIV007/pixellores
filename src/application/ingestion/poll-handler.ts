@@ -571,9 +571,13 @@ async function commitTerminalState(
     // ADR-0079: the resolved image rides the commit so the store can
     // mint the media_assets row (one fresh id per imaged item; the
     // store writes it only for items that actually insert).
+    // Order 6: EVERY article-page image rides the commit — one fresh
+    // id per URL, so the store mints one row per distinct photo.
     imageUrl: item.imageUrl,
     mediaAssetId: item.imageUrl !== null ? options.idGenerator.newId() : null,
     imageAttribution: item.imageUrl !== null ? imageUrlHost(item.imageUrl) : null,
+    imageUrls: item.imageUrls ?? [],
+    mediaAssetIds: (item.imageUrls ?? []).map(() => options.idGenerator.newId()),
   }));
 
   if (owner === null) {

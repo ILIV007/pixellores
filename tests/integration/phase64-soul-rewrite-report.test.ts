@@ -82,7 +82,7 @@ function rawDocumentJson(options: { rewriteStatus?: string } = {}): string {
     document['rewrite'] = {
       status: options.rewriteStatus,
       model: 'gemini-3.5-flash-lite',
-      promptVersion: 'pixel-news-rewrite-v2',
+      promptVersion: 'pixel-news-rewrite-v3',
       soulVersion: 'v1',
       attempts: 1,
     };
@@ -92,7 +92,12 @@ function rawDocumentJson(options: { rewriteStatus?: string } = {}): string {
 
 const VALID_REWRITE_JSON = JSON.stringify({
   headlineFa: 'تیتر بازنویسی‌شده',
-  summaryFa: 'خلاصهٔ بازنویسی‌شده خبر برای خوانندهٔ فارسی‌زبان',
+  // Phase 65 order 5: the rewritten summary is a genuine revoicing of
+  // the raw summary (same fact, different words) — a near-verbatim echo
+  // is refused by the dryness guard (`rewrite_still_dry`), so the canned
+  // rewrite must actually revoice to pass the seam.
+  summaryFa:
+    'بذار این خبر رو به زبون خودمونی برات بگم: یه خبر تازه از دنیای بازی رسیده که برای خواننده‌های فارسی‌زبان مهمه و حسابی سروصدا کرده.',
   verdict: 'برداشت Soul: خبر ارزش دنبال‌کردن دارد.',
   categoryEmoji: '🔵',
   trustLabel: '#گزارش‌شده',
@@ -374,7 +379,7 @@ describe('Phase 64 — the human-approval Soul path (ADR-0094)', () => {
         geminiRewriteEnabled: true,
         eventRelationEnabled: false,
       },
-      buildInfo: { version: '1.59.0-test', commit: 'test', schema: 15 },
+      buildInfo: { version: '1.61.0-test', commit: 'test', schema: 15 },
       logger,
     });
     const outcome = await web.approveDraft({
@@ -614,7 +619,7 @@ describe('Phase 64 — /start is three lines with ONE 👾 (ADR-0094)', () => {
     expect(lines[0]).toBe(toBoldUnicode('👾 Welcome to Pixel!'));
     expect(lines[1]).toBe('Soul-voiced gaming news for @pixellores');
     expect(lines[2]).toBe('Open the dashboard with /menu — everything lives there.');
-    expect(started.text).not.toContain('v1.59.0');
+    expect(started.text).not.toContain('v1.61.0');
     expect(started.text).not.toContain('providers');
     expect(started.text).not.toContain('Daily cap');
     expect(started.text).not.toContain('/providers');

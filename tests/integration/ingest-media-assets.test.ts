@@ -128,6 +128,59 @@ describe('ingest commit persists the source photo (ADR-0079)', () => {
     expect(row?.['status']).toBe('validated');
   });
 
+  it('an inserted item with three images mints three validated media_assets rows (Order 6)', async () => {
+    const holdUntilMs = await reserve('playstation_blog', NOW);
+    const urls = [
+      'https://cdn.example.com/a.jpg',
+      'https://cdn.example.com/b.jpg',
+      'https://cdn.example.com/c.jpg',
+    ];
+    const item = itemRow({
+      imageUrl: urls[0],
+      mediaAssetId: 'media-1',
+      imageAttribution: 'cdn.example.com',
+      imageUrls: urls,
+      mediaAssetIds: ['media-1', 'media-2', 'media-3'],
+    });
+    const result = await commitPollResults(db, {
+      sourceId: 'playstation_blog',
+      items: [item],
+      state: terminalState(),
+      holdUntilMs,
+      nowMs: NOW,
+    });
+    expect(result.inserted).toBe(1);
+    expect(await countMediaAssets()).toBe(3);
+    for (let index = 0; index < urls.length; index += 1) {
+      const row = await readMediaAsset(urls[index]!);
+      expect(row?.['id']).toBe(`media-${index + 1}`);
+      expect(row?.['source_item_id']).toBe(item.id);
+      expect(row?.['type']).toBe('photo');
+      expect(row?.['rights_status']).toBe('attribution_required');
+      expect(row?.['status']).toBe('validated');
+    }
+
+    // A duplicate re-commit mints no second row for any of the URLs.
+    const holdUntilMs2 = await reserve('playstation_blog', NOW + 300_000);
+    const retry = itemRow({
+      id: 'item-retry-multi',
+      imageUrl: urls[0],
+      mediaAssetId: 'media-9',
+      imageAttribution: 'cdn.example.com',
+      imageUrls: urls,
+      mediaAssetIds: ['media-9', 'media-10', 'media-11'],
+    });
+    const second = await commitPollResults(db, {
+      sourceId: 'playstation_blog',
+      items: [retry],
+      state: terminalState({ nextPollAtMs: NOW + 600_000 }),
+      holdUntilMs: holdUntilMs2,
+      nowMs: NOW + 300_000,
+    });
+    expect(second.inserted).toBe(0);
+    expect(await countMediaAssets()).toBe(3);
+  });
+
   it('an imageless item mints no media row', async () => {
     const holdUntilMs = await reserve('playstation_blog', NOW);
     const result = await commitPollResults(db, {

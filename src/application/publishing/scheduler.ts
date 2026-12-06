@@ -79,6 +79,7 @@ import {
   healClaimedToPublished,
   recordPublicationMediaUsages,
   recordPublicationMessage,
+  readPhotoLessBudgetWindow,
   releaseClaimed,
   type PublicationRow,
 } from '../../adapters/db/publication-outbox-store';
@@ -99,6 +100,10 @@ import {
   classifyPriority,
   type PublicationPriorityClass,
 } from '../../domain/publishing/priority-classes';
+import {
+  decidePhotoLessAction,
+  type PhotoLessAction,
+} from '../../domain/publishing/photo-less-policy';
 import { planPublicationTime } from '../../domain/publishing/publication-schedule';
 import type { PublishPriority } from '../../domain/publishing/publishing-settings';
 import type { MixCategory } from '../../domain/publishing/anti-robot';
@@ -109,7 +114,7 @@ import {
 import { contentTextHash } from '../../domain/publishing/publication-identity';
 import { readRewriteStatus } from '../../domain/editorial/mapper';
 import { findSourceItemRawJson, findStoryReferenceItems } from '../../adapters/db/editorial-store';
-import { extractImageUrlFromRawJson, imageUrlHost } from '../../domain/media/image-url';
+import { extractImageUrlsFromRawJson, imageUrlHost } from '../../domain/media/image-url';
 import {
   createRichTextEnvelope,
   type RichTextEnvelope,
@@ -1190,8 +1195,10 @@ export function createPublicationScheduler(deps: {
    * resolved BEFORE the send-started marker, so every failure here
    * degrades to the text send with the row still claimable):
    *   draft → story → up to EDITORIAL_ALBUM_MAX_PHOTOS reference source
-   *   items → each stored `raw_json.imageUrl` (distinct URLs, source
-   *   order) → per URL the `media_assets` row by canonical URL (an
+   *   items → each stored `raw_json.imageUrls` (Order 6: ALL of one
+   *   item's article-page photos, distinct URLs, source order — a
+   *   story whose source article has several photos carries them all)
+   *   → per URL the `media_assets` row by canonical URL (an
    *   uploaded row reuses its file_id; a validated row sends by URL; no
    *   row → one URL asset is inserted, validated /
    *   attribution_required) → the send-time rights gate → the caption
@@ -1325,6 +1332,40 @@ export function createPublicationScheduler(deps: {
   }
 
   /**
+   * Order 6 — ONE story's photo candidates, shared by the send path
+   * and the evidence path (they MUST agree, or a multi-photo album
+   * could send but never heal): every distinct image URL of every
+   * reference item, in reference-item order then stored order — one
+   * item contributes ALL of its article-page photos, not just its
+   * first. The album cap (POST_ALBUM_MAX_ITEMS) is applied by the
+   * callers over USABLE photos, never here: a rights-blocked URL is
+   * skipped, never counted, so a later usable photo still makes the
+   * album. A URL's `sourceItemId` is its FIRST contributing item (the
+   * ledger row the send-time insert binds to).
+   */
+  interface EditorialPhotoCandidate {
+    readonly url: string;
+    readonly sourceItemId: string;
+  }
+
+  async function collectEditorialPhotoCandidates(
+    sourceItems: readonly { readonly id: string }[],
+  ): Promise<readonly EditorialPhotoCandidate[]> {
+    const seenUrls = new Set<string>();
+    const candidates: EditorialPhotoCandidate[] = [];
+    for (const sourceItem of sourceItems) {
+      const rawJson = await findSourceItemRawJson(deps.executor, sourceItem.id);
+      if (rawJson === null) continue;
+      for (const url of extractImageUrlsFromRawJson(rawJson)) {
+        if (seenUrls.has(url)) continue;
+        seenUrls.add(url);
+        candidates.push({ url, sourceItemId: sourceItem.id });
+      }
+    }
+    return candidates;
+  }
+
+  /**
    * Resolve the story's source photos (no caption — the evidence path
    * reuses this): up to POST_ALBUM_MAX_ITEMS items, in reference-item
    * order. A refused/unusable item is SKIPPED with a debug log (the
@@ -1353,24 +1394,18 @@ export function createPublicationScheduler(deps: {
       if (sourceItems.length === 0) {
         return { kind: 'none', reason: 'photo_no_source_item' };
       }
+      // Order 6 — the candidates are ALL distinct URLs of ALL
+      // reference items (one item, several photos); the album stops
+      // at POST_ALBUM_MAX_ITEMS USABLE photos, so a refused URL
+      // never consumes a slot a later usable photo could take.
+      const candidates = await collectEditorialPhotoCandidates(sourceItems);
       const items: EditorialPhotoItem[] = [];
       let firstReason: string | null = null;
-      let sawImageUrl = false;
-      // Distinct image URLs in source order (the same image on two
-      // items, or twice on one item, is ONE photo — the ADR-0071
-      // invariant, preserved from the inline resolver).
-      const seenUrls = new Set<string>();
-      for (const sourceItem of sourceItems) {
-        const rawJson = await findSourceItemRawJson(deps.executor, sourceItem.id);
-        const imageUrl = rawJson === null ? null : extractImageUrlFromRawJson(rawJson);
-        if (imageUrl === null || seenUrls.has(imageUrl)) {
-          continue;
-        }
-        seenUrls.add(imageUrl);
-        sawImageUrl = true;
+      for (const candidate of candidates) {
+        if (items.length >= POST_ALBUM_MAX_ITEMS) break;
         const resolved = await resolveOneEditorialPhotoAsset({
-          imageUrl,
-          sourceItemId: sourceItem.id,
+          imageUrl: candidate.url,
+          sourceItemId: candidate.sourceItemId,
           nowMs: input.nowMs,
         });
         if (!resolved.ok) {
@@ -1387,7 +1422,7 @@ export function createPublicationScheduler(deps: {
       if (items.length > 0) {
         return { kind: 'items', items };
       }
-      if (!sawImageUrl) {
+      if (candidates.length === 0) {
         return { kind: 'none', reason: 'photo_no_image' };
       }
       return { kind: 'none', reason: firstReason ?? 'photo_ledger_row_unusable' };
@@ -1480,43 +1515,47 @@ export function createPublicationScheduler(deps: {
       input.row.story_id,
       EDITORIAL_ALBUM_MAX_PHOTOS,
     );
-    const imageUrls: string[] = [];
-    const seenUrls = new Set<string>();
-    for (const sourceItem of sourceItems) {
-      const rawJson = await findSourceItemRawJson(deps.executor, sourceItem.id);
-      const imageUrl = rawJson === null ? null : extractImageUrlFromRawJson(rawJson);
-      if (imageUrl === null || seenUrls.has(imageUrl)) {
-        continue;
-      }
-      seenUrls.add(imageUrl);
-      imageUrls.push(imageUrl);
-    }
-    if (imageUrls.length === 0) {
+    // Order 6 — the SAME candidate list the send path uses (all
+    // distinct URLs of all reference items, one item contributing
+    // several photos), so the re-derived album is the album the send
+    // path would build from the ledger as it stands now.
+    const candidates = await collectEditorialPhotoCandidates(sourceItems);
+    if (candidates.length === 0) {
       return { ok: false, reason: 'photo_no_image' };
     }
-    const assets = await deps.mediaAssets.findAssetsByUrls(imageUrls);
+    const assets = await deps.mediaAssets.findAssetsByUrls(
+      candidates.map((candidate) => candidate.url),
+    );
     const items: EditorialPhotoItem[] = [];
-    for (const imageUrl of imageUrls) {
-      const candidates = assets.filter((asset) => asset.canonicalUrl === imageUrl);
-      const usable = candidates.filter(
+    for (const candidate of candidates) {
+      if (items.length >= EDITORIAL_ALBUM_MAX_PHOTOS) break;
+      const imageUrl = candidate.url;
+      const usable = assets.filter(
         (asset) =>
+          asset.canonicalUrl === imageUrl &&
           isPublishableRightsStatus(asset.rightsStatus) &&
           ((asset.status === 'uploaded' && asset.telegramFileId !== undefined) ||
             asset.status === 'validated'),
       );
       const asset =
-        usable.find((candidate) => candidate.status === 'uploaded') ??
-        usable.find((candidate) => candidate.status === 'validated');
+        usable.find((candidateAsset) => candidateAsset.status === 'uploaded') ??
+        usable.find((candidateAsset) => candidateAsset.status === 'validated');
       if (asset === undefined) {
-        // A URL the send path resolved no longer resolves (a ledger row
-        // vanished, a rights echo changed): the proof is underivable.
-        return { ok: false, reason: 'album_evidence_underivable' };
+        // A URL the send path SKIPPED (no ledger row, a revoked
+        // rights echo) is skipped here too — the proof re-derives
+        // the first usable photos in order, exactly as the send
+        // path resolves them. Only when NOTHING usable remains is
+        // the proof underivable.
+        continue;
       }
       items.push({
         photo: asset.telegramFileId ?? imageUrl,
         assetId: asset.id,
         sentByUrl: asset.telegramFileId === undefined,
       });
+    }
+    if (items.length === 0) {
+      return { ok: false, reason: 'album_evidence_underivable' };
     }
     return { ok: true, items };
   }
@@ -2252,28 +2291,56 @@ export function createPublicationScheduler(deps: {
     // a photo miss degrades to the text send with the row still
     // claimable (the resolver never throws; every reason is logged).
     // ADR-0072: a generated image is attempted ONLY when no source photo exists.
+    // Order 3 (owner order 2026-12-06) — the PHOTO-LESS BUDGET gates
+    // that attempt and the text fallback: slot 1 ('regen_first') tries
+    // generation and falls back to the photo-less slot when it fails (a
+    // provider failure never kills the post); slot 2 ('photo_less')
+    // sends as text with no generation attempt; an exhausted budget
+    // ('retry') keeps the ADR-0086 §5 retry below. Any other no-photo
+    // reason (rights / ledger / seam) never consults the budget — it
+    // keeps today's retry. A budget-read failure fails closed: the
+    // budget reads as exhausted, never as a free slot.
     let photo = await resolveEditorialPhoto({ row, documentJson: draft.document_json, nowMs });
+    let photoLessAllowed = false;
     if (photo.kind === 'none') {
       deps.logger.debug('publication.scheduler.photo_fallback', { reason: photo.reason });
       if (photo.reason === 'photo_no_image' || photo.reason === 'photo_no_source_item') {
-        const generated = await resolveGeneratedImage({ draft, render, nowMs });
-        if (generated.kind === 'none') {
-          deps.logger.debug('publication.scheduler.image_fallback', {
-            reason: generated.reason,
+        let action: PhotoLessAction = 'retry';
+        try {
+          const budget = await readPhotoLessBudgetWindow(deps.executor, { nowMs });
+          action = decidePhotoLessAction(budget);
+        } catch {
+          deps.logger.warn('publication.scheduler.photo_less_budget_failed', {
+            publicationId: row.id,
           });
-        } else {
-          photo = generated;
+          action = 'retry';
+        }
+        if (action === 'regen_first') {
+          const generated = await resolveGeneratedImage({ draft, render, nowMs });
+          if (generated.kind === 'none') {
+            deps.logger.debug('publication.scheduler.image_fallback', {
+              reason: generated.reason,
+            });
+            photoLessAllowed = true;
+          } else {
+            photo = generated;
+          }
+        } else if (action === 'photo_less') {
+          photoLessAllowed = true;
         }
       }
     }
     // ADR-0086 §5 — PHOTO-MANDATORY AT SEND (owner order 2026-11-28):
     // a post with NO photo (source + generated both resolved to `none`)
-    // is NEVER sent as text. The claim is released to a 10-minute
-    // retry-wait (`photo_missing`) — the next pass re-resolves the
-    // photo (an og:image may have arrived since) — and the attempt
-    // budget bounds it: a spent budget dead-letters at the claim
-    // boundary instead. This runs BEFORE the send-started marker, so
-    // no network effect ever happens for a photo-less post.
+    // is NEVER sent as text — UNLESS Order 3 (2026-12-06) allows it:
+    // `photoLessAllowed` means the photo-less budget had a free slot
+    // (regen-first fell back, or the slot-2 text send). The claim is
+    // released to a 10-minute retry-wait (`photo_missing`) — the next
+    // pass re-resolves the photo (an og:image may have arrived since) —
+    // and the attempt budget bounds it: a spent budget dead-letters at
+    // the claim boundary instead. This runs BEFORE the send-started
+    // marker, so no network effect ever happens for a photo-less post
+    // outside its budget slot.
     //
     // SCOPE: the refusal applies only when the photo resolution
     // actually ran — i.e. the media seam is wired (production cron
@@ -2281,7 +2348,7 @@ export function createPublicationScheduler(deps: {
     // seam-less scheduler (`photo_seam_absent`) cannot look for photos
     // at all — it keeps its text-send contract instead of bricking
     // every send in a configuration that never had photos.
-    if (photo.kind === 'none' && photo.reason !== 'photo_seam_absent') {
+    if (photo.kind === 'none' && photo.reason !== 'photo_seam_absent' && !photoLessAllowed) {
       const retryPlan = planRetryAfterProvedFailure({
         attempts: generation,
         maxAttempts: row.max_attempts,

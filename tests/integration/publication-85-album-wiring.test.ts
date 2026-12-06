@@ -214,6 +214,35 @@ async function enqueueAlbumPublication(publicationId: string, draftId: string): 
   expect(created.kind).toBe('created');
 }
 
+async function seedExhaustedPhotoLessBudget(): Promise<void> {
+  // Order 3: two photo-less published posts inside the 7-day window
+  // spend both budget slots, so the next no-photo post retries
+  // (photo_missing) instead of taking a slot. Stamped 2h before the
+  // scan: the policy schedules a send 25–45 min after the last
+  // published post, so a seed stamped "now" would defer the
+  // candidate (deferred_time) instead of reaching the send terminal.
+  for (const suffix of ['seed-a', 'seed-b']) {
+    await insertStory(`s-${suffix}`);
+    await insertTextDraft(`d-${suffix}`, `s-${suffix}`);
+    await executor.run({
+      sql: `INSERT INTO publications (id, story_id, draft_id, status, priority, approval_mode,
+              scheduled_at, run_after, claimed_at, lease_until, published_at, attempts,
+              max_attempts, idempotency_key, last_error, created_at, updated_at)
+            VALUES (?, ?, ?, 'published', 62, 'safe_auto', NULL, ?, NULL, NULL, ?, 0, 3, ?, NULL, ?, ?)`,
+      params: [
+        `pub-${suffix}`,
+        `s-${suffix}`,
+        `d-${suffix}`,
+        NOW_MORNING,
+        NOW_MORNING - 2 * 60 * 60_000,
+        `pidek-${suffix}`,
+        NOW_MORNING,
+        NOW_MORNING,
+      ],
+    });
+  }
+}
+
 function buildScheduler(deps: {
   transport: PublicationChannelTransport | undefined;
   mediaTransport?: PublicationMediaGroupTransport;
@@ -692,8 +721,9 @@ describe('publication-85 album wiring: the typed content refusals', () => {
   });
 });
 
-describe('publication-85 album wiring: photo-mandatory at send (ADR-0086 §5)', () => {
-  it('a photo-less text publication sends on NEITHER port — it defers (photo_missing) instead of falling back to text', async () => {
+describe('publication-85 album wiring: photo-mandatory at send (ADR-0086 §5, Order 3 budget)', () => {
+  it('a photo-less text publication sends on NEITHER port once the photo-less budget is exhausted — it defers (photo_missing) instead of falling back to text', async () => {
+    await seedExhaustedPhotoLessBudget();
     await insertStory('s1');
     await insertTextDraft('d-text', 's1');
     await enqueueAlbumPublication('pub-text', 'd-text');
@@ -702,10 +732,11 @@ describe('publication-85 album wiring: photo-mandatory at send (ADR-0086 §5)', 
     const scheduler = buildScheduler({ transport: text, mediaTransport: media, gateEnabled: true });
 
     const report = await scheduler.scanDuePublications();
-    // ADR-0086 §5: the text fallback is GONE — a post with no photo
-    // never sends as text. The media port stays untouched (0 calls)
-    // AND the text transport stays untouched (0 calls); the row
-    // retries in 10 minutes for a photo that may arrive later.
+    // ADR-0086 §5, as narrowed by Order 3: the text fallback is gone
+    // once the photo-less budget is spent — a post with no photo never
+    // sends as text. The media port stays untouched (0 calls) AND the
+    // text transport stays untouched (0 calls); the row retries in 10
+    // minutes for a photo that may arrive later.
     expect(report.details[0]).toMatchObject({
       publicationId: 'pub-text',
       outcome: 'retry_scheduled',

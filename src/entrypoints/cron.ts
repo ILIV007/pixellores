@@ -260,8 +260,14 @@ export async function handleScheduled(
     const destination = phase2TargetChannel(env);
     const botToken = phase2BotToken(env);
     const botApi = botToken !== undefined ? createBotApiClient({ botToken, logger }) : undefined;
-    const panelEnabled = parseAdminReviewConfig(env as Readonly<Record<string, unknown>>).config
-      .panelEnabled;
+    // Phase 65 — the panel + review flags ride the same parsed
+    // config: the tick previews AUTO-bridged publications ONLY while
+    // review is ON.
+    const adminReviewConfig = parseAdminReviewConfig(
+      env as Readonly<Record<string, unknown>>,
+    ).config;
+    const panelEnabled = adminReviewConfig.panelEnabled;
+    const reviewEnabled = adminReviewConfig.reviewEnabled;
     const ownerTelegramId = parseTelegramPhase2Config(env as Readonly<Record<string, unknown>>)
       .config?.ownerTelegramId;
     // ADR-0072: the image service is constructed ONLY while the
@@ -283,6 +289,7 @@ export async function handleScheduled(
       destination,
       rewriteEnabled: resolution.rewriteEnabled,
       panelEnabled,
+      reviewEnabled,
       ownerTelegramId,
       botApi,
       imageGeneration,

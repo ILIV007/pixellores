@@ -578,6 +578,97 @@ describe('v3 — renderEditorialPostText reproduces the approved msg-16 form', (
   });
 });
 
+describe('Phase 65 order 7 — the پ.ن is the VERY LAST content line', () => {
+  const POSTSCRIPT = 'پ.ن: نسخهٔ فیزیکی بازی هم همزمان عرضه شد.';
+  const MID_SUMMARY = 'متن اول خبر. پ.ن: نکتهٔ وسطی. متن بعد ادامه دارد.';
+
+  it('renders a trailing پ.ن AFTER the verdict, as the last content line before the footer (msg 35: the پ.ن sat in the middle, verdict after it)', () => {
+    const outcome = renderEditorialPostText(
+      gtaDocumentJson({ summaryFa: `${SUMMARY}\n${POSTSCRIPT}` }),
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.text).toBe(
+      [
+        GTA_TITLE_LINE,
+        SUMMARY,
+        GTA_QUOTE_BLOCK,
+        GTA_FIGURES_BLOCK,
+        VERDICT,
+        POSTSCRIPT,
+        EDITORIAL_POST_LABELS.footer,
+      ].join('\n\n'),
+    );
+    // The پ.ن appears exactly once, and after the verdict — never in the body.
+    expect(countOccurrences(outcome.text, 'پ.ن')).toBe(1);
+    expect(outcome.text.indexOf(POSTSCRIPT)).toBeGreaterThan(outcome.text.indexOf(VERDICT));
+  });
+
+  it('splits an inline trailing «پ.ن: …» out of the body the same way', () => {
+    const outcome = renderEditorialPostText(
+      gtaDocumentJson({ summaryFa: `${SUMMARY} ${POSTSCRIPT}` }),
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.text).toBe(
+      [
+        GTA_TITLE_LINE,
+        SUMMARY,
+        GTA_QUOTE_BLOCK,
+        GTA_FIGURES_BLOCK,
+        VERDICT,
+        POSTSCRIPT,
+        EDITORIAL_POST_LABELS.footer,
+      ].join('\n\n'),
+    );
+    expect(countOccurrences(outcome.text, 'پ.ن')).toBe(1);
+  });
+
+  it('renders a document without a پ.ن unchanged (no postscript block)', () => {
+    const outcome = renderEditorialPostText(gtaDocumentJson());
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.text).toBe(GTA_EXPECTED_TEXT);
+    expect(outcome.text).not.toContain('پ.ن');
+  });
+
+  it('renders the پ.ن last (before the footer) when the document carries no verdict', () => {
+    const outcome = renderEditorialPostText(
+      gtaDocumentJson({ summaryFa: `${SUMMARY}\n${POSTSCRIPT}`, verdict: undefined }),
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.text).toBe(
+      [
+        GTA_TITLE_LINE,
+        SUMMARY,
+        GTA_QUOTE_BLOCK,
+        GTA_FIGURES_BLOCK,
+        POSTSCRIPT,
+        EDITORIAL_POST_LABELS.footer,
+      ].join('\n\n'),
+    );
+  });
+
+  it('leaves a mid-summary «پ.ن» in the body', () => {
+    const outcome = renderEditorialPostText(
+      JSON.stringify({
+        schemaVersion: 1,
+        headlineFa: HEADLINE,
+        summaryFa: MID_SUMMARY,
+        verdict: VERDICT,
+      }),
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.text).toBe(
+      [HEADLINE, MID_SUMMARY, VERDICT, EDITORIAL_POST_LABELS.footer].join('\n\n'),
+    );
+    // The mid-summary پ.ن sits inside the body, BEFORE the verdict.
+    expect(outcome.text.indexOf('پ.ن')).toBeLessThan(outcome.text.indexOf(VERDICT));
+  });
+});
+
 describe('v3 — renderEditorialPostCaption (photo send, 1024-unit cap)', () => {
   it('renders the same GTA form as a caption, untrimmed, when it fits', () => {
     const caption = renderEditorialPostCaption(gtaDocumentJson());
@@ -590,6 +681,44 @@ describe('v3 — renderEditorialPostCaption (photo send, 1024-unit cap)', () => 
     expect(caption.text.length).toBeLessThanOrEqual(1024);
     expect(caption.trimmed).toBe(false);
     expect(caption.envelope.entities).toEqual(text.envelope.entities);
+  });
+
+  it('keeps the postscript last in the caption when it fits, untrimmed (Phase 65 order 7)', () => {
+    const caption = renderEditorialPostCaption(
+      gtaDocumentJson({ summaryFa: `${SUMMARY}\nپ.ن: نسخهٔ فیزیکی بازی هم همزمان عرضه شد.` }),
+    );
+    const text = renderEditorialPostText(
+      gtaDocumentJson({ summaryFa: `${SUMMARY}\nپ.ن: نسخهٔ فیزیکی بازی هم همزمان عرضه شد.` }),
+    );
+    expect(caption.ok).toBe(true);
+    expect(text.ok).toBe(true);
+    if (!caption.ok || !text.ok) return;
+    expect(caption.text).toBe(text.text);
+    expect(caption.trimmed).toBe(false);
+    expect(caption.text.indexOf('پ.ن')).toBeGreaterThan(caption.text.indexOf(VERDICT));
+    expect(caption.text.endsWith(EDITORIAL_POST_LABELS.footer)).toBe(true);
+  });
+
+  it('drops the postscript — never the verdict — when the caption is over budget (Phase 65 order 7)', () => {
+    const longPostscript = `پ.ن: ${'نکتهٔ پایانی. '.repeat(14)}`.trim();
+    const caption = renderEditorialPostCaption(
+      JSON.stringify({
+        schemaVersion: 1,
+        headlineFa: HEADLINE,
+        summaryFa: `${'متن خبر. '.repeat(90)}\n${longPostscript}`,
+        verdict: VERDICT,
+      }),
+    );
+    expect(caption.ok).toBe(true);
+    if (!caption.ok) return;
+    expect(caption.text.length).toBeLessThanOrEqual(1024);
+    expect(caption.trimmed).toBe(true);
+    // The verdict survives (keep-priority above the postscript); the
+    // postscript is the block that was dropped to fit.
+    expect(caption.text).toContain(VERDICT);
+    expect(caption.text).not.toContain('نکتهٔ پایانی');
+    expect(caption.text).toContain(HEADLINE);
+    expect(caption.text.endsWith(EDITORIAL_POST_LABELS.footer)).toBe(true);
   });
 
   it('trims a long body to the caption cap (photo kept, never a second send)', () => {

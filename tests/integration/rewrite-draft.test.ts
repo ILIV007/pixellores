@@ -74,9 +74,11 @@ const DISABLED_EVENT_RELATION_REPORT = disabledEventRelationReport({
 
 /**
  * ADR-0086 §2/§3 — the ag2-eligible summary (5 sentences, 110 words)
- * shared by the eligible raw draft and the rewritten text: the gate
- * needs ≥2 sentences and ≥100 words, so both the raw and the Soul
- * text must carry it for a draft to genuinely reach the publish seam.
+ * for the eligible raw draft: the gate needs ≥2 sentences and ≥100
+ * words. Phase 65 order 5: the rewritten text carries its OWN summary
+ * (`REVOICED_SUMMARY`, below) — a near-verbatim echo of the raw
+ * summary is refused by the dryness guard (`rewrite_still_dry`), so
+ * the canned rewrite must genuinely revoice to pass the seam.
  */
 const LONG_SUMMARY =
   'خبر تازه از دنیای بازی‌ها می‌آید و چند نکتهٔ مهم دارد که برای بازیکنان اهمیت دارد. ' +
@@ -84,6 +86,21 @@ const LONG_SUMMARY =
   'دوم اینکه بازی دوم هم معرفی شد و سازندگان می‌گویند تجربهٔ بازی روان‌تر و کامل‌تر شده است. ' +
   'سوم اینکه بازی سوم نیز معرفی شد و منتقدان نخستین برداشت‌های خود را منتشر کرده‌اند و بیشتر آن‌ها از طراحی جهان بازی تعریف کرده‌اند. ' +
   'در پایان باید گفت که این خبر نشان می‌دهد استودیو به بازخورد بازیکنان گوش داده و نسخهٔ تازه را با دقت بیشتری ساخته است و بازیکنان می‌توانند منتظر تجربه‌ای بهتر باشند.';
+
+/**
+ * Phase 65 order 5 — the Soul revoicing of LONG_SUMMARY (same facts,
+ * different words, conversational voice; 5 sentences, ~110 words, so
+ * it stays ag2-eligible). Its content-stem overlap with LONG_SUMMARY
+ * is well under the dryness guard's 0.8 bar, and it shares almost
+ * nothing with the verdict — so the rewrite passes the numbers →
+ * repetition → dryness chain instead of being refused as an echo.
+ */
+const REVOICED_SUMMARY =
+  'بذار این خبر تازه از دنیای بازی‌ها رو به زبون خودمونی برات بگم؛ چند تا نکتهٔ مهم توش هست که برای بازیکن‌ها حسابی اهمیت داره. ' +
+  'اول اینکه استودیو از یه بازی تازه رونمایی کرده و صحنه‌هایی از گیم‌پلی رو به نمایش گذاشته که قبلاً هیچ‌جا دیده نشده بود. ' +
+  'بعدش هم بازی دوم معرفی شد و سازنده‌ها می‌گن تجربهٔ بازی خیلی روان‌تر و کامل‌تر از قبل شده. ' +
+  'بازی سوم هم اومده و نقدنویس‌ها اولین برداشت‌هاشون رو نوشتن و بیشترشون از طراحی دنیای بازی تعریف کردن. ' +
+  'خلاصه اینکه این خبر نشون می‌ده استودیو به نظرات بازیکن‌ها توجه کرده و نسخهٔ تازه رو با دقت بیشتری ساخته و بازیکن‌ها می‌تونن منتظر یه تجربهٔ بهتر باشن.';
 
 /** Three distinct number-less claims: the gate's grounding is a number
  * lens, so number-less claims never require review — the same
@@ -173,8 +190,10 @@ const VALID_REWRITE_JSON = JSON.stringify({
   // ADR-0086 §2: the rewritten summary stays ag2-eligible (5 sentences,
   // 110 words) so a rewritten draft genuinely passes the gate — a thin
   // rewritten summary would fail the summary floor and never reach the
-  // publish seam, and the bridge test would pass vacuously.
-  summaryFa: LONG_SUMMARY,
+  // publish seam, and the bridge test would pass vacuously. Phase 65
+  // order 5: it is the REVOICED summary, not LONG_SUMMARY — an echo of
+  // the raw summary is refused by the dryness guard.
+  summaryFa: REVOICED_SUMMARY,
   verdict: 'برداشت Soul: خبر ارزش دنبال‌کردن دارد.',
   categoryEmoji: '🔵',
   trustLabel: '#گزارش‌شده',
@@ -402,7 +421,7 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     expect(draft?.title).toBe('تیتر بازنویسی‌شده');
     const document = parseStoredDocument(draft?.documentJson ?? '');
     expect(document['headlineFa']).toBe('تیتر بازنویسی‌شده');
-    expect(document['summaryFa']).toBe(LONG_SUMMARY);
+    expect(document['summaryFa']).toBe(REVOICED_SUMMARY);
     expect(document['rawHeadlineFa']).toBe('تیتر خام');
     expect(document['rawSummaryFa']).toBe('خلاصهٔ خام');
     // ADR-0086 §3: the Soul verdict lands on the document; the seed
@@ -413,7 +432,7 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     const rewrite = document['rewrite'] as Record<string, unknown>;
     expect(rewrite['status']).toBe('rewritten');
     expect(rewrite['model']).toBe('gemini-3.5-flash-lite');
-    expect(rewrite['promptVersion']).toBe('pixel-news-rewrite-v2');
+    expect(rewrite['promptVersion']).toBe('pixel-news-rewrite-v3');
     expect(rewrite['soulVersion']).toBe('v1');
     expect(rewrite['attempts']).toBe(1);
     // Claims are untouched: the rewrite re-voices, it never re-extracts.
@@ -432,7 +451,7 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     });
     expect(run?.status).toBe('succeeded');
     expect(run?.model).toBe('gemini-3.5-flash-lite');
-    expect(run?.prompt_version).toBe('pixel-news-rewrite-v2');
+    expect(run?.prompt_version).toBe('pixel-news-rewrite-v3');
     expect(run?.error_code).toBeNull();
   });
 

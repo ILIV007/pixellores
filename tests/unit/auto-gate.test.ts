@@ -530,13 +530,27 @@ describe('auto-gate ag2 — SHORT NEWS (ADR-0092 §2)', () => {
     expect(countSummaryWords(SHORT_SUMMARY)).toBe(29);
   });
 
-  it('a 1-claim grounded draft with a real brief is eligible_short, not insufficient_claims (the Dec 6 case)', () => {
+  it('Phase 65 order 5: a 1-claim grounded draft with a real brief is NOT short news anymore — one vague fact with no quote is an announcement, not a brief (the Dec 6 Corenswet case)', () => {
     const verdict = evaluateAutoPublishGate(
       docWithClaims(ONE_GROUNDED_CLAIM, cleanReport(1), { summaryFa: SHORT_SUMMARY }),
     );
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('insufficient_claims');
+    }
+  });
+
+  it('a 2-distinct-claim grounded draft with a real brief is eligible_short', () => {
+    const twoClaims = [
+      GROUNDED_CLAIM_A,
+      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
+    ];
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims(twoClaims, cleanReport(2), { summaryFa: SHORT_SUMMARY }),
+    );
     expect(verdict.kind).toBe('eligible_short');
     if (verdict.kind === 'eligible_short') {
-      expect(verdict.claimCount).toBe(1);
+      expect(verdict.claimCount).toBe(2);
     }
   });
 
@@ -592,13 +606,101 @@ describe('auto-gate ag2 — SHORT NEWS (ADR-0092 §2)', () => {
     }
   });
 
-  it('short news needs NO verdict: a brief without one is still eligible_short', () => {
+  it('short news needs NO verdict: a 2-claim brief without one is still eligible_short', () => {
+    const twoClaims = [
+      GROUNDED_CLAIM_A,
+      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
+    ];
     const verdict = evaluateAutoPublishGate(
-      docWithClaims(ONE_GROUNDED_CLAIM, cleanReport(1), {
+      docWithClaims(twoClaims, cleanReport(2), {
         summaryFa: SHORT_SUMMARY,
         verdict: undefined,
       }),
     );
     expect(verdict.kind).toBe('eligible_short');
+  });
+});
+
+describe('auto-gate ag2 — SHORT NEWS substance bar (Phase 65 order 5)', () => {
+  /**
+   * The Dec 6 ~23:18 live case, verbatim: the David Corenswet /
+   * Superman DCU draft (eddr_096fa61e7934d69005cad402b6ad67b8,
+   * auto_approved 22:46, rewrite: rewritten v2). Headline and verdict
+   * are the stored bytes; the summary is the stored one-sentence
+   * shape (28 words, 1 sentence — pinned below). ONE model claim, NO
+   * quote. An announcement, not a post: the topic is interesting but
+   * there is NOTHING in it — no quote, no detail, no specifics about
+   * WHAT he said.
+   */
+  const CORENSWET_HEADLINE = 'واکنش داوید کورنزوت به آینده‌اش در مقام سوپرمن دنیای DCU';
+  const CORENSWET_SUMMARY =
+    'داوید کورنزوت در تازه‌ترین گفت‌وگوی رسانه‌ای خود به آینده‌اش در مقام سوپرمن در دنیای جدید دی‌سی واکنش نشان داد و درباره ادامه مسیرش در این نقش صحبت کرد.';
+  const CORENSWET_VERDICT = 'داوید کورنزوت درباره ادامه مسیرش در دنیای جدید دی‌سی صحبت کرده است.';
+  const CORENSWET_CLAIM = {
+    text: 'کورنزوت در گفت‌وگویی تازه درباره آینده‌اش در نقش سوپرمن صحبت کرده است.',
+    evidenceIds: ['ev-0'],
+  };
+
+  it('the Corenswet fixture pins: 1 sentence, 28 words, 1 claim, no quote', () => {
+    expect(countSummarySentences(CORENSWET_SUMMARY)).toBe(1);
+    expect(countSummaryWords(CORENSWET_SUMMARY)).toBe(28);
+  });
+
+  it('the Corenswet draft is requires_review / insufficient_claims — NOT eligible_short', () => {
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims([CORENSWET_CLAIM], cleanReport(1), {
+        headlineFa: CORENSWET_HEADLINE,
+        summaryFa: CORENSWET_SUMMARY,
+        verdict: CORENSWET_VERDICT,
+      }),
+    );
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('insufficient_claims');
+    }
+  });
+
+  it('the same brief WITH a real quote is eligible_short: a quote is the second substance leg', () => {
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims([CORENSWET_CLAIM], cleanReport(1), {
+        headlineFa: CORENSWET_HEADLINE,
+        summaryFa: CORENSWET_SUMMARY,
+        verdict: CORENSWET_VERDICT,
+        quote: {
+          text: 'من هنوز سوپرمن هستم و منتظر ادامهٔ مسیرم.',
+          attribution: 'داوید کورنزوت',
+        },
+      }),
+    );
+    expect(verdict.kind).toBe('eligible_short');
+  });
+
+  it('two copies of ONE fact are still ONE fact: a duplicated 1-claim brief with no quote stays insufficient_claims', () => {
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims([CORENSWET_CLAIM, CORENSWET_CLAIM], cleanReport(2), {
+        headlineFa: CORENSWET_HEADLINE,
+        summaryFa: CORENSWET_SUMMARY,
+        verdict: CORENSWET_VERDICT,
+      }),
+    );
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('insufficient_claims');
+    }
+  });
+
+  it('an empty quote text does not count: presence without words is no quote', () => {
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims([CORENSWET_CLAIM], cleanReport(1), {
+        headlineFa: CORENSWET_HEADLINE,
+        summaryFa: CORENSWET_SUMMARY,
+        verdict: CORENSWET_VERDICT,
+        quote: { text: '   ', attribution: 'داوید کورنزوت' },
+      }),
+    );
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('insufficient_claims');
+    }
   });
 });

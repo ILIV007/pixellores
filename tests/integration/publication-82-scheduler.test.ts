@@ -1301,8 +1301,38 @@ describe('publishing-82 scheduler: photo-mandatory at send (ADR-0086 §5)', () =
     });
   }
 
-  it('a photo-less publication is never sent as text — retry_scheduled / photo_missing, zero sends', async () => {
+  async function seedExhaustedPhotoLessBudget(): Promise<void> {
+    // Order 3: two photo-less published posts inside the 7-day window
+    // spend both budget slots, so the next no-photo post retries
+    // (photo_missing) instead of taking a slot. Stamped 2h before the
+    // scan: the policy schedules a send 25–45 min after the last
+    // published post, so a seed stamped "now" would defer the
+    // candidate (deferred_time) instead of reaching the send terminal.
+    for (const suffix of ['seed-a', 'seed-b']) {
+      await insertStory(`s-${suffix}`);
+      await insertDraft(`d-${suffix}`, `s-${suffix}`);
+      await executor.run({
+        sql: `INSERT INTO publications (id, story_id, draft_id, status, priority, approval_mode,
+                scheduled_at, run_after, claimed_at, lease_until, published_at, attempts,
+                max_attempts, idempotency_key, last_error, created_at, updated_at)
+              VALUES (?, ?, ?, 'published', 62, 'safe_auto', NULL, ?, NULL, NULL, ?, 0, 3, ?, NULL, ?, ?)`,
+        params: [
+          `pub-${suffix}`,
+          `s-${suffix}`,
+          `d-${suffix}`,
+          NOW_MORNING,
+          NOW_MORNING - 2 * 60 * 60_000,
+          `pidek-${suffix}`,
+          NOW_MORNING,
+          NOW_MORNING,
+        ],
+      });
+    }
+  }
+
+  it('a photo-less publication is never sent as text once the photo-less budget is exhausted — retry_scheduled / photo_missing, zero sends', async () => {
     await clearDailyCounts();
+    await seedExhaustedPhotoLessBudget();
     await enqueueReady('s-photo-none', 'd-photo-none', 'pub-photo-none');
     const transport = makePhotoTransport();
     const scheduler = buildPhotoScheduler(transport);
@@ -1323,6 +1353,7 @@ describe('publishing-82 scheduler: photo-mandatory at send (ADR-0086 §5)', () =
 
   it('three photo-less passes exhaust the attempt budget — dead_lettered, still zero sends', async () => {
     await clearDailyCounts();
+    await seedExhaustedPhotoLessBudget();
     await enqueueReady('s-photo-dead', 'd-photo-dead', 'pub-photo-dead');
     const transport = makePhotoTransport();
     const scheduler = buildPhotoScheduler(transport);

@@ -39,7 +39,8 @@ export function rewriteDigitSequences(text: string): readonly string[] {
 }
 
 /** Stable guard refusal codes (never raw text). */
-export type RewriteGuardRefusalCode = 'empty_rewrite' | 'number_not_in_raw';
+export type RewriteGuardRefusalCode =
+  'empty_rewrite' | 'number_not_in_raw' | 'verdict_repeats_summary' | 'rewrite_still_dry';
 
 /**
  * Check a rewritten headline + summary + verdict against the raw fact
@@ -101,6 +102,180 @@ export function checkInboundRewritePreservesNumbers(input: {
     if (!rawFolded.includes(token)) {
       return { ok: false, code: 'number_not_in_raw', token };
     }
+  }
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Verdict-repetition guard (rewrite v3, Phase 65 order 1)
+// ---------------------------------------------------------------------------
+
+/**
+ * A verdict counts as a restatement when at least this fraction of its
+ * content words (stemmed) already appear in the summary. Calibrated
+ * against the two live December 6 restatements: the Power Rangers
+ * verdict overlaps its summary at 0.765 and the Japan-releases verdict
+ * at 0.75, while a genuine new angle («اگه بازی رو داری، این هفته
+ * آخرین فرصتته») overlaps at 0.4 — 0.7 refuses both live cases and
+ * passes the new angle with margin on both sides.
+ */
+const REWRITE_VERDICT_REPETITION_THRESHOLD = 0.7;
+
+/**
+ * A verdict with fewer content words than this cannot meaningfully
+ * restate the summary, so it passes unconditionally (a two-word take
+ * is a reaction, not a restatement).
+ */
+const REWRITE_VERDICT_MIN_CONTENT_WORDS = 4;
+
+/** Small Persian stopword set: pronouns, prepositions, auxiliaries. */
+const REWRITE_PERSIAN_STOPWORDS: ReadonlySet<string> = new Set(
+  'این آن اینها آنها به از در برای با که و یا هم را رو روی زیر بین بعد قبل است بود شد شده هست نیست اگر اگه اما ولی چون تا من تو او ما شما خود همین همان چنین چنان هر هیچ همه'.split(
+    ' ',
+  ),
+);
+
+/**
+ * A ZWNJ-joined trailing component that is itself a suffix («تازه\u200cای»،
+ * «بازی\u200cهای»، «پرونده\u200cاش»): it drops as one unit before stemming, so
+ * the ezafe/indefinite form stems to the same root as the bare form.
+ */
+const REWRITE_ZWNJ_SUFFIXES: ReadonlySet<string> = new Set([
+  'ها',
+  'های',
+  'ای',
+  'ی',
+  'ان',
+  'ات',
+  'اش',
+  'ام',
+  'ش',
+]);
+
+/**
+ * Word-final suffixes with a minimum word length, longest first. ONE
+ * strip only — a second strip eats roots («تمامی» → «تمام», never
+ * «تم»; «پشتیبانی» → «پشتیبان»). The length floors keep short roots
+ * whole («الان» keeps its «ان», «تمام» keeps its «ام»). The bare «ش»
+ * is the colloquial possessive that attaches directly after a vowel
+ * («آنلاینش»، «آخرش»), where «اش» needs its alef.
+ */
+const REWRITE_PERSIAN_SUFFIXES: readonly (readonly [string, number])[] = [
+  ['های', 4],
+  ['ها', 3],
+  ['ان', 4],
+  ['ات', 4],
+  ['اش', 3],
+  ['ام', 4],
+  ['ش', 3],
+  ['ی', 2],
+];
+
+/** True when the word is a stopword, ignoring any ZWNJ/ZWJ inside it. */
+function isRewriteStopword(word: string): boolean {
+  return (
+    REWRITE_PERSIAN_STOPWORDS.has(word) ||
+    REWRITE_PERSIAN_STOPWORDS.has(word.replace(/[\u200c\u200d]/g, ''))
+  );
+}
+
+/** Fold one word to its stem: Arabic-letter fold, ZWNJ-suffix drop, one suffix strip. */
+function stemRewriteWord(word: string): string {
+  let stem = word.replace(/ي/g, 'ی').replace(/ك/g, 'ک');
+  const parts = stem.split('\u200c');
+  const last = parts[parts.length - 1];
+  if (parts.length > 1 && last !== undefined && REWRITE_ZWNJ_SUFFIXES.has(last)) {
+    parts.pop();
+    stem = parts.join('\u200c');
+  }
+  for (const [suffix, minLength] of REWRITE_PERSIAN_SUFFIXES) {
+    if (stem.length > minLength && stem.endsWith(suffix)) {
+      stem = stem.slice(0, -suffix.length);
+      break;
+    }
+  }
+  return stem.replace(/[\u200c\u200d]+$/u, '');
+}
+
+/**
+ * Content stems of a text: digits folded (same ADR-0066 map as the
+ * numbers guard), split on anything that is not a letter, a digit, or
+ * a joiner (so ZWNJ-joined words stay one token), stopwords dropped
+ * before AND after stemming. Pure, bounded, log-safe (stems only).
+ */
+function rewriteContentStems(text: string): readonly string[] {
+  const folded = foldDigitsForRewriteGuard(text.toLowerCase());
+  return folded
+    .split(/[^\p{L}\p{N}\u200c\u200d]+/u)
+    .filter((word) => word.length > 0)
+    .filter((word) => !isRewriteStopword(word))
+    .map((word) => stemRewriteWord(word))
+    .filter((stem) => stem.length > 0 && !isRewriteStopword(stem));
+}
+
+/**
+ * Refuse a verdict that restates the summary instead of adding a new
+ * angle (rewrite v3, Phase 65 order 1). The overlap is the fraction
+ * of the verdict's content words whose stem appears in the summary's
+ * stem set; below the threshold — or under four content words — the
+ * verdict passes. Pure and deterministic.
+ */
+export function checkRewriteVerdictRepetition(input: {
+  readonly summaryFa: string;
+  readonly verdictFa: string;
+}): { readonly ok: true } | { readonly ok: false; readonly code: RewriteGuardRefusalCode } {
+  const verdictStems = rewriteContentStems(input.verdictFa);
+  if (verdictStems.length < REWRITE_VERDICT_MIN_CONTENT_WORDS) {
+    return { ok: true };
+  }
+  const summaryStems = new Set(rewriteContentStems(input.summaryFa));
+  const repeated = verdictStems.filter((stem) => summaryStems.has(stem)).length;
+  if (repeated / verdictStems.length >= REWRITE_VERDICT_REPETITION_THRESHOLD) {
+    return { ok: false, code: 'verdict_repeats_summary' };
+  }
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Dryness guard (rewrite v3, Phase 65 order 5)
+// ---------------------------------------------------------------------------
+
+/**
+ * A rewritten summary counts as a dry echo when at least this
+ * fraction of its content stems already appear in the raw summary's
+ * stem set. Calibrated so ONLY a true echo refuses: an identical
+ * summary overlaps at 1.0 and a one-word change on a 13-stem summary
+ * at ~0.92, while a genuinely revoiced rewrite that keeps the facts
+ * but changes the wording drops to ~0.15. The threshold is inclusive
+ * (4 of 5 kept words = 0.8 refuses) — a short summary that swaps a
+ * single verb still refuses, and the refusal only falls to the next
+ * Gemini model, which gets a fresh chance to revoice.
+ */
+const REWRITE_DRYNESS_THRESHOLD = 0.8;
+
+/**
+ * Refuse a rewrite whose summary is a near-verbatim echo of the raw
+ * summary (Phase 65 order 5): the Soul rewrite must ADD voice, not
+ * re-polish the same words — the Dec 6 Corenswet draft proved a dry
+ * rewrite of a thin draft stays dry. The overlap is the fraction of
+ * the rewritten summary's content stems that appear in the raw
+ * summary's stem set, reusing the verdict-repetition guard's
+ * normalization (same stems, same stopwords, same stemmer — no new
+ * stemmer invented). An empty rewritten summary passes here: the
+ * numbers guard owns emptiness. Pure and deterministic.
+ */
+export function checkRewriteAddsSoul(input: {
+  readonly rawSummaryFa: string;
+  readonly rewrittenSummaryFa: string;
+}): { readonly ok: true } | { readonly ok: false; readonly code: RewriteGuardRefusalCode } {
+  const rewrittenStems = rewriteContentStems(input.rewrittenSummaryFa);
+  if (rewrittenStems.length === 0) {
+    return { ok: true };
+  }
+  const rawStems = new Set(rewriteContentStems(input.rawSummaryFa));
+  const echoed = rewrittenStems.filter((stem) => rawStems.has(stem)).length;
+  if (echoed / rewrittenStems.length >= REWRITE_DRYNESS_THRESHOLD) {
+    return { ok: false, code: 'rewrite_still_dry' };
   }
   return { ok: true };
 }

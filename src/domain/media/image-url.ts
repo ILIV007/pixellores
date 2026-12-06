@@ -58,6 +58,42 @@ export function extractImageUrlFromRawJson(rawJson: unknown): string | null {
 }
 
 /**
+ * Order 6 — ALL stored image URLs of a source item, in stored order,
+ * distinct. Reads the `imageUrls` array written by the normalizer
+ * (one entry per article-page image, at most 4); a row that carries
+ * only the legacy flat `imageUrl` yields that single URL; anything
+ * unparseable, missing, or invalid yields []. Never a throw.
+ */
+export function extractImageUrlsFromRawJson(rawJson: unknown): readonly string[] {
+  let parsed: unknown = rawJson;
+  if (typeof rawJson === 'string') {
+    if (rawJson.length === 0 || rawJson.length > 16_384) return [];
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      return [];
+    }
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return [];
+  }
+  const record = parsed as Record<string, unknown>;
+  const stored = record['imageUrls'];
+  if (Array.isArray(stored)) {
+    const seen = new Set<string>();
+    const urls: string[] = [];
+    for (const value of stored) {
+      if (!isHttpImageUrl(value) || seen.has(value)) continue;
+      seen.add(value);
+      urls.push(value);
+    }
+    if (urls.length > 0) return urls;
+  }
+  const single = extractImageUrlFromRawJson(parsed);
+  return single === null ? [] : [single];
+}
+
+/**
  * The host of an image URL, for the durable attribution echo
  * (`media_assets.attribution`). Returns null for anything that is not
  * a valid image URL — the caller records no attribution then.

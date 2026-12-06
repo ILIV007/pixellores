@@ -48,7 +48,11 @@
  *    never author the final text, so there is no Workers AI fallback).
  * 5. The claim-preservation guard runs on EVERY parsed output BEFORE
  *    success is returned: a guard refusal is a rejected attempt, never
- *    a successful rewrite.
+ *    a successful rewrite. Rewrite v3 adds the verdict-repetition
+ *    guard right after it and the dryness guard after that (Phase 65
+ *    order 5 — a rewritten summary that echoes the raw summary is
+ *    still dry, not Soul), same rejected-attempt semantics, and the
+ *    closer-shape sanitizer runs between parse and guard.
  * 6. No free path remains ⇒ typed deferred with a stable reason and a
  *    known retry boundary when available. No silent drop, no paid
  *    fallback. Per-draft attempt counting (max 2 invocations) lives in
@@ -92,6 +96,8 @@ import {
   AI_REWRITE_PROMPT_VERSION,
   buildNewsRewriteSystemPrompt,
   buildNewsRewriteUserPrompt,
+  pickCloserShape,
+  stripTrailingPostscript,
   type AiRewriteOutput,
 } from '../../domain/ai/rewrite-prompt';
 import {
@@ -104,7 +110,9 @@ import { parseAiRewriteOutputJson } from '../../domain/ai/rewrite-schema';
 import { parseAiInboundRewriteOutputJson } from '../../domain/ai/inbound-rewrite-schema';
 import {
   checkInboundRewritePreservesNumbers,
+  checkRewriteAddsSoul,
   checkRewritePreservesNumbers,
+  checkRewriteVerdictRepetition,
 } from '../../domain/ai/rewrite-guard';
 import { GAMING_CATEGORIES, type GamingCategory } from '../../domain/inbound/classifier';
 import type {
@@ -701,12 +709,17 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
     if (!parsedRequest.success) {
       return { kind: 'deferred', reason: 'input_invalid', attempts: [] };
     }
-    const { headlineFa, summaryFa, claimTexts, sourceName } = parsedRequest.data;
+    const { draftId, headlineFa, summaryFa, claimTexts, sourceName } = parsedRequest.data;
+    // Rewrite v3 (Phase 65 order 2): this post's closer shape is
+    // assigned deterministically from the draft id and passed to the
+    // prompt, so the shape varies from post to post by construction.
+    const closerShape = pickCloserShape(draftId);
     const userPrompt = buildNewsRewriteUserPrompt({
       headlineFa,
       summaryFa,
       claimTexts,
       sourceName,
+      closerShape,
     });
     if (encoder.encode(userPrompt).length > AI_BOUNDS.maxInputUtf8Bytes) {
       return { kind: 'deferred', reason: 'input_invalid', attempts: [] };
@@ -719,17 +732,49 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
       maxOutputTokens: AI_REWRITE_MAX_OUTPUT_TOKENS,
       parse: (rawText) => {
         const parsed = parseAiRewriteOutputJson(rawText);
-        return parsed.ok ? { ok: true as const, value: parsed.rewrite } : { ok: false as const };
+        if (!parsed.ok) {
+          return { ok: false as const };
+        }
+        // Rewrite v3 (Phase 65 order 2): the closer-shape sanitizer
+        // runs here — after a successful parse, before the guard — so
+        // the guard and the stored rewrite both see the sanitized
+        // summary. `stripTrailingPostscript` is a no-op when the shape
+        // is 'ps', so only off-shape postscripts are removed.
+        return {
+          ok: true as const,
+          value: {
+            ...parsed.rewrite,
+            summaryFa: stripTrailingPostscript(parsed.rewrite.summaryFa, closerShape),
+          },
+        };
       },
-      guard: (parsed) =>
-        checkRewritePreservesNumbers({
+      guard: (parsed) => {
+        // Numbers first, then repetition, then dryness — first failure
+        // wins, same rejected-attempt semantics (falls to the next
+        // Gemini model).
+        const numbers = checkRewritePreservesNumbers({
           rawHeadlineFa: headlineFa,
           rawSummaryFa: summaryFa,
           rawClaimTexts: claimTexts,
           rewrittenHeadlineFa: parsed.headlineFa,
           rewrittenSummaryFa: parsed.summaryFa,
           rewrittenVerdictFa: parsed.verdict,
-        }),
+        });
+        if (!numbers.ok) {
+          return numbers;
+        }
+        const repetition = checkRewriteVerdictRepetition({
+          summaryFa: parsed.summaryFa,
+          verdictFa: parsed.verdict,
+        });
+        if (!repetition.ok) {
+          return repetition;
+        }
+        return checkRewriteAddsSoul({
+          rawSummaryFa: summaryFa,
+          rewrittenSummaryFa: parsed.summaryFa,
+        });
+      },
       buildSuccess: ({ parsed, modelId, usage, attempts }) => ({
         kind: 'rewritten' as const,
         rewrite: parsed,

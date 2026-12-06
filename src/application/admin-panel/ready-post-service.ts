@@ -11,12 +11,10 @@
  * are owner-bound panel tokens (10-min TTL, the panel contract); the
  * panel service owns their meaning (`ready_send_now` / `ready_cancel`).
  *
- * The header is PREPENDED to the rendered post envelope (entities
- * shifted by the header's UTF-16 length, re-validated through
- * `createRichTextEnvelope`); on validation failure (4096 overflow) the
- * fallback is two messages — header first, then the post with buttons.
- * The post is rendered by the SAME `renderEditorialPostText` the
- * scheduler sends, so the preview is exactly what the channel gets.
+ * The preview IS the rendered post envelope — no header is prepended
+ * (owner order, Phase 65): the preview is exactly what the channel
+ * gets, plus its buttons. The post is rendered by the SAME
+ * `renderEditorialPostText` the scheduler sends.
  */
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import type { Logger } from '../../observability/logger';
@@ -36,10 +34,7 @@ import {
   readTodayCounts,
 } from '../../adapters/db/publishing-settings-store';
 import { renderEditorialPostText } from '../../domain/admin-post/editorial-post-render';
-import {
-  createRichTextEnvelope,
-  type RichTextEnvelope,
-} from '../../domain/telegram/rich-text-envelope';
+import { createRichTextEnvelope } from '../../domain/telegram/rich-text-envelope';
 import type {
   TelegramBotApiClient,
   TelegramRichBlock,
@@ -170,27 +165,8 @@ export function createReadyPostService(deps: {
     };
   }
 
-  /** Prepend the header to the post envelope (entities shifted, re-validated). */
-  function withHeader(
-    header: string,
-    envelope: RichTextEnvelope,
-  ): { readonly ok: true; readonly envelope: RichTextEnvelope } | { readonly ok: false } {
-    const text = `${header}\n\n${envelope.text}`;
-    const shift = header.length + 2;
-    const outcome = createRichTextEnvelope({
-      kind: 'text',
-      text,
-      entities: envelope.entities.map((entity) => ({
-        ...entity,
-        offset: entity.offset + shift,
-      })),
-    });
-    return outcome.ok ? { ok: true, envelope: outcome.envelope } : { ok: false };
-  }
-
   async function sendPreview(input: {
     readonly documentJson: string;
-    readonly header: string;
     readonly buttons?: {
       readonly inline_keyboard: readonly (readonly {
         readonly text: string;
@@ -205,30 +181,9 @@ export function createReadyPostService(deps: {
       return { kind: 'skipped', reason: 'render_failed' };
     }
     try {
-      const headed = withHeader(input.header, rendered.envelope);
-      if (!headed.ok) {
-        // 4096 overflow (or any envelope-rule violation): two messages —
-        // the header first (plain), then the post with its buttons. A
-        // header that itself cannot form an envelope degrades to the
-        // post alone — the preview is the part that matters.
-        const headerOutcome = createRichTextEnvelope({
-          kind: 'text',
-          text: input.header,
-          entities: [],
-        });
-        if (headerOutcome.ok) {
-          await botApi.sendMessageRich({ chatId: ownerChatId, content: headerOutcome.envelope });
-        }
-        const sent = await botApi.sendMessageRich({
-          chatId: ownerChatId,
-          content: rendered.envelope,
-          replyMarkup: input.buttons,
-        });
-        return { kind: 'sent', messageId: sent.messageId };
-      }
       const sent = await botApi.sendMessageRich({
         chatId: ownerChatId,
-        content: headed.envelope,
+        content: rendered.envelope,
         replyMarkup: input.buttons,
       });
       return { kind: 'sent', messageId: sent.messageId };
@@ -259,10 +214,8 @@ export function createReadyPostService(deps: {
         strings: input.strings,
         nowMs: input.nowMs,
       });
-      const header = `${input.strings.readyTitle}\n${input.strings.readyNextTickLine}`;
       return sendPreview({
         documentJson: draft.document_json,
-        header,
         buttons,
         nowMs: input.nowMs,
       });
@@ -275,7 +228,6 @@ export function createReadyPostService(deps: {
       }
       return sendPreview({
         documentJson: draft.document_json,
-        header: input.strings.readyDryRunTitle,
         nowMs: input.nowMs,
       });
     },
