@@ -58,14 +58,14 @@ export interface AdminPanelUiStrings {
   readonly aiFlagOn: string;
   readonly aiFlagOff: string;
   readonly debugUnavailable: string;
-  /** /start (design §2) — the Fredy single-message shape. */
+  /** /start (design §2) — the Fredy single-message shape. ADR-0094:
+   *  welcome + what the bot does + how to open the dashboard, one
+   *  idea per line, ONE 👾 on the title only. Version, provider
+   *  counts, tick interval and cap live on /health, /stats and the
+   *  dashboard — never on the welcome screen. */
   readonly startTitle: string;
-  readonly startVersionLine: (version: string) => string;
-  readonly startProvidersLine: (enabled: number, total: number) => string;
-  readonly startAiLine: string;
-  readonly startScheduleLine: (cap: number) => string;
-  readonly startCommandsTitle: string;
-  readonly startCommandLines: readonly string[];
+  readonly startTagline: string;
+  readonly startMenuLine: string;
   readonly languageButton: (languageName: string) => string;
   readonly openDashboardButton: string;
   /** Language picker (design §2). */
@@ -327,6 +327,19 @@ export interface AdminPanelUiStrings {
   readonly readyDryRunTitle: string;
   readonly readyPublishedTitle: string;
   readonly readyPublishedLine: (time: string, messageId: number, publicationId: string) => string;
+  /** The rich `✅ Published` report (ADR-0094): headline + post link + practical details. */
+  readonly publishedLinkLabel: string;
+  readonly publishedFormatLabel: string;
+  readonly publishedFormatShort: string;
+  readonly publishedFormatMain: string;
+  readonly publishedPhotoLabel: string;
+  readonly publishedPhotoYes: string;
+  readonly publishedPhotoNo: string;
+  readonly publishedTodayLabel: string;
+  readonly publishedWhyLabel: string;
+  readonly publishedWhyAuto: string;
+  readonly publishedWhyHuman: string;
+  readonly publishedWhyManual: string;
   /** Callback answers (toasts) — 1–3 words (design §1). */
   readonly callbackSaved: string;
   readonly callbackUpdated: string;
@@ -334,6 +347,9 @@ export interface AdminPanelUiStrings {
   readonly callbackAutoPostOff: string;
   readonly callbackCapAuto: string;
   readonly callbackDraftApproved: string;
+  /** ADR-0094 — the human-approval Soul gate's answers. */
+  readonly callbackRewritePending: string;
+  readonly callbackRewriteFailed: string;
   readonly callbackDraftRejected: string;
   readonly callbackDraftNotReady: string;
   readonly callbackDraftNotFound: string;
@@ -396,18 +412,8 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     aiFlagOff: 'OFF',
     debugUnavailable: 'unavailable',
     startTitle: '👾 Welcome to Pixel!',
-    startVersionLine: (version) => `👾 Pixel v${version} — Soul-voiced gaming news for @pixellores`,
-    startProvidersLine: (enabled, total) => `📡 ${enabled} providers enabled · ${total} total`,
-    startAiLine: '🧠 Soul rewrite (Gemini) · Workers AI extraction',
-    startScheduleLine: (cap) => `📅 Bridge tick every 5 min · Daily cap ${cap}`,
-    startCommandsTitle: '📋 Commands (in / menu):',
-    startCommandLines: [
-      '/menu — Admin dashboard',
-      '/providers — Provider health',
-      '/stats — Statistics',
-      '/health — System health',
-      '/help — Full help',
-    ],
+    startTagline: 'Soul-voiced gaming news for @pixellores',
+    startMenuLine: 'Open the dashboard with /menu — everything lives there.',
     languageButton: (languageName) => `🌐 Language: ${languageName}`,
     openDashboardButton: '📋 Open Dashboard',
     languageTitle: '🌐 Language',
@@ -637,12 +643,26 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     readyPublishedTitle: '✅ Published',
     readyPublishedLine: (time, messageId, publicationId) =>
       `${time} · #${messageId} · ${publicationId}`,
+    publishedLinkLabel: 'Post:',
+    publishedFormatLabel: 'Format:',
+    publishedFormatShort: 'Short news',
+    publishedFormatMain: 'Main post',
+    publishedPhotoLabel: 'Photo:',
+    publishedPhotoYes: 'Yes',
+    publishedPhotoNo: 'No',
+    publishedTodayLabel: 'Today:',
+    publishedWhyLabel: 'Why:',
+    publishedWhyAuto: 'Auto — passed the auto gate',
+    publishedWhyHuman: 'Human approval — approved by the owner',
+    publishedWhyManual: 'Manual — published from the panel',
     callbackSaved: '✅ Saved',
     callbackUpdated: '✅ Updated',
     callbackAutoPostOn: '🟢 Auto-post ON',
     callbackAutoPostOff: '🔴 Auto-post OFF',
     callbackCapAuto: '🔄 Cap: AUTO',
     callbackDraftApproved: '✅ Approved',
+    callbackRewritePending: '✍️ Soul rewrite running — the post publishes once it lands',
+    callbackRewriteFailed: '❌ Soul rewrite failed — the draft needs review',
     callbackDraftRejected: '🚫 Rejected',
     callbackDraftNotReady: '⚠️ Not ready',
     callbackDraftNotFound: '⚠️ Not found',
@@ -703,18 +723,8 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     aiFlagOff: 'خاموش',
     debugUnavailable: 'در دسترس نیست',
     startTitle: '👾 به پیکسل خوش آمدید!',
-    startVersionLine: (version) => `👾 پیکسل v${version} — اخبار بازی با صدای سول برای @pixellores`,
-    startProvidersLine: (enabled, total) => `📡 ${enabled} منبع فعال · ${total} منبع`,
-    startAiLine: '🧠 بازنویسی سول (جمینای) · استخراج Workers AI',
-    startScheduleLine: (cap) => `📅 تیک پل هر ۵ دقیقه · سقف روزانه ${cap}`,
-    startCommandsTitle: '📋 دستورها (در /menu):',
-    startCommandLines: [
-      '/menu — داشبورد مدیریت',
-      '/providers — سلامت منابع',
-      '/stats — آمار',
-      '/health — سلامت سیستم',
-      '/help — راهنمای کامل',
-    ],
+    startTagline: 'اخبار بازی با صدای سول برای @pixellores',
+    startMenuLine: 'داشبورد را با /menu باز کن — همه‌چیز آنجاست.',
     languageButton: (languageName) => `🌐 زبان: ${languageName}`,
     openDashboardButton: '📋 بازکردن داشبورد',
     languageTitle: '🌐 زبان',
@@ -943,12 +953,26 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     readyPublishedTitle: '✅ منتشر شد',
     readyPublishedLine: (time, messageId, publicationId) =>
       `${time} · #${messageId} · ${publicationId}`,
+    publishedLinkLabel: 'پست:',
+    publishedFormatLabel: 'قالب:',
+    publishedFormatShort: 'خبر کوتاه',
+    publishedFormatMain: 'پست اصلی',
+    publishedPhotoLabel: 'عکس:',
+    publishedPhotoYes: 'بله',
+    publishedPhotoNo: 'خیر',
+    publishedTodayLabel: 'امروز:',
+    publishedWhyLabel: 'دلیل:',
+    publishedWhyAuto: 'خودکار — گذر از گیت خودکار',
+    publishedWhyHuman: 'تایید انسانی — تایید شده توسط مالک',
+    publishedWhyManual: 'دستی — منتشر شده از پنل',
     callbackSaved: '✅ ذخیره شد',
     callbackUpdated: '✅ به‌روز شد',
     callbackAutoPostOn: '🟢 اتو پست روشن',
     callbackAutoPostOff: '🔴 اتو پست خاموش',
     callbackCapAuto: '🔄 سقف: خودکار',
     callbackDraftApproved: '✅ تأیید شد',
+    callbackRewritePending: '✍️ بازنویسی Soul در حال انجام است — پست بعد از آن منتشر می‌شود',
+    callbackRewriteFailed: '❌ بازنویسی Soul ناموفق بود — پیش‌نویس نیاز به بازبینی دارد',
     callbackDraftRejected: '🚫 رد شد',
     callbackDraftNotReady: '⚠️ آماده نیست',
     callbackDraftNotFound: '⚠️ پیدا نشد',

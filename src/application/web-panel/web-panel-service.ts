@@ -109,11 +109,11 @@ import { createMediaAssetStore } from '../../adapters/db/media-asset-store';
 import { createWorkersAiImageAdapter } from '../../adapters/ai/image/workers-ai-image-adapter';
 import { createImageGenerationService } from '../ai/image-generation-service';
 import { createReadyPostService } from '../admin-panel/ready-post-service';
+import { ensureSoulRewriteForHumanApproval } from '../editorial/human-approval-soul-gate';
 import { mintPanelToken } from '../admin-panel/panel-tokens';
 import { ADMIN_PANEL_STRINGS } from '../../admin/panel-strings';
 import { DEFAULT_ADMIN_UI_LANGUAGE } from '../../admin/ui-language';
 import { createAdminUiLanguageStore } from '../../adapters/db/admin-ui-language-store';
-import { composeTelegramHtml, escapeTelegramHtml, telegramBold } from '../../admin/telegram-html';
 import {
   runBridgeTick,
   type BridgeTickDeps,
@@ -132,7 +132,7 @@ import {
   type PublishMode,
 } from '../../domain/publishing/publishing-settings';
 import type { ChannelPostRefType, RetentionRule } from '../../domain/publishing/post-management';
-import { msUntilNextTehranMidnight, tehranTimeHHMM } from '../../shared/time/tehran-day';
+import { msUntilNextTehranMidnight } from '../../shared/time/tehran-day';
 import { randomToken } from '../../domain/admin-post/fingerprint';
 
 /** The bridge tick cadence (wrangler.jsonc triggers: every 5 minutes). */
@@ -340,7 +340,13 @@ export type ApproveDraftOutcome =
   | { readonly kind: 'paused' }
   | { readonly kind: 'draft_not_found' }
   | { readonly kind: 'not_ready' }
-  | { readonly kind: 'enqueue_failed' };
+  | { readonly kind: 'enqueue_failed' }
+  /** ADR-0094 — the Soul rewrite is still running (the draft is
+   *  `approved`, the rewrite job is enqueued, the sweeper enqueues
+   *  the publication once the rewrite lands). */
+  | { readonly kind: 'rewrite_pending' }
+  /** ADR-0094 — the Soul rewrite failed; the draft needs human review. */
+  | { readonly kind: 'rewrite_failed' };
 
 export type RejectDraftOutcome =
   | { readonly kind: 'applied' }
@@ -386,7 +392,13 @@ export type ManualTriggerOutcome =
   | { readonly kind: 'publish_failed' }
   | { readonly kind: 'transport_unavailable' }
   | { readonly kind: 'no_destination' }
-  | { readonly kind: 'denied' };
+  | { readonly kind: 'denied' }
+  /** ADR-0094 — the Soul rewrite is still running (the draft is
+   *  `approved`, the rewrite job is enqueued, the sweeper enqueues
+   *  the publication once the rewrite lands). */
+  | { readonly kind: 'rewrite_pending' }
+  /** ADR-0094 — the Soul rewrite failed; the draft needs human review. */
+  | { readonly kind: 'rewrite_failed' };
 
 export type ManualDryRunOutcome =
   | { readonly kind: 'preview_sent'; readonly draftId: string }
@@ -819,6 +831,10 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       transport: createBotApiPublicationTransport(botApi),
       mediaAssets: createMediaAssetStore(executor),
       imageGeneration: buildImageGeneration(),
+      // ADR-0094 — the Soul-rewrite requirement at the send terminal
+      // (publishOne): a raw draft never sends, whatever route
+      // enqueued it.
+      rewriteRequired: aiFlags.geminiRewriteEnabled,
       sendGate: { enabled: false },
       contextProvider: createStoriesPolicyContextProvider(executor),
       clock,
@@ -913,8 +929,20 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
         readonly alreadyApproved: boolean;
       }
     | {
+        /** ADR-0094 — the Soul rewrite is still running: the draft is
+         *  `approved`, the rewrite job is enqueued, and the sweeper
+         *  enqueues the publication once the rewrite lands. */
+        readonly kind: 'rewrite_pending';
+      }
+    | {
         readonly kind: 'error';
-        readonly reason: 'paused' | 'no_destination' | 'not_found' | 'not_ready' | 'enqueue_failed';
+        readonly reason:
+          | 'paused'
+          | 'no_destination'
+          | 'not_found'
+          | 'not_ready'
+          | 'enqueue_failed'
+          | 'rewrite_failed';
       }
   > {
     const settings = await readPublishingSettings(executor);
@@ -934,6 +962,27 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
     }
     if (approval.kind === 'not_ready') {
       return { kind: 'error', reason: 'not_ready' };
+    }
+    // ADR-0094 — the Soul gate runs BEFORE the enqueue (the bot
+    // panel's `approveAndEnqueue`, step for step): while the rewrite
+    // flag is on, a draft whose Soul rewrite has not landed enqueues
+    // NOTHING — the rewrite job is enqueued instead and the
+    // publication follows from the sweeper once the rewrite lands.
+    const soulGate = await ensureSoulRewriteForHumanApproval({
+      executor,
+      draftId: input.draftId,
+      rewriteEnabled: aiFlags.geminiRewriteEnabled,
+      nowMs: input.nowMs,
+      logger,
+    });
+    if (soulGate.kind === 'rewrite_failed') {
+      return { kind: 'error', reason: 'rewrite_failed' };
+    }
+    if (soulGate.kind === 'rewrite_pending') {
+      return { kind: 'rewrite_pending' };
+    }
+    if (soulGate.kind === 'enqueue_failed') {
+      return { kind: 'error', reason: 'enqueue_failed' };
     }
     const soulVersion = await getCurrentSoulVersion(executor);
     const approvalMode =
@@ -998,7 +1047,17 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
           return { kind: 'not_ready' };
         case 'enqueue_failed':
           return { kind: 'enqueue_failed' };
+        case 'rewrite_failed':
+          return { kind: 'rewrite_failed' };
       }
+    }
+    // ADR-0094 — the Soul rewrite is still running: the draft is
+    // `approved`, the rewrite job is enqueued, and the sweeper
+    // enqueues the publication once the rewrite lands. The manual
+    // flow ends here — nothing is queued yet, so there is no
+    // publication id to report.
+    if (approved.kind === 'rewrite_pending') {
+      return { kind: 'rewrite_pending' };
     }
     if (approved.approvalMode === 'approval') {
       // The READY post IS the approval preview; the queue screen is
@@ -1030,33 +1089,23 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       storyId: input.draft.story_id,
       ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
     });
-    const headline = parseDraftDocument(input.draft.document_json).headline ?? input.draft.id;
     // The report names the source; a sourceless story falls back to
     // its content-type label so the title never reads '—'.
     const sourceName =
       input.sourceNameHint ??
       info?.sourceName ??
       (info === null ? '—' : displayContentType(info.contentType));
-    if (botApi !== undefined) {
+    // ADR-0094 — the SAME rich `✅ Published` report the tick sends
+    // (headline + post link + practical details), best-effort: a
+    // failed report never fails the publish.
+    const readyPost = buildReadyPost();
+    if (readyPost !== undefined && channelChatId !== undefined) {
       try {
-        await botApi.sendMessage({
-          chatId: ownerTelegramId,
-          text: composeTelegramHtml([
-            telegramBold(strings.manualReportTitle(sourceName)),
-            escapeTelegramHtml(
-              `${strings.manualReportCategoryLabel} ${info === null ? '—' : displayContentType(info.contentType)}`,
-            ),
-            escapeTelegramHtml(`${strings.manualReportSourceLabel} ${sourceName}`),
-            escapeTelegramHtml(
-              `${strings.manualReportMessageLabel} ${published.channelMessageId === undefined ? '—' : `#${published.channelMessageId}`}`,
-            ),
-            escapeTelegramHtml(`${strings.manualReportContentLabel} ${info?.sourceItemId ?? '—'}`),
-            escapeTelegramHtml(`${strings.manualReportUrlLabel} ${info?.canonicalUrl ?? '—'}`),
-            escapeTelegramHtml(`${strings.manualReportHeadlineLabel} ${headline}`),
-            escapeTelegramHtml(
-              `${strings.manualReportPublishedLabel} ${tehranTimeHHMM(input.nowMs)}`,
-            ),
-          ]),
+        await readyPost.sendPublishedReport({
+          publicationId: approved.publicationId,
+          destination: String(channelChatId),
+          strings,
+          nowMs: input.nowMs,
         });
       } catch {
         deps.logger?.warn('webpanel.manual_report_failed', { errorCode: 'internal_error' });
@@ -1184,6 +1233,27 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       }
       if (approval.kind === 'not_ready') {
         return { kind: 'not_ready' };
+      }
+      // ADR-0094 — the Soul gate runs BEFORE the enqueue (the shared
+      // `ensureSoulRewriteForHumanApproval` the bot panel uses): while
+      // the rewrite flag is on, a draft whose Soul rewrite has not
+      // landed enqueues NOTHING — the rewrite job is enqueued instead
+      // and the publication follows from the sweeper once it lands.
+      const soulGate = await ensureSoulRewriteForHumanApproval({
+        executor,
+        draftId: input.draftId,
+        rewriteEnabled: aiFlags.geminiRewriteEnabled,
+        nowMs,
+        logger,
+      });
+      if (soulGate.kind === 'rewrite_failed') {
+        return { kind: 'rewrite_failed' };
+      }
+      if (soulGate.kind === 'rewrite_pending') {
+        return { kind: 'rewrite_pending' };
+      }
+      if (soulGate.kind === 'enqueue_failed') {
+        return { kind: 'enqueue_failed' };
       }
       const soulVersion = await getCurrentSoulVersion(executor);
       const approvalMode =

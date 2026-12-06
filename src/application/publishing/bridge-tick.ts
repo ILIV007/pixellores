@@ -30,24 +30,22 @@ import type {
 import type { ImageGenerationServicePort } from '../../domain/ai/image-types';
 import type { PublishMode } from '../../domain/publishing/publishing-settings';
 import { bridgeReadyDrafts } from './auto-publish-bridge';
+import { sweepHumanApprovedDrafts } from './human-approval-sweep';
 import {
   createBotApiPublicationTransport,
   createPublicationScheduler,
   createStoriesPolicyContextProvider,
 } from './scheduler';
-import { createReadyPostService, readyPublishedLine } from '../admin-panel/ready-post-service';
+import { createReadyPostService } from '../admin-panel/ready-post-service';
 import { mintPanelToken } from '../admin-panel/panel-tokens';
-import { ADMIN_PANEL_STRINGS } from '../../admin/panel-strings';
+import { ADMIN_PANEL_STRINGS, type AdminPanelUiStrings } from '../../admin/panel-strings';
 import { DEFAULT_ADMIN_UI_LANGUAGE } from '../../admin/ui-language';
 import { createAdminUiLanguageStore } from '../../adapters/db/admin-ui-language-store';
-import { listPublicationMessages } from '../../adapters/db/publication-outbox-store';
-import { composeTelegramHtml, escapeTelegramHtml, telegramBold } from '../../admin/telegram-html';
 import {
   readAutoPostEnabled,
   readExplicitPublishMode,
 } from '../../adapters/db/publishing-settings-store';
 import { createMediaAssetStore } from '../../adapters/db/media-asset-store';
-import { tehranTimeHHMM } from '../../shared/time/tehran-day';
 
 export interface BridgeTickDeps {
   readonly executor: DbExecutor;
@@ -183,6 +181,67 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
     logger.warn(`${source}.auto_publish_bridge_failed`, { errorCode: 'internal_error' });
   }
 
+  // ADR-0094 — the human-approval sweep (Link 4b): approved drafts
+  // whose Soul rewrite has landed get their publication enqueued HERE
+  // (the gate deferred them at Approve time), and waiting publications
+  // with un-rewritten drafts get their rewrite job ensured. The
+  // newly-enqueued publications join the READY-preview list below, so
+  // the owner sees the Soul text with Send Now / Cancel (auto) or
+  // Publish / Reject (approval) before the scan publishes them. Runs
+  // in every mode except paused — a paused tick enqueues nothing.
+  if (effectiveMode !== 'paused') {
+    try {
+      const swept = await sweepHumanApprovedDrafts({
+        executor,
+        destination,
+        mode: effectiveMode,
+        nowMs,
+        logger,
+      });
+      if (swept.enqueuedPublications.length > 0) {
+        bridgedPublications = [...bridgedPublications, ...swept.enqueuedPublications];
+      }
+      logger.info(`${source}.human_approval_swept`, {
+        enqueued: swept.enqueued,
+        rewriteJobsEnsured: swept.rewriteJobsEnsured,
+        failedRewrite: swept.failedRewrite,
+        rejected: swept.rejected,
+      });
+    } catch {
+      logger.warn(`${source}.human_approval_sweep_failed`, { errorCode: 'internal_error' });
+    }
+  }
+
+  // The READY-post service + the owner's panel strings, shared by the
+  // Link 4.5 previews and the Link 5 rich publish reports (ADR-0094).
+  // Undefined while the panel flag is off or the owner/client is absent.
+  async function buildReadyPost(): Promise<
+    | {
+        readonly readyPost: ReturnType<typeof createReadyPostService>;
+        readonly strings: AdminPanelUiStrings;
+      }
+    | undefined
+  > {
+    const ownerTelegramId = deps.ownerTelegramId;
+    const botApi = deps.botApi;
+    if (!deps.panelEnabled || ownerTelegramId === undefined || botApi === undefined) {
+      return undefined;
+    }
+    const preference = await createAdminUiLanguageStore(executor).findPreference(ownerTelegramId);
+    const strings = ADMIN_PANEL_STRINGS[preference?.language ?? DEFAULT_ADMIN_UI_LANGUAGE];
+    return {
+      readyPost: createReadyPostService({
+        executor,
+        ownerChatId: ownerTelegramId,
+        ownerTelegramId,
+        botApi,
+        logger,
+        mintToken: (input) => mintPanelToken(executor, ownerTelegramId, input),
+      }),
+      strings,
+    };
+  }
+
   // Link 4.5 (ADR-0085) — the READY-post sender: every publication the
   // bridge created THIS pass is previewed to the owner's PV (rendered
   // draft + Send Now / Cancel) BEFORE the scan below publishes it.
@@ -194,20 +253,9 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
   let readySent = 0;
   if (bridgedPublications.length > 0) {
     try {
-      const ownerTelegramId = deps.ownerTelegramId;
-      const botApi = deps.botApi;
-      if (deps.panelEnabled && ownerTelegramId !== undefined && botApi !== undefined) {
-        const preference =
-          await createAdminUiLanguageStore(executor).findPreference(ownerTelegramId);
-        const strings = ADMIN_PANEL_STRINGS[preference?.language ?? DEFAULT_ADMIN_UI_LANGUAGE];
-        const readyPost = createReadyPostService({
-          executor,
-          ownerChatId: ownerTelegramId,
-          ownerTelegramId,
-          botApi,
-          logger,
-          mintToken: (input) => mintPanelToken(executor, ownerTelegramId, input),
-        });
+      const built = await buildReadyPost();
+      if (built !== undefined) {
+        const { readyPost, strings } = built;
         let sent = 0;
         for (const row of bridgedPublications) {
           const outcome = await readyPost.sendReadyPost({
@@ -257,6 +305,10 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
       // retries in 10 minutes (`photo_missing`) until its attempt
       // budget is spent.
       imageGeneration: deps.imageGeneration,
+      // ADR-0094 — the Soul-rewrite requirement at the send terminal:
+      // the same flag the bridge reads, so a raw draft can never slip
+      // out through the scan OR a direct publishOne.
+      rewriteRequired: deps.rewriteEnabled,
       sendGate: { enabled: effectiveMode === 'auto' || effectiveMode === 'safe-auto' },
       contextProvider: createStoriesPolicyContextProvider(executor),
       clock,
@@ -273,35 +325,23 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
       uncertainParked: report.uncertainParked,
       uncertaintyHealed: report.uncertaintyHealed,
     });
-    // ADR-0085 §7 — the tick publish report: one compact `✅ Published`
-    // message to the owner's PV per row THIS scan actually sent (heals
-    // excluded — they were already published earlier). Best-effort:
-    // a failed report never fails the scan. Gated on the panel flag.
+    // ADR-0085 §7 + ADR-0094 — the tick publish report: one RICH
+    // `✅ Published` report to the owner's PV per row THIS scan
+    // actually sent (heals excluded — they were already published
+    // earlier). Best-effort: a failed report never fails the scan.
+    // Gated on the panel flag (the report exists only for the panel's
+    // owner).
     try {
-      const ownerTelegramId = deps.ownerTelegramId;
       const sentDetails = report.details.filter((detail) => detail.outcome === 'sent');
-      if (deps.panelEnabled && ownerTelegramId !== undefined && sentDetails.length > 0) {
-        const preference =
-          await createAdminUiLanguageStore(executor).findPreference(ownerTelegramId);
-        const strings = ADMIN_PANEL_STRINGS[preference?.language ?? DEFAULT_ADMIN_UI_LANGUAGE];
-        for (const detail of sentDetails) {
-          const messages = await listPublicationMessages(executor, detail.publicationId);
-          const messageId = messages[0]?.message_id;
-          const line =
-            messageId === undefined
-              ? `${tehranTimeHHMM(report.scannedAtMs)} · ${detail.publicationId}`
-              : readyPublishedLine(strings, {
-                  nowMs: report.scannedAtMs,
-                  messageId,
-                  publicationId: detail.publicationId,
-                });
-          if (botApi !== undefined) {
-            await botApi.sendMessage({
-              chatId: ownerTelegramId,
-              text: composeTelegramHtml([
-                telegramBold(strings.readyPublishedTitle),
-                escapeTelegramHtml(line),
-              ]),
+      if (sentDetails.length > 0) {
+        const built = await buildReadyPost();
+        if (built !== undefined) {
+          for (const detail of sentDetails) {
+            await built.readyPost.sendPublishedReport({
+              publicationId: detail.publicationId,
+              destination,
+              strings: built.strings,
+              nowMs: report.scannedAtMs,
             });
           }
         }

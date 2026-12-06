@@ -247,6 +247,83 @@ export async function listReadyDrafts(
 }
 
 /**
+ * ADR-0094 — the human-approval sweeper's first scan: drafts a human
+ * approved (`approved` status) that have NO publication row yet — the
+ * approval happened while the Soul rewrite was still running (the
+ * gate deferred the enqueue), or the enqueue itself failed after the
+ * transition. Bounded, oldest-first. A draft whose publication was
+ * already enqueued (or cancelled) never appears here.
+ */
+export async function listApprovedDraftsWithoutPublication(
+  executor: DbExecutor,
+  input: { readonly limit: number },
+): Promise<readonly ReadyDraftRow[]> {
+  const limit = Math.max(1, Math.min(25, Math.floor(input.limit)));
+  const rows = await executor.query<ReadyDraftRow>({
+    sql: `SELECT d.id, d.story_id, d.document_json, d.created_at FROM drafts d
+           WHERE d.status = 'approved'
+             AND NOT EXISTS (SELECT 1 FROM publications p WHERE p.draft_id = d.id)
+           ORDER BY d.created_at ASC, d.id ASC
+           LIMIT ?`,
+    params: [limit],
+  });
+  return rows.rows;
+}
+
+/**
+ * ADR-0094 — the human-approval sweeper's second scan: still-waiting
+ * publications (`pending` / `retry_wait`) joined with their draft's
+ * document, so the sweeper can ensure a Soul rewrite job exists for
+ * every un-rewritten draft behind a live publication row — the
+ * convergence for a publication enqueued by a direct D1 write (or
+ * before this phase), whose draft never passed the human gate. The
+ * send guard defers such a row with `rewrite_pending`; this scan is
+ * what makes that deferral converge instead of cycling to a
+ * dead-letter. Bounded, oldest-first.
+ */
+export interface PendingPublicationWithDraftRow {
+  readonly publicationId: string;
+  readonly draftId: string;
+  readonly draftStatus: string;
+  readonly documentJson: string;
+}
+
+export async function listPendingPublicationsWithDrafts(
+  executor: DbExecutor,
+  input: { readonly limit: number },
+): Promise<readonly PendingPublicationWithDraftRow[]> {
+  const limit = Math.max(1, Math.min(25, Math.floor(input.limit)));
+  const rows = await executor.query<PendingPublicationWithDraftRow>({
+    sql: `SELECT p.id AS publicationId, p.draft_id AS draftId,
+                 d.status AS draftStatus, d.document_json AS documentJson
+            FROM publications p
+            JOIN drafts d ON d.id = p.draft_id
+           WHERE p.status IN ('pending', 'retry_wait')
+           ORDER BY p.created_at ASC, p.id ASC
+           LIMIT ?`,
+    params: [limit],
+  });
+  return rows.rows;
+}
+
+/**
+ * ADR-0094 — the latest auto-gate verdict for one draft (the rich
+ * publish report's format line: `eligible_short` ⇒ short news,
+ * anything else ⇒ main post). Null when the draft was never
+ * gate-evaluated (a human-approved draft the bridge never saw).
+ */
+export async function findLastGateOutcome(
+  executor: DbExecutor,
+  draftId: string,
+): Promise<string | null> {
+  const row = await executor.first<{ last_outcome: string }>({
+    sql: `SELECT last_outcome FROM draft_gate_evaluations WHERE draft_id = ?`,
+    params: [draftId],
+  });
+  return row === null ? null : row.last_outcome;
+}
+
+/**
  * ADR-0085 — the panel v2 manual trigger (By Category): the OLDEST ready
  * draft of one story content type (bridge order — oldest first). One
  * bounded query; an unclassifiable story never matches a type.
@@ -1347,13 +1424,14 @@ export async function recordEditorialAiRun(
  *
  * Rowcount is the authority, following the `commitEditorialResult`
  * pattern:
- * - the UPDATE carries the job-ownership fence AND the
- *   `status = 'ready'` predicate AND the exact document bytes the
- *   handler read: a draft whose document changed underneath (a
- *   concurrent rewrite) or whose status moved is NEVER overwritten —
- *   zero rows update, `documentUpdated: false`, and the ai_runs row is
- *   withheld with it (the batch is atomic — a lost fence writes NO
- *   run and NO document).
+ * - the UPDATE carries the job-ownership fence AND the pre-publish
+ *   status predicate (`ready` / `approved` / `auto_approved`,
+ *   ADR-0094 — the rewrite runs on human-approved drafts too) AND the
+ *   exact document bytes the handler read: a draft whose document
+ *   changed underneath (a concurrent rewrite) or whose status moved
+ *   on is NEVER overwritten — zero rows update, `documentUpdated:
+ *   false`, and the ai_runs row is withheld with it (the batch is
+ *   atomic — a lost fence writes NO run and NO document).
  * - the ai_runs INSERT carries the same fence plus its own-row guard.
  * - `aiRun: null` (no provider attempt happened — the defensive
  *   attempts-exhausted correction) writes the document ONLY, never a
@@ -1398,7 +1476,7 @@ export async function commitRewriteResult(
   const statements: { sql: string; params: readonly unknown[] }[] = [
     {
       sql: `UPDATE drafts SET document_json = ?, title = COALESCE(?, title), updated_at = ?
-             WHERE id = ? AND status = 'ready' AND document_json = ?
+             WHERE id = ? AND status IN ('ready', 'approved', 'auto_approved') AND document_json = ?
                AND ${FENCE_PREDICATE}`,
       params: [
         input.documentJson,

@@ -439,6 +439,10 @@ export async function handleTelegramWebhook(
           transport: createBotApiPublicationTransport(botApi),
           mediaAssets: createMediaAssetStore(executor),
           imageGeneration,
+          // ADR-0094 — the Soul-rewrite requirement at the send
+          // terminal (publishOne): a raw draft never sends, whatever
+          // route enqueued it.
+          rewriteRequired: aiFlags.config.AI_GEMINI_REWRITE_ENABLED,
           sendGate: { enabled: false },
           contextProvider: createStoriesPolicyContextProvider(executor),
           clock: systemClock,

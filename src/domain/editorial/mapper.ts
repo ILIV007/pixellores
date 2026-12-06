@@ -635,6 +635,39 @@ export function parseDraftDocumentForRewrite(documentJson: string): RewriteDraft
 }
 
 /**
+ * ADR-0094 — the LENIENT rewrite-status read (moved verbatim from the
+ * auto-publish bridge, the only previous reader): the `rewrite.status`
+ * string of a stored draft document, or null when the document is
+ * unparsable or carries no rewrite block. Lenient on purpose — unlike
+ * `parseDraftDocumentForRewrite` it never rejects a draft for missing
+ * headline/claims: a gate only needs to know whether the Soul rewrite
+ * landed, and an unprovable document defers (never publishes raw).
+ * 'rewritten' | 'failed' | 'pending' in practice; any other string is
+ * returned as-is and the callers treat non-'rewritten' as un-rewritten.
+ */
+export function readRewriteStatus(documentJson: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(documentJson);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    // Stored document_json is the BARE StoredDraftDocument (see
+    // parseDraftDocumentForRewrite's shape note) — the rewrite block
+    // rides at the top level, never under a `document` key.
+    const rewrite = (parsed as Record<string, unknown>)['rewrite'];
+    if (rewrite === null || typeof rewrite !== 'object' || Array.isArray(rewrite)) {
+      return null;
+    }
+    const status = (rewrite as Record<string, unknown>)['status'];
+    return typeof status === 'string' ? status : null;
+  } catch {
+    // An unparsable document can never prove a rewrite landed — defer
+    // it (the gate below would refuse it anyway); never crash the pass.
+    return null;
+  }
+}
+
+/**
  * Apply a successful Gemini rewrite IN PLACE (ADR-0070 §4): the
  * rewritten headline/summary REPLACE the raw texts; the raw texts are
  * preserved for audit as `rawHeadlineFa`/`rawSummaryFa` (an existing

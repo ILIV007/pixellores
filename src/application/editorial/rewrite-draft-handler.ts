@@ -13,10 +13,12 @@
  * - unparsable / structurally unusable document → PERMANENT
  *   `editorial_rewrite_document_invalid`: the identical input would
  *   deterministically repeat (no storm), zero provider calls.
- * - draft not `ready` / already rewritten / already failed → SUCCESS
- *   (nothing to do): the draft left the rewriteable state, or the work
- *   is already done — never a second rewrite, never an automatic retry
- *   of a failed rewrite.
+ * - draft not pre-publish (`ready` / `approved` / `auto_approved`,
+ *   ADR-0094 — a human-approved draft awaiting its rewrite, or an
+ *   auto-approved draft bridged while the flag was off) / already
+ *   rewritten / already failed → SUCCESS (nothing to do): the draft
+ *   left the rewriteable state, or the work is already done — never a
+ *   second rewrite, never an automatic retry of a failed rewrite.
  * - the rewrite flag OFF at execution time → SUCCESS with zero work:
  *   the flag is the kill-switch; a draft that is not rewritten stays
  *   raw and bridgeable while the flag is off. (Recorded decision:
@@ -242,10 +244,20 @@ export function createEditorialRewriteDraftHandler(
       return { kind: 'permanent', reasonCode: 'editorial_rewrite_draft_missing' };
     }
 
-    // ---- 2. Only a `ready` draft is rewriteable — a draft that already
-    // moved on (auto_approved / rejected / superseded) is none of this
-    // job's business; success, zero writes, zero provider calls.
-    if (draft.status !== 'ready') {
+    // ---- 2. Only a pre-publish draft is rewriteable — a draft that
+    // already moved on (rejected / superseded) is none of this job's
+    // business; success, zero writes, zero provider calls. ADR-0094:
+    // `approved` (a human-approved draft awaiting its Soul rewrite
+    // before the publication is enqueued) and `auto_approved` (bridged
+    // while the flag was off, its publication still pending) are
+    // pre-publish states — rewriting them is exactly the job, and the
+    // fenced commit below still refuses a document that moved
+    // underneath. A `ready` draft is the auto path's case, unchanged.
+    if (
+      draft.status !== 'ready' &&
+      draft.status !== 'approved' &&
+      draft.status !== 'auto_approved'
+    ) {
       logger?.info('editorial.rewrite_draft.draft_not_ready', { status: draft.status });
       return { kind: 'success' };
     }

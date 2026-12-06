@@ -44,9 +44,9 @@ const DRAFT_ROW = {
   created_at: NOW,
 };
 
-function publicationRow(status: string): Record<string, unknown> {
+function publicationRow(status: string, id = 'pub-1'): Record<string, unknown> {
   return {
-    id: 'pub-1',
+    id,
     story_id: 'story-1',
     draft_id: 'draft-1',
     status,
@@ -101,6 +101,12 @@ function createFakeExecutor(seed: {
           meta: { durationMs: 0, changes: 0 },
         };
       }
+      if (sql.includes('FROM publication_messages')) {
+        return {
+          rows: [{ message_id: 99 }] as T[],
+          meta: { durationMs: 0, changes: 0 },
+        };
+      }
       if (sql.includes('FROM drafts') && sql.includes("status = 'ready'")) {
         return {
           rows: (state.draft === null ? [] : [state.draft]) as T[],
@@ -128,6 +134,11 @@ function createFakeExecutor(seed: {
       }
       if (sql.includes('SELECT status FROM drafts WHERE id = ?')) {
         return state.draft === null ? null : ({ status: 'ready' } as T);
+      }
+      // ADR-0094 — findDraftById (the rich report's draft read) selects
+      // the full row; after the narrower draft lookups above.
+      if (sql.includes('FROM drafts WHERE id = ?')) {
+        return (state.draft ?? null) as T | null;
       }
       return null;
     },
@@ -178,7 +189,7 @@ function baseService(input: {
       geminiRewriteEnabled: false,
       eventRelationEnabled: false,
     },
-    buildInfo: { version: '1.57.0-test', commit: 'test', schema: 14 },
+    buildInfo: { version: '1.58.0-test', commit: 'test', schema: 14 },
     logger: silentLogger,
     panelEnabled: true,
     publisher: input.publisher,
@@ -274,12 +285,22 @@ describe('web panel engine actions (ADR-0089)', () => {
   });
 
   it('Manual trigger (By Provider) approves, enqueues, publishes, and reports to the owner PV', async () => {
-    const executor = createFakeExecutor({ draft: DRAFT_ROW });
-    const sent: unknown[] = [];
+    const executor = createFakeExecutor({
+      draft: DRAFT_ROW,
+      // The fake publisher never writes the row, so the report's
+      // source of truth (the published publication row) is seeded
+      // directly — exactly what a real publishOne leaves behind.
+      publication: publicationRow('published', 'pub:manual:draft-1'),
+    });
+    const richBlocks: unknown[] = [];
     const botApi = {
-      sendMessage: async (input: unknown) => {
-        sent.push(input);
-        return { message_id: 7 };
+      sendRichMessageBlocks: async (input: unknown) => {
+        richBlocks.push(input);
+        return { messageId: 7 };
+      },
+      sendMessageRich: async (input: unknown) => {
+        richBlocks.push(input);
+        return { messageId: 7 };
       },
     };
     const service = baseService({
@@ -300,8 +321,18 @@ describe('web panel engine actions (ADR-0089)', () => {
       // fallback — the report still names the publish, never a lie.
       sourceName: '—',
     });
-    expect(sent).toHaveLength(1);
-    expect(JSON.stringify(sent[0])).toContain('MANUAL PUBLISH');
+    // ADR-0094 — the manual report is the SAME rich `✅ Published`
+    // report the tick sends (headline + post link + details), not the
+    // old plain `MANUAL PUBLISH` line.
+    expect(richBlocks).toHaveLength(1);
+    const flat = JSON.stringify(richBlocks[0]);
+    expect(flat).toContain('✅ Published');
+    expect(flat).toContain('Test headline');
+    expect(flat).toContain('https://t.me/pixellores/99');
+    expect(flat).toContain('Manual');
+    // The fake's partial cap row parses as the default cap record (15),
+    // not the bare 6 it carries.
+    expect(flat).toContain('0 / 15');
   });
 
   it('Manual trigger answers no-items / no-drafts honestly', async () => {
