@@ -40,9 +40,12 @@ export const ADMIN_PANEL_TOKEN_ACTIONS = {
   showPost: 'panel.show_post',
   setMode: 'panel.set_mode',
   setCap: 'panel.set_cap',
+  /** ADR-0092 §3 — switch the daily cap to AUTO. */
+  setCapAuto: 'panel.set_cap_auto',
   setEvent: 'panel.set_event',
   toggleApproval: 'panel.toggle_approval',
-  toggleBot: 'panel.toggle_bot',
+  /** ADR-0092 §7 — the auto-post switch (replaces the old Bot On/Off). */
+  toggleAutoPost: 'panel.toggle_auto_post',
   toggleProvider: 'panel.toggle_provider',
   toggleAutoPin: 'panel.toggle_auto_pin',
   setRetention: 'panel.set_retention',

@@ -104,6 +104,12 @@ export function createFakeBotApi(): {
       return true;
     },
     async answerCallbackQuery() {},
+    async setChatMenuButton() {
+      return true;
+    },
+    async getChatMenuButton() {
+      return null;
+    },
   };
   return { client, sends };
 }

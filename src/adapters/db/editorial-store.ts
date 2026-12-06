@@ -554,7 +554,8 @@ export async function replaceDraftFactGuardReport(
 }
 
 /** The gate verdict family a progress row records (never a free string). */
-export type GateEvaluationOutcome = 'eligible_auto' | 'requires_review' | 'refused';
+export type GateEvaluationOutcome =
+  'eligible_auto' | 'eligible_short' | 'requires_review' | 'refused';
 
 /**
  * ADR-0074 — record one bridge gate evaluation (migration 0013). The
@@ -589,7 +590,8 @@ export async function recordGateEvaluation(
       input.draftId,
       input.nowMs,
       input.outcome,
-      input.outcome === 'eligible_auto' ? 0 : 1,
+      // ADR-0092 §2: both eligible kinds reset the failure count.
+      input.outcome === 'eligible_auto' || input.outcome === 'eligible_short' ? 0 : 1,
       input.failureReason,
       input.nowMs,
     ],

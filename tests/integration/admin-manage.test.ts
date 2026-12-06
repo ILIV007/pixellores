@@ -57,6 +57,12 @@ function createCapturingBotApi(): {
     async answerCallbackQuery(input) {
       answers.push(input.text ?? '');
     },
+    async setChatMenuButton() {
+      return true;
+    },
+    async getChatMenuButton() {
+      return null;
+    },
   };
   return { client, sends, answers };
 }

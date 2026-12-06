@@ -104,6 +104,9 @@ function candidate(overrides: Record<string, unknown>): Record<string, unknown> 
 
 const FULL_HEADROOM: DailyDraftHeadroom = {
   allowanceRemaining: DAILY_DRAFT_ALLOWANCE,
+  // ADR-0092 §1 split (allowance 10): drain 5, resurrection 5.
+  drainAllowanceRemaining: 5,
+  resurrectionAllowanceRemaining: 5,
   workersAiHeadroom: 114,
   publishedToday: 0,
 };
@@ -151,7 +154,10 @@ describe('DLQ resurrection pass (ADR-0088)', () => {
     expect(report.scanned).toBe(4);
     expect(report.selected).toBe(3);
     expect(report.resurrected).toBe(3);
-    expect(report.allowanceRemainingAfter).toBe(DAILY_DRAFT_ALLOWANCE - 3);
+    // ADR-0092 §1: the drain's share (5) is untouched by the
+    // resurrection — the cron's drain limit reads this, so fresh items
+    // keep their reserved share even after recovery spent its own.
+    expect(report.allowanceRemainingAfter).toBe(5);
     // One atomic batch, three fenced UPDATEs, run_after staggered 0/15/30 min.
     expect(batches).toHaveLength(1);
     const runAfters = batches[0]!.map((s) => s.params[0] as number);
@@ -175,11 +181,41 @@ describe('DLQ resurrection pass (ADR-0088)', () => {
     const report = await resurrectDeadLetters({
       executor,
       nowMs: NOW,
-      headroom: { allowanceRemaining: 0, workersAiHeadroom: 114, publishedToday: 6 },
+      headroom: {
+        allowanceRemaining: 0,
+        drainAllowanceRemaining: 0,
+        resurrectionAllowanceRemaining: 0,
+        workersAiHeadroom: 114,
+        publishedToday: 6,
+      },
     });
     expect(report.scanned).toBe(0);
     expect(report.resurrected).toBe(0);
     expect(batches).toHaveLength(0);
+  });
+
+  it('ADR-0092 §1: an exhausted resurrection share never starves the drain', async () => {
+    // The Dec 6 live stall: 10 resurrections consumed the WHOLE shared
+    // allowance, so the drain was skipped and 9 fresh items got no
+    // draft job. With the split, the drain keeps its own share even
+    // when recovery is exhausted.
+    const { executor, batches } = stubExecutor({ candidates: [candidate({})] });
+    const report = await resurrectDeadLetters({
+      executor,
+      nowMs: NOW,
+      headroom: {
+        allowanceRemaining: 0,
+        drainAllowanceRemaining: 5,
+        resurrectionAllowanceRemaining: 0,
+        workersAiHeadroom: 114,
+        publishedToday: 0,
+      },
+    });
+    expect(report.scanned).toBe(0);
+    expect(report.resurrected).toBe(0);
+    expect(batches).toHaveLength(0);
+    // The drain's share survives: the cron's drain limit reads this.
+    expect(report.allowanceRemainingAfter).toBe(5);
   });
 
   it('skips on zero AI headroom (jobs would only park on budget_pressure)', async () => {
@@ -187,7 +223,13 @@ describe('DLQ resurrection pass (ADR-0088)', () => {
     const report = await resurrectDeadLetters({
       executor,
       nowMs: NOW,
-      headroom: { allowanceRemaining: 10, workersAiHeadroom: 0, publishedToday: 0 },
+      headroom: {
+        allowanceRemaining: 10,
+        drainAllowanceRemaining: 5,
+        resurrectionAllowanceRemaining: 5,
+        workersAiHeadroom: 0,
+        publishedToday: 0,
+      },
     });
     expect(report.resurrected).toBe(0);
     expect(report.skippedBudget).toBe(3);

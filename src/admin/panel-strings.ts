@@ -85,8 +85,9 @@ export interface AdminPanelUiStrings {
   readonly mainChannelEditLine: string;
   readonly mainEventLine: string;
   readonly mainCapPendingLine: (cap: number, effectiveFrom: string) => string;
-  readonly botOnButton: string;
-  readonly botOffButton: string;
+  /** ADR-0092 §7 — the auto-post switch (replaces Bot On/Off). */
+  readonly autoPostOnButton: string;
+  readonly autoPostOffButton: string;
   /** Phase 62 — grouped main menu: one button per hub (was 15 buttons). */
   readonly publishingButton: string;
   readonly contentButton: string;
@@ -106,6 +107,11 @@ export interface AdminPanelUiStrings {
   readonly approvalOnButton: string;
   readonly approvalOffButton: string;
   readonly adminsButton: string;
+  /** ADR-0092 §6 — daily-operation buttons on the main menu. */
+  readonly approveButton: string;
+  readonly forceTickButton: string;
+  readonly capAutoButton: string;
+  readonly capAutoLabel: string;
   /** Mode screen (design §4): labels only, current marked ●. */
   readonly modeTitle: string;
   readonly modeCurrentMarker: string;
@@ -324,8 +330,9 @@ export interface AdminPanelUiStrings {
   /** Callback answers (toasts) — 1–3 words (design §1). */
   readonly callbackSaved: string;
   readonly callbackUpdated: string;
-  readonly callbackBotOn: string;
-  readonly callbackBotOff: string;
+  readonly callbackAutoPostOn: string;
+  readonly callbackAutoPostOff: string;
+  readonly callbackCapAuto: string;
   readonly callbackDraftApproved: string;
   readonly callbackDraftRejected: string;
   readonly callbackDraftNotReady: string;
@@ -416,8 +423,8 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     mainChannelEditLine: 'Channel Edit: always on — edits update the channel in place',
     mainEventLine: 'Event is ON — the cap is lifted.',
     mainCapPendingLine: (cap, effectiveFrom) => `New cap from tomorrow: ${cap} (${effectiveFrom})`,
-    botOnButton: '🟢 Bot: ON',
-    botOffButton: '🔴 Bot: OFF',
+    autoPostOnButton: '🟢 Auto-post: ON',
+    autoPostOffButton: '🔴 Auto-post: OFF',
     publishingButton: '📅 Publishing',
     contentButton: '📝 Content',
     statusButton: '📊 Status',
@@ -436,6 +443,10 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     approvalOnButton: '🟢 Approval: ON',
     approvalOffButton: '⚪ Approval: OFF',
     adminsButton: '👥 Admins',
+    approveButton: '✅ Approve',
+    forceTickButton: '▶️ Force tick',
+    capAutoButton: '🔄 AUTO',
+    capAutoLabel: 'AUTO',
     modeTitle: 'Publishing mode',
     modeCurrentMarker: '●',
     modeButton: 'Mode',
@@ -628,8 +639,9 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
       `${time} · #${messageId} · ${publicationId}`,
     callbackSaved: '✅ Saved',
     callbackUpdated: '✅ Updated',
-    callbackBotOn: '🟢 Bot ON',
-    callbackBotOff: '🔴 Bot OFF',
+    callbackAutoPostOn: '🟢 Auto-post ON',
+    callbackAutoPostOff: '🔴 Auto-post OFF',
+    callbackCapAuto: '🔄 Cap: AUTO',
     callbackDraftApproved: '✅ Approved',
     callbackDraftRejected: '🚫 Rejected',
     callbackDraftNotReady: '⚠️ Not ready',
@@ -718,8 +730,8 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     mainChannelEditLine: 'ادیت چنل: همیشه روشن — ادیت‌ها در جای خود روی چنل اعمال می‌شوند',
     mainEventLine: 'ایونت روشن است — سقف برداشته شده است.',
     mainCapPendingLine: (cap, effectiveFrom) => `سقف جدید از فردا: ${cap} (${effectiveFrom})`,
-    botOnButton: '🟢 بات: روشن',
-    botOffButton: '🔴 بات: خاموش',
+    autoPostOnButton: '🟢 اتو پست: روشن',
+    autoPostOffButton: '🔴 اتو پست: خاموش',
     publishingButton: '📅 انتشار',
     contentButton: '📝 محتوا',
     statusButton: '📊 وضعیت',
@@ -738,6 +750,10 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     approvalOnButton: '🟢 تأیید: روشن',
     approvalOffButton: '⚪ تأیید: خاموش',
     adminsButton: '👥 ادمین‌ها',
+    approveButton: '✅ تایید',
+    forceTickButton: '▶️ فورس تیک',
+    capAutoButton: '🔄 خودکار',
+    capAutoLabel: 'خودکار',
     modeTitle: 'حالت انتشار',
     modeCurrentMarker: '●',
     modeButton: 'حالت',
@@ -929,8 +945,9 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
       `${time} · #${messageId} · ${publicationId}`,
     callbackSaved: '✅ ذخیره شد',
     callbackUpdated: '✅ به‌روز شد',
-    callbackBotOn: '🟢 بات روشن',
-    callbackBotOff: '🔴 بات خاموش',
+    callbackAutoPostOn: '🟢 اتو پست روشن',
+    callbackAutoPostOff: '🔴 اتو پست خاموش',
+    callbackCapAuto: '🔄 سقف: خودکار',
     callbackDraftApproved: '✅ تأیید شد',
     callbackDraftRejected: '🚫 رد شد',
     callbackDraftNotReady: '⚠️ آماده نیست',

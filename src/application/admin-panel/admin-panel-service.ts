@@ -78,8 +78,11 @@ import type { Clock } from '../../shared/time/clock';
 import {
   checkPublishGate,
   expireEventMode,
+  readAutoPostEnabled,
   readPublishingSettings,
   readTodayCounts,
+  setAutoCap,
+  setAutoPostEnabled,
   setDailyCap,
   setEventMode,
   setPublishMode,
@@ -104,6 +107,7 @@ import {
 import { toBoldUnicode } from '../../admin/unicode-fonts';
 import type { TelegramRichBlock } from '../../adapters/telegram/bot-api-client';
 import {
+  AUTO_CAP_FLOOR,
   DEFAULT_DAILY_CAP,
   PUBLISH_MODES,
   canChangePublishingSettings,
@@ -371,9 +375,10 @@ type AdminPanelPayload =
   | ({ readonly op: 'start_edit' } & PanelPostRef)
   | { readonly op: 'set_mode'; readonly mode: PublishMode }
   | { readonly op: 'set_cap'; readonly cap: number }
+  | { readonly op: 'set_cap_auto' }
   | { readonly op: 'set_event'; readonly active: boolean }
   | { readonly op: 'toggle_approval' }
-  | { readonly op: 'toggle_bot' }
+  | { readonly op: 'toggle_auto_post' }
   | { readonly op: 'toggle_provider'; readonly sourceId: string; readonly enabled: boolean }
   | { readonly op: 'clear_queue_request' }
   | { readonly op: 'clear_queue_confirm' }
@@ -400,6 +405,10 @@ type AdminPanelPayload =
 interface PanelState {
   readonly mode: PublishMode;
   readonly capInForce: number;
+  /** ADR-0092 §3 — whether the cap is AUTO (the panel shows it). */
+  readonly capAuto: boolean;
+  /** ADR-0092 §7 — the auto-post switch (the menu toggle reads it). */
+  readonly autoPost: boolean;
   readonly pendingCap: number | null;
   readonly pendingEffectiveFrom: string | null;
   readonly eventActive: boolean;
@@ -531,6 +540,9 @@ function parsePayload(payloadJson: string): AdminPanelPayload | null {
   if (record.op === 'set_cap' && typeof record.cap === 'number' && isValidDailyCap(record.cap)) {
     return { op: 'set_cap', cap: record.cap };
   }
+  if (record.op === 'set_cap_auto') {
+    return { op: 'set_cap_auto' };
+  }
   if (record.op === 'set_event' && typeof record.active === 'boolean') {
     return { op: 'set_event', active: record.active };
   }
@@ -565,7 +577,7 @@ function parsePayload(payloadJson: string): AdminPanelPayload | null {
   }
   if (
     record.op === 'toggle_approval' ||
-    record.op === 'toggle_bot' ||
+    record.op === 'toggle_auto_post' ||
     record.op === 'clear_queue_request' ||
     record.op === 'clear_queue_confirm' ||
     record.op === 'manual_dry_run' ||
@@ -815,6 +827,8 @@ export function createAdminPanelService(deps: {
     return {
       mode: settings.mode,
       capInForce,
+      capAuto: settings.cap.auto === true,
+      autoPost: settings.autoPost,
       pendingCap: pending ? settings.cap.cap : null,
       pendingEffectiveFrom: pending ? nextTehranDate(tehranDate) : null,
       eventActive,
@@ -1032,44 +1046,65 @@ export function createAdminPanelService(deps: {
         escapeTelegramHtml(s.mainCapPendingLine(state.pendingCap, state.pendingEffectiveFrom)),
       );
     }
-    const botOn = state.mode !== 'paused';
-    // Phase 62 — grouped hub (was 15 buttons / 7 rows): one entry per
-    // hub. Posts + Manual live under Content (drafts), Providers +
-    // Admins under Settings, Debug + Help under Status (stats), and the
-    // approval toggle under Publishing (schedule).
-    const [botToken, scheduleToken, draftsToken, aiToken, settingsToken, statsToken, refreshToken] =
-      await Promise.all([
-        mintToken({
-          telegramUserId: input.telegramUserId,
-          action: ADMIN_PANEL_TOKEN_ACTIONS.toggleBot,
-          payload: { op: 'toggle_bot' },
-          nowMs: input.nowMs,
-        }),
-        showButtons({
-          telegramUserId: input.telegramUserId,
-          screen: 'schedule',
-          nowMs: input.nowMs,
-        }),
-        showButtons({ telegramUserId: input.telegramUserId, screen: 'drafts', nowMs: input.nowMs }),
-        showButtons({ telegramUserId: input.telegramUserId, screen: 'ai', nowMs: input.nowMs }),
-        showButtons({
-          telegramUserId: input.telegramUserId,
-          screen: 'settings',
-          nowMs: input.nowMs,
-        }),
-        showButtons({ telegramUserId: input.telegramUserId, screen: 'stats', nowMs: input.nowMs }),
-        showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
-      ]);
-    const statusRow: AdminPanelButtons[number] = [
-      button(statsToken, s.statusButton),
-      ...(webPanelUrl !== undefined ? [webAppButton(s.siteButton, webPanelUrl)] : []),
-    ];
+    const autoPostOn = state.autoPost;
+    // ADR-0092 §6 — the main menu is DAILY OPERATIONS, not core
+    // settings (Phase 62 got it to 8 buttons / 5 rows — that
+    // discipline stays). Top level: Approve, Manual post, posts-per-day
+    // (cap), Force tick, Test AI, Site, Auto-post toggle. The
+    // rarely-changed core settings (mode, providers, admins, event)
+    // live in the Settings submenu. ADR-0092 §7: the top button is
+    // Auto-post On/Off — it toggles ONLY automatic posting; the bot
+    // itself stays ON (it also does the AI-admin work).
+    const [
+      autoPostToken,
+      draftsToken,
+      manualToken,
+      capToken,
+      forceTickToken,
+      testAiToken,
+      settingsToken,
+      refreshToken,
+    ] = await Promise.all([
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.toggleAutoPost,
+        payload: { op: 'toggle_auto_post' },
+        nowMs: input.nowMs,
+      }),
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'drafts', nowMs: input.nowMs }),
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'manual', nowMs: input.nowMs }),
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'cap', nowMs: input.nowMs }),
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.forceTick,
+        payload: { op: 'force_tick' },
+        nowMs: input.nowMs,
+      }),
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.testAi,
+        payload: { op: 'test_ai' },
+        nowMs: input.nowMs,
+      }),
+      showButtons({
+        telegramUserId: input.telegramUserId,
+        screen: 'settings',
+        nowMs: input.nowMs,
+      }),
+      showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
+    ]);
     const buttons: AdminPanelButtons = [
-      [button(botToken, botOn ? s.botOnButton : s.botOffButton)],
-      [button(scheduleToken, s.publishingButton), button(draftsToken, s.contentButton)],
-      [button(aiToken, s.aiButton), button(settingsToken, s.settingsButton)],
-      statusRow,
-      [button(refreshToken, s.refreshButton)],
+      [button(autoPostToken, autoPostOn ? s.autoPostOnButton : s.autoPostOffButton)],
+      [button(draftsToken, s.approveButton), button(manualToken, s.manualButton)],
+      [
+        button(capToken, `${s.capButton}: ${state.capAuto ? s.capAutoLabel : state.capInForce}`),
+        button(forceTickToken, s.forceTickButton),
+      ],
+      [
+        button(testAiToken, s.testAiButton),
+        ...(webPanelUrl !== undefined ? [webAppButton(s.siteButton, webPanelUrl)] : []),
+      ],
+      [button(settingsToken, s.settingsButton), button(refreshToken, s.refreshButton)],
     ];
     // Phase 62 (ADR-0091): the rich-blocks rendering of the same screen —
     // heading + a status blockquote + the channel-edit line. The inline
@@ -1165,7 +1200,9 @@ export function createAdminPanelService(deps: {
     const state = input.state;
     const parts: TelegramSafeHtml[] = [
       escapeTelegramHtml(toBoldUnicode(s.capTitle)),
-      escapeTelegramHtml(`${s.capCurrentLabel} ${state.capInForce}`),
+      escapeTelegramHtml(
+        `${s.capCurrentLabel} ${state.capAuto ? s.capAutoLabel : state.capInForce}`,
+      ),
       escapeTelegramHtml(`${s.capTodayLabel} ${state.counts.counted} of ${state.capInForce}`),
     ];
     if (state.pendingCap !== null && state.pendingEffectiveFrom !== null) {
@@ -1185,6 +1222,15 @@ export function createAdminPanelService(deps: {
         }),
       ),
     );
+    // ADR-0092 §3 — the AUTO option (the default): the cap adapts to
+    // the day's fresh news (6–12). It is the first button, marked
+    // when active.
+    const autoToken = await mintToken({
+      telegramUserId: input.telegramUserId,
+      action: ADMIN_PANEL_TOKEN_ACTIONS.setCapAuto,
+      payload: { op: 'set_cap_auto' },
+      nowMs: input.nowMs,
+    });
     const backToken = await showButtons({
       telegramUserId: input.telegramUserId,
       screen: 'main',
@@ -1194,9 +1240,13 @@ export function createAdminPanelService(deps: {
       kind: 'reply',
       text: composeTelegramHtml(parts),
       buttons: [
+        [button(autoToken, state.capAuto ? `${s.capAutoButton} ✅` : s.capAutoButton)],
         presetTokens.map((token, index) => {
           const cap = ADMIN_PANEL_CAP_PRESETS[index] ?? DEFAULT_DAILY_CAP;
-          return button(token, cap === state.capInForce ? `${cap} ✅` : String(cap));
+          return button(
+            token,
+            !state.capAuto && cap === state.capInForce ? `${cap} ✅` : String(cap),
+          );
         }),
         [button(backToken, s.backButton)],
       ],
@@ -2945,17 +2995,26 @@ export function createAdminPanelService(deps: {
    * audited store path. "Resume" always targets `auto` — the previous
    * mode is not stored anywhere, and auto is the documented default.
    */
-  async function toggleBot(input: {
+  /**
+   * ADR-0092 §7 — the auto-post switch (replaces the old Bot On/Off).
+   * It toggles ONLY automatic posting: turning it OFF stops the
+   * scheduler's auto-publish, but the bot stays ON (AI-admin work,
+   * manual posts, the panel all keep working). The MODE is untouched
+   * — it lives in the Settings submenu (a core setting, rarely
+   * changed). A manual Force tick still publishes (explicit owner
+   * action).
+   */
+  async function toggleAutoPost(input: {
     readonly telegramUserId: number;
     readonly role: AdminRole;
     readonly uiLanguage: AdminUiLanguage;
     readonly nowMs: number;
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
-    const settings = await readPublishingSettings(executor);
-    const target: PublishMode = settings.mode === 'paused' ? 'auto' : 'paused';
-    const outcome = await setPublishMode(executor, {
-      mode: target,
+    const current = await readAutoPostEnabled(executor);
+    const target = !current;
+    const outcome = await setAutoPostEnabled(executor, {
+      enabled: target,
       actorId: input.telegramUserId,
       nowMs: input.nowMs,
     });
@@ -2969,7 +3028,7 @@ export function createAdminPanelService(deps: {
       state: await loadState(input.nowMs),
       nowMs: input.nowMs,
     });
-    return { ...rendered, toast: target === 'auto' ? s.callbackBotOn : s.callbackBotOff };
+    return { ...rendered, toast: target ? s.callbackAutoPostOn : s.callbackAutoPostOff };
   }
 
   /**
@@ -3596,8 +3655,8 @@ export function createAdminPanelService(deps: {
       if (payload.op === 'toggle_approval') {
         return toggleApproval({ telegramUserId, role, uiLanguage, nowMs });
       }
-      if (payload.op === 'toggle_bot') {
-        return toggleBot({ telegramUserId, role, uiLanguage, nowMs });
+      if (payload.op === 'toggle_auto_post') {
+        return toggleAutoPost({ telegramUserId, role, uiLanguage, nowMs });
       }
       if (payload.op === 'toggle_provider') {
         return toggleProvider({
@@ -3815,6 +3874,26 @@ export function createAdminPanelService(deps: {
           nowMs,
         });
         return { ...rendered, toast: s.callbackSaved };
+      }
+      if (payload.op === 'set_cap_auto') {
+        // ADR-0092 §3 — switch to AUTO. The autoCap for today is the
+        // floor; the cron refreshes it from the fresh-news count on
+        // the next tick (and the panel shows the effective cap).
+        const outcome = await setAutoCap(executor, {
+          autoCap: AUTO_CAP_FLOOR,
+          actorId: telegramUserId,
+          nowMs,
+        });
+        if (outcome.kind === 'no_change') {
+          return answer(s.callbackNoChange);
+        }
+        const rendered = await renderCap({
+          telegramUserId,
+          uiLanguage,
+          state: await loadState(nowMs),
+          nowMs,
+        });
+        return { ...rendered, toast: s.callbackCapAuto };
       }
       if (payload.op !== 'set_event') {
         return answer(s.callbackInvalidToken);

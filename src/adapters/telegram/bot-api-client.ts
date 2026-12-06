@@ -474,11 +474,31 @@ export interface TelegramPinClient {
   }): Promise<boolean>;
 }
 
+/** The bot's persistent Menu Button (bottom-left, next to the input). */
+export interface TelegramMenuButton {
+  readonly type: 'default' | 'commands' | 'web_app';
+  readonly text?: string;
+  readonly webAppUrl?: string;
+}
+
 export interface TelegramBotApiClient {
   getMe(): Promise<{ readonly id: number; readonly username?: string }>;
   sendMessage(input: TelegramSendMessageInput): Promise<TelegramSentMessage>;
   editMessageText(input: TelegramEditMessageInput): Promise<boolean>;
   answerCallbackQuery(input: TelegramAnswerCallbackInput): Promise<void>;
+  /**
+   * ADR-0092 §5 — set the persistent Menu Button (bottom-left). Omit
+   * `chatId` to set the default for all chats. A `web_app` button
+   * opens the URL as a Telegram Web App.
+   */
+  setChatMenuButton(input: {
+    readonly chatId?: number | string;
+    readonly menuButton: TelegramMenuButton;
+  }): Promise<boolean>;
+  /** Read the persistent Menu Button back (verify the set). */
+  getChatMenuButton(input?: {
+    readonly chatId?: number | string;
+  }): Promise<TelegramMenuButton | null>;
 }
 
 export const DEFAULT_TELEGRAM_API_TIMEOUT_MS = 10_000;
@@ -931,6 +951,47 @@ export function createBotApiClient(
         }
         return { id, username };
       });
+    },
+
+    async setChatMenuButton(input) {
+      const menuButton: Record<string, unknown> = { type: input.menuButton.type };
+      if (input.menuButton.text !== undefined) {
+        menuButton['text'] = input.menuButton.text;
+      }
+      if (input.menuButton.type === 'web_app' && input.menuButton.webAppUrl !== undefined) {
+        menuButton['web_app'] = { url: input.menuButton.webAppUrl };
+      }
+      return callMethod(
+        'setChatMenuButton',
+        {
+          ...(input.chatId !== undefined ? { chat_id: input.chatId } : {}),
+          menu_button: menuButton,
+        },
+        (result) => (result === true ? true : null),
+      );
+    },
+
+    async getChatMenuButton(input) {
+      return callMethod(
+        'getChatMenuButton',
+        {
+          ...(input?.chatId !== undefined ? { chat_id: input.chatId } : {}),
+        },
+        (result) => {
+          if (!isRecord(result)) return null;
+          const type = result['type'];
+          if (type !== 'default' && type !== 'commands' && type !== 'web_app') return null;
+          const text = result['text'];
+          const webApp = result['web_app'];
+          return {
+            type,
+            ...(typeof text === 'string' && text !== '' ? { text } : {}),
+            ...(isRecord(webApp) && typeof webApp['url'] === 'string'
+              ? { webAppUrl: webApp['url'] as string }
+              : {}),
+          };
+        },
+      );
     },
 
     async sendMessage(input) {

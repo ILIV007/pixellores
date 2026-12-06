@@ -36,9 +36,11 @@ import { scheduleDueSources } from '../application/ingestion/scheduler';
 import { enqueueFreshSourceItems } from '../application/editorial/enqueue-fresh-items';
 import { FRESH_ITEMS_DRAIN_LIMIT } from '../application/editorial/enqueue-fresh-items';
 import {
+  DAILY_DRAFT_ALLOWANCE_MARGIN,
   computeDailyDraftHeadroom,
   resurrectDeadLetters,
 } from '../application/editorial/resurrect-dead-letters';
+import { refreshAutoCap } from '../adapters/db/publishing-settings-store';
 import type {
   DailyDraftHeadroom,
   ResurrectDeadLettersReport,
@@ -138,9 +140,29 @@ export async function handleScheduled(
   // DLQ reconciliation.
   const executor = createDbExecutor(env.DB!, { logger });
 
+  // ADR-0092 §3 — the AUTO cap refresh runs FIRST (idempotent, once
+  // per Tehran day): the effective cap is current before the headroom
+  // derives the draft allowance from it (allowance = cap + 4, so an
+  // AUTO cap of 12 funds 16 draft attempts). A failed refresh fails
+  // closed (the stored cap stands; the headroom uses the last good
+  // value) and never blocks the tick.
+  let effectiveCapForAllowance: number | undefined;
+  try {
+    effectiveCapForAllowance = await refreshAutoCap(executor, { nowMs: Date.now() });
+  } catch {
+    logger.warn('cron.auto_cap_refresh_failed', { errorCode: 'internal_error' });
+  }
+
   let dailyHeadroom: DailyDraftHeadroom | undefined;
   try {
-    dailyHeadroom = await computeDailyDraftHeadroom({ executor, nowMs: Date.now() });
+    dailyHeadroom = await computeDailyDraftHeadroom({
+      executor,
+      nowMs: Date.now(),
+      // ADR-0092 §3: the allowance scales with the AUTO cap.
+      ...(effectiveCapForAllowance !== undefined
+        ? { allowance: effectiveCapForAllowance + DAILY_DRAFT_ALLOWANCE_MARGIN }
+        : {}),
+    });
   } catch {
     logger.warn('cron.dlq_headroom_failed', { errorCode: 'internal_error' });
   }

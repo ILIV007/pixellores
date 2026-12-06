@@ -62,6 +62,55 @@ describe('createBotApiClient — success paths', () => {
     expect(calls[0]?.url).toBe(`https://api.telegram.org/bot${FAKE_TOKEN}/getMe`);
   });
 
+  it('ADR-0092 §5 — setChatMenuButton sends a web_app menu button (no chat_id = default for all chats)', async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const client = createBotApiClient({
+      botToken: FAKE_TOKEN,
+      fetchImpl: async (url, init) => {
+        calls.push({ url: String(url), init: init ?? {} });
+        return jsonResponse({ ok: true, result: true });
+      },
+    });
+    await expect(
+      client.setChatMenuButton({
+        menuButton: {
+          type: 'web_app',
+          text: '🌐 Site',
+          webAppUrl: 'https://pixel-preview.pixellort.workers.dev/admin',
+        },
+      }),
+    ).resolves.toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`https://api.telegram.org/bot${FAKE_TOKEN}/setChatMenuButton`);
+    const body = JSON.parse(String(calls[0]?.init.body)) as Record<string, unknown>;
+    expect(body['menu_button']).toEqual({
+      type: 'web_app',
+      text: '🌐 Site',
+      web_app: { url: 'https://pixel-preview.pixellort.workers.dev/admin' },
+    });
+    expect(body).not.toHaveProperty('chat_id');
+  });
+
+  it('ADR-0092 §5 — getChatMenuButton parses the web_app button back', async () => {
+    const client = createBotApiClient({
+      botToken: FAKE_TOKEN,
+      fetchImpl: async () =>
+        jsonResponse({
+          ok: true,
+          result: {
+            type: 'web_app',
+            text: '🌐 Site',
+            web_app: { url: 'https://pixel-preview.pixellort.workers.dev/admin' },
+          },
+        }),
+    });
+    await expect(client.getChatMenuButton()).resolves.toEqual({
+      type: 'web_app',
+      text: '🌐 Site',
+      webAppUrl: 'https://pixel-preview.pixellort.workers.dev/admin',
+    });
+  });
+
   it('sends sendMessage with HTML parse mode and no markdown fallback', async () => {
     const calls: { url: string; init: RequestInit }[] = [];
     const client = createBotApiClient({

@@ -42,7 +42,10 @@ import { DEFAULT_ADMIN_UI_LANGUAGE } from '../../admin/ui-language';
 import { createAdminUiLanguageStore } from '../../adapters/db/admin-ui-language-store';
 import { listPublicationMessages } from '../../adapters/db/publication-outbox-store';
 import { composeTelegramHtml, escapeTelegramHtml, telegramBold } from '../../admin/telegram-html';
-import { readExplicitPublishMode } from '../../adapters/db/publishing-settings-store';
+import {
+  readAutoPostEnabled,
+  readExplicitPublishMode,
+} from '../../adapters/db/publishing-settings-store';
 import { createMediaAssetStore } from '../../adapters/db/media-asset-store';
 import { tehranTimeHHMM } from '../../shared/time/tehran-day';
 
@@ -111,6 +114,25 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
     mode = 'paused';
   }
 
+  // ADR-0092 §7 — the auto-post switch: when the owner turns auto-post
+  // OFF, the SCHEDULED (cron) tick publishes nothing — but the bot
+  // stays on (AI-admin, manual posts, the panel). A manual Force tick
+  // (web-panel / bot-panel source) is an explicit owner action, so it
+  // still publishes. The effective mode below is what the bridge +
+  // send gate see; the stored mode is untouched.
+  let effectiveMode = mode;
+  if (source === 'cron') {
+    try {
+      const autoPostEnabled = await readAutoPostEnabled(executor);
+      if (!autoPostEnabled) {
+        effectiveMode = 'paused';
+        logger.info(`${source}.auto_publish_skipped`, { reason: 'auto_post_off' });
+      }
+    } catch {
+      logger.warn(`${source}.auto_post_unreadable`, { errorCode: 'internal_error' });
+    }
+  }
+
   if (destination === undefined) {
     logger.warn(`${source}.auto_publish_skipped`, { reason: 'target_channel_missing' });
     logger.warn(`${source}.publication_scan_skipped`, { reason: 'target_channel_missing' });
@@ -128,7 +150,7 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
     const bridgedOutcome = await bridgeReadyDrafts({
       executor,
       destination,
-      mode,
+      mode: effectiveMode,
       nowMs,
       rewriteRequired: deps.rewriteEnabled,
       logger,
@@ -190,7 +212,7 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
         for (const row of bridgedPublications) {
           const outcome = await readyPost.sendReadyPost({
             publicationId: row.publicationId,
-            mode: mode === 'approval' ? 'approval' : 'auto',
+            mode: effectiveMode === 'approval' ? 'approval' : 'auto',
             strings,
             nowMs,
           });
@@ -235,7 +257,7 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
       // retries in 10 minutes (`photo_missing`) until its attempt
       // budget is spent.
       imageGeneration: deps.imageGeneration,
-      sendGate: { enabled: mode === 'auto' || mode === 'safe-auto' },
+      sendGate: { enabled: effectiveMode === 'auto' || effectiveMode === 'safe-auto' },
       contextProvider: createStoriesPolicyContextProvider(executor),
       clock,
       logger,
@@ -306,7 +328,7 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
       bridged,
       enqueued,
       readySent,
-      gateEnabled: mode === 'auto' || mode === 'safe-auto',
+      gateEnabled: effectiveMode === 'auto' || effectiveMode === 'safe-auto',
       decisionOnly: false,
       misconfigured: false,
       dueCount: 0,

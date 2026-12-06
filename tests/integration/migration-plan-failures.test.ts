@@ -154,8 +154,9 @@ describe('applyMigrations — failure atomicity (proof 6)', () => {
       '0012_ai_image_provenance',
       '0013_bridge_gate_progress',
       '0014_dlq_resurrection',
+      '0015_gate_outcome_eligible_short',
     ]);
-    expect(await appliedSchemaVersion()).toBe(14);
-    expect(await appliedMigrationId()).toBe('0014_dlq_resurrection');
+    expect(await appliedSchemaVersion()).toBe(15);
+    expect(await appliedMigrationId()).toBe('0015_gate_outcome_eligible_short');
   });
 });

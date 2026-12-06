@@ -45,26 +45,72 @@ export function isValidDailyCap(value: number): boolean {
 }
 
 /**
+ * AUTO CAP (ADR-0092 §3, owner order 2026-12-06): the daily cap
+ * ADAPTS to how much fresh, substantive news there is — more news →
+ * more posts, less news → fewer. DEFAULT = AUTO. The floor is the
+ * current cap (6 — never below today's level); the ceiling (12) is
+ * the sane flood guard (the owner: more posts is fine "as long as
+ * it's not too obvious"). The ceiling stays inside the valid cap
+ * range (6–18). `computeAutoCap` is pure (testable): the cron
+ * refreshes the stored autoCap once per day from the fresh-news
+ * count, and `effectiveDailyCap` reads the stored value.
+ */
+export const AUTO_CAP_FLOOR = 6;
+export const AUTO_CAP_CEILING = 12;
+
+export function computeAutoCap(freshCount: number): number {
+  const count = Math.max(0, Math.floor(freshCount));
+  return Math.min(AUTO_CAP_CEILING, Math.max(AUTO_CAP_FLOOR, count));
+}
+
+/**
  * The daily cap record: the configured cap PLUS the cap that was effective
  * when the change was made, so a mid-day change can never rewrite today.
  * `changedTehranDate` is the Asia/Tehran calendar date of the last change
  * ('' when the cap was never changed — the default record).
+ *
+ * ADR-0092 §3 (AUTO cap): `auto` selects the adaptive mode (DEFAULT
+ * true). When auto, `autoCap` is the cap the cron computed for
+ * `autoCapDate` (the Tehran date it was computed for) from the
+ * fresh-news count; `cap` is kept as the last FIXED cap (the fallback
+ * before the cron computes today's autoCap, and the value restored
+ * when the owner switches back to a fixed cap). When auto is false,
+ * the fixed-cap rule below applies exactly as before.
  */
 export interface DailyCapRecord {
   readonly cap: number;
   readonly previousCap: number;
   readonly changedTehranDate: string;
+  readonly auto: boolean;
+  readonly autoCap: number;
+  readonly autoCapDate: string;
 }
 
 export function defaultDailyCapRecord(): DailyCapRecord {
-  return { cap: DEFAULT_DAILY_CAP, previousCap: DEFAULT_DAILY_CAP, changedTehranDate: '' };
+  return {
+    cap: DEFAULT_DAILY_CAP,
+    previousCap: DEFAULT_DAILY_CAP,
+    changedTehranDate: '',
+    auto: true,
+    autoCap: AUTO_CAP_FLOOR,
+    autoCapDate: '',
+  };
 }
 
 /**
- * The cap in force on a Tehran date: on the day of the change the OLD cap
- * still applies; from the next Tehran day the new cap applies.
+ * The cap in force on a Tehran date. AUTO: the stored autoCap for
+ * today (computed by the cron from the fresh-news count); before the
+ * cron computes it, the stored fixed cap (a safe fallback). FIXED: on
+ * the day of the change the OLD cap still applies; from the next
+ * Tehran day the new cap applies.
  */
 export function effectiveDailyCap(record: DailyCapRecord, tehranDate: string): number {
+  if (record.auto === true) {
+    if (record.autoCapDate === tehranDate && isValidDailyCap(record.autoCap)) {
+      return record.autoCap;
+    }
+    return record.cap;
+  }
   return record.changedTehranDate === tehranDate ? record.previousCap : record.cap;
 }
 
@@ -73,6 +119,8 @@ export function effectiveDailyCap(record: DailyCapRecord, tehranDate: string): n
  * cap becomes the new record's `previousCap`, so today keeps its cap and
  * tomorrow picks the new one up. A second change on the same day keeps the
  * same `previousCap` (today's effective cap) — the day is never rewritten.
+ * Switching to a fixed cap turns AUTO off; the stored autoCap/autoCapDate
+ * are kept (they are restored if the owner switches back to AUTO).
  */
 export function nextDailyCapRecord(
   record: DailyCapRecord,
@@ -83,6 +131,53 @@ export function nextDailyCapRecord(
     cap: newCap,
     previousCap: effectiveDailyCap(record, todayTehranDate),
     changedTehranDate: todayTehranDate,
+    auto: false,
+    autoCap: record.autoCap,
+    autoCapDate: record.autoCapDate,
+  };
+}
+
+/**
+ * ADR-0092 §3 — the record after switching to AUTO on
+ * `todayTehranDate`. The fixed `cap` is kept as the fallback / the
+ * value restored when switching back to fixed. The autoCap for today
+ * is the `autoCap` argument (computed by the cron from the fresh-news
+ * count); if the cron has not computed it yet, the caller passes the
+ * floor and the next tick refreshes it.
+ */
+export function nextAutoCapRecord(
+  record: DailyCapRecord,
+  autoCap: number,
+  todayTehranDate: string,
+): DailyCapRecord {
+  return {
+    cap: record.cap,
+    previousCap: record.previousCap,
+    changedTehranDate: record.changedTehranDate,
+    auto: true,
+    autoCap,
+    autoCapDate: todayTehranDate,
+  };
+}
+
+/**
+ * ADR-0092 §3 — the record after the cron refreshes today's AUTO cap.
+ * Only the autoCap/autoCapDate move; the fixed cap and the AUTO flag
+ * are untouched. A refresh for a date that is not today is a no-op
+ * for the caller (the cron only ever refreshes today).
+ */
+export function refreshAutoCapRecord(
+  record: DailyCapRecord,
+  autoCap: number,
+  todayTehranDate: string,
+): DailyCapRecord {
+  return {
+    cap: record.cap,
+    previousCap: record.previousCap,
+    changedTehranDate: record.changedTehranDate,
+    auto: record.auto,
+    autoCap,
+    autoCapDate: todayTehranDate,
   };
 }
 

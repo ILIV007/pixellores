@@ -169,15 +169,15 @@ beforeEach(async () => {
 });
 
 describe('migration application', () => {
-  it('applies every migration as an atomic batch and reports metadata (schema v14, linear chain)', async () => {
+  it('applies every migration as an atomic batch and reports metadata (schema v15, linear chain)', async () => {
     expect(await namedTables()).toEqual([...EXPECTED_TABLES].sort());
 
     const metadata = await db
       .prepare(`SELECT key, value FROM schema_metadata ORDER BY key`)
       .all<{ key: string; value: string }>();
     const byKey = new Map(metadata.results.map((row) => [row.key, row.value]));
-    expect(byKey.get('schema_version')).toBe('14');
-    expect(byKey.get('migration_id')).toBe('0014_dlq_resurrection');
+    expect(byKey.get('schema_version')).toBe('15');
+    expect(byKey.get('migration_id')).toBe('0015_gate_outcome_eligible_short');
     expect(byKey.get('applied_at')).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
 

@@ -64,7 +64,10 @@ export async function approveDraftForAutoPublication(
   if (input.gateEnabled !== true) {
     return { kind: 'gate_disabled' };
   }
-  if (input.gateVerdict.kind !== 'eligible_auto') {
+  // ADR-0092 §2 — both eligible kinds are gate-approved: a short-news
+  // verdict (`eligible_short`) rides the SAME publish path as
+  // `eligible_auto`; only requires_review / refused are refused here.
+  if (input.gateVerdict.kind !== 'eligible_auto' && input.gateVerdict.kind !== 'eligible_short') {
     return { kind: 'gate_not_eligible' };
   }
 

@@ -34,15 +34,19 @@
 import type { DbExecutor } from './db-executor';
 import { randomToken } from '../../domain/admin-post/fingerprint';
 import {
+  AUTO_CAP_FLOOR,
   DEFAULT_PUBLISH_MODE,
+  computeAutoCap,
   defaultDailyCapRecord,
   effectiveDailyCap,
   evaluatePublishGate,
   inactiveEventRecord,
   isPublishMode,
   isValidDailyCap,
+  nextAutoCapRecord,
   nextDailyCapRecord,
   nextTehranDate,
+  refreshAutoCapRecord,
   resolveEventState,
   tehranDateOf,
   type DailyCapRecord,
@@ -52,12 +56,24 @@ import {
   type PublishMode,
   type PublishPriority,
 } from '../../domain/publishing/publishing-settings';
+import { FRESHNESS_MAX_AGE_MS } from '../../domain/publishing/draft-freshness';
 import { tehranBudgetDay } from '../../shared/time/tehran-day';
 
 /** Settings-table keys for the three publishing settings. */
 export const PUBLISHING_MODE_SETTINGS_KEY = 'publishing.mode';
 export const PUBLISHING_CAP_SETTINGS_KEY = 'publishing.daily_cap';
 export const PUBLISHING_EVENT_SETTINGS_KEY = 'publishing.event_mode';
+/**
+ * ADR-0092 §7 — the auto-post switch (owner order 2026-12-06): a
+ * SEPARATE boolean from the mode. `true` (default) = the scheduler
+ * auto-publishes; `false` = automatic posting stops, but the bot
+ * itself stays ON (AI-admin work, manual posts, the panel all keep
+ * working). The old "Bot On/Off" button toggled the MODE (paused =
+ * the whole bot off); the new "Auto-post On/Off" button toggles
+ * ONLY this flag. A manual Force tick still publishes (it is an
+ * explicit owner action, not automatic posting).
+ */
+export const PUBLISHING_AUTO_POST_SETTINGS_KEY = 'publishing.auto_post';
 
 /** Budgets-table scope/keys for the daily publication counter (D1, not KV). */
 export const PUBLICATION_BUDGET_SCOPE = 'publication';
@@ -86,6 +102,8 @@ export interface PublishingSettingsSnapshot {
   readonly mode: PublishMode;
   readonly cap: DailyCapRecord;
   readonly event: EventModeRecord | null;
+  /** ADR-0092 §7 — the auto-post switch (default true). */
+  readonly autoPost: boolean;
 }
 
 export interface TodayCounts {
@@ -110,6 +128,9 @@ interface StoredCap {
   readonly cap?: unknown;
   readonly previous_cap?: unknown;
   readonly changed_tehran_date?: unknown;
+  readonly auto?: unknown;
+  readonly auto_cap?: unknown;
+  readonly auto_cap_date?: unknown;
 }
 
 interface StoredEvent {
@@ -166,7 +187,19 @@ function parseCap(valueJson: string | null): DailyCapRecord {
   if (cap === null || previousCap === null || changedTehranDate === null) {
     return fallback;
   }
-  return { cap, previousCap, changedTehranDate };
+  // ADR-0092 §3 (AUTO cap): the auto fields are OPTIONAL for old rows
+  // (the live row predates them). Absent = AUTO (the owner-ordered
+  // default), autoCap = floor until the cron computes today's value.
+  const auto = typeof stored.auto === 'boolean' ? stored.auto : true;
+  const autoCap =
+    typeof stored.auto_cap === 'number' && isValidDailyCap(stored.auto_cap)
+      ? stored.auto_cap
+      : AUTO_CAP_FLOOR;
+  const autoCapDate =
+    typeof stored.auto_cap_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(stored.auto_cap_date)
+      ? stored.auto_cap_date
+      : '';
+  return { cap, previousCap, changedTehranDate, auto, autoCap, autoCapDate };
 }
 
 function parseEvent(valueJson: string | null): EventModeRecord | null {
@@ -201,11 +234,12 @@ function parseEvent(valueJson: string | null): EventModeRecord | null {
 async function readSettingsRows(executor: DbExecutor): Promise<Readonly<Record<string, string>>> {
   const { rows } = await executor.query<{ key: string; value_json: string }>({
     sql: `SELECT key, value_json FROM settings
-          WHERE key IN (?, ?, ?)`,
+          WHERE key IN (?, ?, ?, ?)`,
     params: [
       PUBLISHING_MODE_SETTINGS_KEY,
       PUBLISHING_CAP_SETTINGS_KEY,
       PUBLISHING_EVENT_SETTINGS_KEY,
+      PUBLISHING_AUTO_POST_SETTINGS_KEY,
     ],
   });
   const byKey: Record<string, string> = {};
@@ -215,7 +249,20 @@ async function readSettingsRows(executor: DbExecutor): Promise<Readonly<Record<s
   return byKey;
 }
 
-/** One bounded read of all three publishing settings (defaults on absence). */
+function parseAutoPost(valueJson: string | null): boolean {
+  // ADR-0092 §7: absent/corrupt = ON (the default — auto-posting is
+  // the normal state; only an explicit off disables it).
+  if (valueJson === null) {
+    return true;
+  }
+  const stored = parseStoredJson<{ enabled?: unknown }>(valueJson);
+  if (stored === null || typeof stored.enabled !== 'boolean') {
+    return true;
+  }
+  return stored.enabled;
+}
+
+/** One bounded read of all publishing settings (defaults on absence). */
 export async function readPublishingSettings(
   executor: DbExecutor,
 ): Promise<PublishingSettingsSnapshot> {
@@ -224,7 +271,54 @@ export async function readPublishingSettings(
     mode: parseMode(byKey[PUBLISHING_MODE_SETTINGS_KEY] ?? null),
     cap: parseCap(byKey[PUBLISHING_CAP_SETTINGS_KEY] ?? null),
     event: parseEvent(byKey[PUBLISHING_EVENT_SETTINGS_KEY] ?? null),
+    autoPost: parseAutoPost(byKey[PUBLISHING_AUTO_POST_SETTINGS_KEY] ?? null),
   };
+}
+
+/** Read ONLY the auto-post switch (the bridge tick's hot path). */
+export async function readAutoPostEnabled(executor: DbExecutor): Promise<boolean> {
+  const { rows } = await executor.query<{ value_json: string }>({
+    sql: `SELECT value_json FROM settings WHERE key = ?`,
+    params: [PUBLISHING_AUTO_POST_SETTINGS_KEY],
+  });
+  return parseAutoPost(rows[0]?.value_json ?? null);
+}
+
+export type SetAutoPostOutcome =
+  | { readonly kind: 'applied'; readonly enabled: boolean; readonly priorEnabled: boolean }
+  | { readonly kind: 'no_change'; readonly enabled: boolean };
+
+/**
+ * ADR-0092 §7 — set the auto-post switch from the panel. Turning it
+ * OFF stops automatic posting only; the bot, the panel, manual posts
+ * and AI-admin work are untouched. The setting + its audit apply
+ * atomically.
+ */
+export async function setAutoPostEnabled(
+  executor: DbExecutor,
+  input: { readonly enabled: boolean; readonly actorId: number; readonly nowMs: number },
+): Promise<SetAutoPostOutcome> {
+  const current = await readAutoPostEnabled(executor);
+  if (current === input.enabled) {
+    return { kind: 'no_change', enabled: input.enabled };
+  }
+  const valueJson = JSON.stringify({ enabled: input.enabled });
+  await executor.batch([
+    upsertSettingStatement(PUBLISHING_AUTO_POST_SETTINGS_KEY, valueJson, input.nowMs),
+    recordAudit({
+      actorType: 'admin',
+      actorId: String(input.actorId),
+      action: PUBLISHING_AUDIT_ACTIONS.modeChanged,
+      targetId: PUBLISHING_AUTO_POST_SETTINGS_KEY,
+      metadata: {
+        permission: PUBLISHING_SETTINGS_AUDIT_PERMISSION,
+        autoPostEnabled: input.enabled,
+        priorAutoPostEnabled: current,
+      },
+      nowMs: input.nowMs,
+    }),
+  ]);
+  return { kind: 'applied', enabled: input.enabled, priorEnabled: current };
 }
 
 /**
@@ -352,7 +446,9 @@ export async function setDailyCap(
   }
   const today = tehranDateOf(input.nowMs);
   const current = await readPublishingSettings(executor);
-  if (current.cap.cap === input.cap) {
+  // ADR-0092 §3: setting a fixed cap also turns AUTO off — so a
+  // no-change requires BOTH the same number AND auto already off.
+  if (current.cap.cap === input.cap && current.cap.auto === false) {
     return { kind: 'no_change', cap: input.cap };
   }
   const priorEffectiveCap = effectiveDailyCap(current.cap, today);
@@ -361,6 +457,11 @@ export async function setDailyCap(
     cap: next.cap,
     previous_cap: next.previousCap,
     changed_tehran_date: next.changedTehranDate,
+    // ADR-0092 §3: a fixed cap turns AUTO off — persist the auto
+    // fields so a later read does not silently re-enable AUTO.
+    auto: next.auto,
+    auto_cap: next.autoCap,
+    auto_cap_date: next.autoCapDate,
   });
   await executor.batch([
     upsertSettingStatement(PUBLISHING_CAP_SETTINGS_KEY, valueJson, input.nowMs),
@@ -379,6 +480,127 @@ export async function setDailyCap(
     }),
   ]);
   return { kind: 'applied', priorEffectiveCap, effectiveFrom: nextTehranDate(today) };
+}
+
+export type SetAutoCapOutcome =
+  | { readonly kind: 'applied'; readonly priorEffectiveCap: number; readonly autoCap: number }
+  | { readonly kind: 'no_change'; readonly autoCap: number };
+
+/**
+ * ADR-0092 §3 — switch the daily cap to AUTO (the owner-ordered
+ * DEFAULT). The fixed `cap` is kept as the fallback / the value
+ * restored when switching back to fixed. The autoCap for today is
+ * computed by the caller from the fresh-news count (the panel passes
+ * the floor and the cron refreshes it on the next tick). The setting
+ * + its audit apply atomically.
+ */
+export async function setAutoCap(
+  executor: DbExecutor,
+  input: { readonly autoCap: number; readonly actorId: number; readonly nowMs: number },
+): Promise<SetAutoCapOutcome> {
+  if (!isValidDailyCap(input.autoCap)) {
+    return { kind: 'no_change', autoCap: AUTO_CAP_FLOOR };
+  }
+  const today = tehranDateOf(input.nowMs);
+  const current = await readPublishingSettings(executor);
+  if (current.cap.auto === true && current.cap.autoCapDate === today) {
+    return { kind: 'no_change', autoCap: current.cap.autoCap };
+  }
+  const priorEffectiveCap = effectiveDailyCap(current.cap, today);
+  const next = nextAutoCapRecord(current.cap, input.autoCap, today);
+  const valueJson = JSON.stringify({
+    cap: next.cap,
+    previous_cap: next.previousCap,
+    changed_tehran_date: next.changedTehranDate,
+    auto: next.auto,
+    auto_cap: next.autoCap,
+    auto_cap_date: next.autoCapDate,
+  });
+  await executor.batch([
+    upsertSettingStatement(PUBLISHING_CAP_SETTINGS_KEY, valueJson, input.nowMs),
+    recordAudit({
+      actorType: 'admin',
+      actorId: String(input.actorId),
+      action: PUBLISHING_AUDIT_ACTIONS.capChanged,
+      targetId: PUBLISHING_CAP_SETTINGS_KEY,
+      metadata: {
+        permission: PUBLISHING_SETTINGS_AUDIT_PERMISSION,
+        auto: true,
+        autoCap: input.autoCap,
+        priorEffectiveCap,
+      },
+      nowMs: input.nowMs,
+    }),
+  ]);
+  return { kind: 'applied', priorEffectiveCap, autoCap: input.autoCap };
+}
+
+/**
+ * ADR-0092 §3 — count the fresh, substantive news available today:
+ * distinct source items published in the last 48h that are NOT
+ * rejected (the topic pre-filter already terminally rejected the
+ * deal/entertainment rows, so the survivors are the news volume the
+ * AUTO cap adapts to). A COUNT aggregate — one result row, never a
+ * content read. The 48h window matches the freshness gate (the same
+ * horizon the pipeline can publish from).
+ */
+export async function countFreshNewsItems(
+  executor: DbExecutor,
+  input: { readonly nowMs: number },
+): Promise<number> {
+  const row = await executor.first<{ n: number }>({
+    sql: `SELECT COUNT(*) AS n FROM source_items
+           WHERE published_at >= ? AND processing_status != 'rejected'`,
+    params: [input.nowMs - FRESHNESS_MAX_AGE_MS],
+  });
+  return row?.n ?? 0;
+}
+
+/**
+ * ADR-0092 §3 — the cron's once-per-day AUTO-cap refresh. When AUTO
+ * is on and today's autoCap is not yet stored, compute it from the
+ * fresh-news count and persist it (the setting + audit apply
+ * atomically). A no-op when AUTO is off or today's autoCap is
+ * already stored — the refresh is idempotent, so every tick may
+ * call it. Returns the cap in force after the refresh.
+ */
+export async function refreshAutoCap(
+  executor: DbExecutor,
+  input: { readonly nowMs: number },
+): Promise<number> {
+  const today = tehranDateOf(input.nowMs);
+  const current = await readPublishingSettings(executor);
+  if (current.cap.auto !== true || current.cap.autoCapDate === today) {
+    return effectiveDailyCap(current.cap, today);
+  }
+  const freshCount = await countFreshNewsItems(executor, { nowMs: input.nowMs });
+  const autoCap = computeAutoCap(freshCount);
+  const next = refreshAutoCapRecord(current.cap, autoCap, today);
+  const valueJson = JSON.stringify({
+    cap: next.cap,
+    previous_cap: next.previousCap,
+    changed_tehran_date: next.changedTehranDate,
+    auto: next.auto,
+    auto_cap: next.autoCap,
+    auto_cap_date: next.autoCapDate,
+  });
+  await executor.batch([
+    upsertSettingStatement(PUBLISHING_CAP_SETTINGS_KEY, valueJson, input.nowMs),
+    recordAudit({
+      actorType: 'system',
+      actorId: 'auto-cap-refresh',
+      action: PUBLISHING_AUDIT_ACTIONS.capChanged,
+      targetId: PUBLISHING_CAP_SETTINGS_KEY,
+      metadata: {
+        permission: PUBLISHING_SETTINGS_AUDIT_PERMISSION,
+        auto: true,
+        autoCap,
+        freshCount,
+      },
+      nowMs: input.nowMs,
+    }),
+  ]);
+  return autoCap;
 }
 
 export type SetEventModeOutcome =

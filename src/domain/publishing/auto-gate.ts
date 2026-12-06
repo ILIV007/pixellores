@@ -99,6 +99,30 @@ export const AUTO_GATE_MIN_SUMMARY_SENTENCES = 2 as const;
 export const AUTO_GATE_MIN_SUMMARY_WORDS = 100 as const;
 
 /**
+ * SHORT NEWS (ADR-0092 §2, owner order 2026-12-06): a compact post
+ * format for brief items. The Dec 6 live evidence: 3 drafts refused
+ * for `insufficient_summary` (source excerpts ~100 chars — too thin
+ * for a 100-word body, but real news). A brief is a legitimate format,
+ * NOT a thin main post: it needs at least one grounded claim and a
+ * real summary (≥1 sentence, ≥15 words), and it is still on-topic
+ * (the topic filter runs BEFORE this), still real facts, still a
+ * photo (the send-time photo rule is unchanged), and a quote only
+ * from a named source (the quote rule is unchanged). NO verdict is
+ * required — a brief is a news flash, not an analysis. The 100–200
+ * word bar stays for the main editorial posts; short news is a
+ * separate, legitimate format.
+ *
+ * The summary must ALSO be a BRIEF (<100 words, the full bar's
+ * floor): a 1-claim draft with a 113-word body is a thin MAIN post
+ * with a padded body, not a brief — it stays `insufficient_claims`.
+ * Only a genuinely short body qualifies as short news.
+ */
+export const AUTO_GATE_SHORT_MIN_CLAIMS = 1 as const;
+export const AUTO_GATE_SHORT_MIN_SENTENCES = 1 as const;
+export const AUTO_GATE_SHORT_MIN_WORDS = 15 as const;
+export const AUTO_GATE_SHORT_MAX_WORDS = 99 as const;
+
+/**
  * The typed refusal family: the gate found the stored basis UNUSABLE —
  * these are NOT review outcomes, they are the fail-closed "no measurable
  * basis" refusals. The detail carries the underlying typed reason verbatim
@@ -139,6 +163,17 @@ export type AutoGateVerdict =
     }
   | {
       readonly kind: 'eligible_auto';
+      readonly claimCount: number;
+      readonly factGuardVersion: number;
+      readonly limitationLabels: readonly string[];
+    }
+  | {
+      /** ADR-0092 §2 — short news: a brief that meets the short bar
+       * (≥1 grounded claim, ≥1 sentence, ≥15 words). It publishes as
+       * a compact post, NOT a 100-word main editorial. No verdict
+       * required. The bridge treats it like `eligible_auto` for the
+       * rewrite + publish path, and records it distinctly. */
+      readonly kind: 'eligible_short';
       readonly claimCount: number;
       readonly factGuardVersion: number;
       readonly limitationLabels: readonly string[];
@@ -190,6 +225,31 @@ function normalizeClaimText(text: string): string {
 /** Distinct claim count over normalized claim texts. */
 function countDistinctClaims(claimTexts: readonly string[]): number {
   return new Set(claimTexts.map((text) => normalizeClaimText(text))).size;
+}
+
+/**
+ * ADR-0092 §2 — the short-news bar. A draft that fails the full
+ * (100-word / 3-claim) bar is a SHORT NEWS candidate when it still
+ * has at least one grounded claim, at least one distinct fact, and a
+ * real BRIEF summary (≥1 sentence, 15–99 words). The topic filter
+ * already ran (step 6), so a short-news item is on-topic by
+ * construction. A fragment (0 sentences or <15 words) is not a brief
+ * — it stays thin. A long body (≥100 words) is not a brief either —
+ * it is a thin main post, and stays `insufficient_claims`.
+ */
+function meetsShortNewsBar(input: {
+  readonly claimCount: number;
+  readonly distinctClaimCount: number;
+  readonly summaryText: string;
+}): boolean {
+  const words = countSummaryWords(input.summaryText);
+  return (
+    input.claimCount >= AUTO_GATE_SHORT_MIN_CLAIMS &&
+    input.distinctClaimCount >= AUTO_GATE_SHORT_MIN_CLAIMS &&
+    countSummarySentences(input.summaryText) >= AUTO_GATE_SHORT_MIN_SENTENCES &&
+    words >= AUTO_GATE_SHORT_MIN_WORDS &&
+    words <= AUTO_GATE_SHORT_MAX_WORDS
+  );
 }
 
 /** The document-shape failure reasons (the strict reader's own family). */
@@ -348,7 +408,25 @@ export function evaluateAutoPublishGate(documentJson: string): AutoGateVerdict {
   // the count. The per-claim entries carry no findings — the COUNT is
   // the reason, not any one claim — and the report's limitation labels
   // ride verbatim.
+  // ADR-0092 §2: before returning `insufficient_claims`, check the
+  // SHORT-NEWS bar — a brief with ≥1 grounded claim and a real
+  // summary is eligible as short news, not a thin main post.
+  const summaryText = typeof document['summaryFa'] === 'string' ? document['summaryFa'] : '';
+  const distinctClaimCount = countDistinctClaims(claimTexts);
+  const shortNewsBar = {
+    claimCount: modelClaims.length,
+    distinctClaimCount,
+    summaryText,
+  };
   if (modelClaims.length < AUTO_GATE_MIN_CLAIMS) {
+    if (meetsShortNewsBar(shortNewsBar)) {
+      return {
+        kind: 'eligible_short',
+        claimCount: expectedIndices,
+        factGuardVersion: report.factGuardVersion,
+        limitationLabels: report.limitations,
+      };
+    }
     return {
       kind: 'requires_review',
       reason: 'insufficient_claims',
@@ -361,7 +439,17 @@ export function evaluateAutoPublishGate(documentJson: string): AutoGateVerdict {
   // ONE fact (normalized-text dedupe), and a one-liner body is a thin
   // draft whatever its claim count — msg 31 passed the count with one
   // sentence. Both go to human review, never auto-publish.
-  if (countDistinctClaims(claimTexts) < AUTO_GATE_MIN_CLAIMS) {
+  // ADR-0092 §2: the short-news bar applies here too — a brief that
+  // meets it is eligible as short news.
+  if (distinctClaimCount < AUTO_GATE_MIN_CLAIMS) {
+    if (meetsShortNewsBar(shortNewsBar)) {
+      return {
+        kind: 'eligible_short',
+        claimCount: expectedIndices,
+        factGuardVersion: report.factGuardVersion,
+        limitationLabels: report.limitations,
+      };
+    }
     return {
       kind: 'requires_review',
       reason: 'insufficient_claims',
@@ -369,11 +457,18 @@ export function evaluateAutoPublishGate(documentJson: string): AutoGateVerdict {
       limitationLabels: report.limitations,
     };
   }
-  const summaryText = typeof document['summaryFa'] === 'string' ? document['summaryFa'] : '';
   if (
     countSummarySentences(summaryText) < AUTO_GATE_MIN_SUMMARY_SENTENCES ||
     countSummaryWords(summaryText) < AUTO_GATE_MIN_SUMMARY_WORDS
   ) {
+    if (meetsShortNewsBar(shortNewsBar)) {
+      return {
+        kind: 'eligible_short',
+        claimCount: expectedIndices,
+        factGuardVersion: report.factGuardVersion,
+        limitationLabels: report.limitations,
+      };
+    }
     return {
       kind: 'requires_review',
       reason: 'insufficient_summary',

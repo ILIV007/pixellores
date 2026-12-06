@@ -24,11 +24,12 @@ import front5Fixture from '../fixtures/bridge-livelock-front5.json';
  * This suite proves, on those exact bytes:
  *  - the re-evaluation path rebuilds each stored report with the
  *    CURRENT folded lens and the findings clear (audited, five
- *    `fact_guard_reevaluated` rows) — and the drafts then go to HUMAN
- *    REVIEW on substance (ADR-0079 §3.7a: the live drafts carry ONE
- *    claim each, so the gate sends them to review instead of bridging
- *    them; the re-evaluation layer is what this suite pins, and the
- *    substance verdict is the new gate doing its job);
+ *    `fact_guard_reevaluated` rows) — and the drafts then bridge as
+ *    SHORT NEWS (ADR-0092 §2: the live drafts carry 1–2 claims each
+ *    with a 19–26-word summary, so they meet the short bar instead of
+ *    going to human review on substance; the re-evaluation layer is
+ *    what this suite pins, and the substance verdict is the new gate
+ *    doing its job);
  *  - a genuinely ungrounded number is NOT laundered: the rebuild is
  *    byte-identical to the stored report, nothing is written, and the
  *    draft still requires review;
@@ -213,7 +214,7 @@ beforeEach(async () => {
 });
 
 describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
-  it('the live front 5 clear under the folded lens and go to human review on substance (ADR-0079 §3.7a)', async () => {
+  it('the live front 5 clear under the folded lens and bridge as short news (ADR-0092 §2)', async () => {
     const executor = createDbExecutor(env.DB);
     await seedFront5WithItems(executor);
 
@@ -225,15 +226,17 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
       logger,
     });
     // The re-evaluation clears the folded-lens findings (reevaluated 5)
-    // — and the substance gate then sends all five to human review:
-    // the live drafts carry ONE claim each, so none is eligible_auto.
+    // — and the substance gate then bridges all five as SHORT NEWS
+    // (ADR-0092 §2): the live drafts carry 1–2 claims each with a
+    // 19–26-word summary, so they meet the short bar (15–99 words,
+    // ≥1 grounded claim) instead of going to human review on substance.
     expect(bridged).toEqual({
       kind: 'bridged',
       scanned: 5,
-      approved: 0,
-      enqueued: 0,
+      approved: 5,
+      enqueued: 5,
       duplicates: 0,
-      requiresReview: 5,
+      requiresReview: 0,
       refused: 0,
       retiredStale: 0,
       reevaluated: 5,
@@ -245,13 +248,16 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
       rejectedOffTopic: 0,
       retiredGate: 0,
       rejected: 0,
-      enqueuedPublications: [],
+      enqueuedPublications: FRONT5.map((entry) => ({
+        publicationId: `pub:auto:${entry.draftId}`,
+        draftId: entry.draftId,
+      })),
     });
 
-    // All five stay `ready` (human review), their stored reports
+    // All five are `auto_approved` (short news), their stored reports
     // rebuilt with the findings cleared and their claims untouched.
     for (const entry of FRONT5) {
-      expect(await draftStatus(executor, entry.draftId)).toBe('ready');
+      expect(await draftStatus(executor, entry.draftId)).toBe('auto_approved');
       const stored = JSON.parse(await draftDocumentJson(executor, entry.draftId)) as Record<
         string,
         unknown
@@ -268,7 +274,8 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
     const publications = await executor.query<{ soul_version: number | null }>({
       sql: `SELECT soul_version FROM publications ORDER BY created_at ASC`,
     });
-    expect(publications.rows).toHaveLength(0);
+    expect(publications.rows).toHaveLength(5);
+    expect(publications.rows.every((row) => row.soul_version === 1)).toBe(true);
     // ONE audit event per rebuilt report (ids and counts only).
     const audits = await executor.query<{ target_id: string; metadata_json: string }>({
       sql: `SELECT target_id, metadata_json FROM audit_events WHERE action = 'fact_guard_reevaluated' ORDER BY target_id ASC`,
@@ -291,8 +298,8 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
     });
     expect(evaluations.rows).toHaveLength(5);
     for (const row of evaluations.rows) {
-      expect(row.last_outcome).toBe('requires_review');
-      expect(row.consecutive_failures).toBe(1);
+      expect(row.last_outcome).toBe('eligible_short');
+      expect(row.consecutive_failures).toBe(0);
     }
   });
 
@@ -553,11 +560,11 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
 
     // Pass 2 reaches the passable draft FIRST (zero failures) and
     // evaluates it — without the progress layer it would rescan the
-    // same front five and never reach it. The draft is reached, not
-    // bridged: the template carries ONE claim, so the substance gate
-    // (ADR-0079 §3.7a) sends it to human review; the point here is
-    // reachability, and the evaluation row below proves the pass got
-    // there at all.
+    // same front five and never reach it. The draft is reached AND
+    // bridged: the template carries ONE claim with a 25-word summary,
+    // so the short-news bar (ADR-0092 §2) sends it to the outbox as
+    // `eligible_short`; the point here is reachability, and the
+    // evaluation row below proves the pass got there at all.
     const second = await bridgeReadyDrafts({
       executor,
       destination: DESTINATION,
@@ -568,20 +575,21 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
     expect(second.kind).toBe('bridged');
     if (second.kind === 'bridged') {
       expect(second.scanned).toBe(5);
-      expect(second.approved).toBe(0);
-      expect(second.enqueued).toBe(0);
-      expect(second.requiresReview).toBe(5);
+      expect(second.approved).toBe(1);
+      expect(second.enqueued).toBe(1);
+      expect(second.requiresReview).toBe(4);
       expect(second.reevaluated).toBe(0);
     }
-    expect(await draftStatus(executor, passableId)).toBe('ready');
+    expect(await draftStatus(executor, passableId)).toBe('auto_approved');
     const publications = await executor.query<{ draft_id: string }>({
       sql: `SELECT draft_id FROM publications`,
     });
-    expect(publications.rows).toHaveLength(0);
+    expect(publications.rows).toHaveLength(1);
+    expect(publications.rows[0]?.draft_id).toBe(passableId);
 
     // The progress table tells the story: the passable draft was
-    // reached and evaluated (requires_review on substance, one
-    // failure); the four re-scanned front drafts sit at two
+    // reached and evaluated (eligible_short on substance, zero
+    // failures); the four re-scanned front drafts sit at two
     // consecutive failures; the one front draft the second pass never
     // reached sits at one.
     const evaluations = await executor.query<{
@@ -595,8 +603,8 @@ describe('ADR-0074 — bridge livelock: re-evaluation + progress', () => {
     const byId = new Map(evaluations.rows.map((row) => [row.draft_id, row]));
     expect(byId.get(passableId)).toEqual({
       draft_id: passableId,
-      last_outcome: 'requires_review',
-      consecutive_failures: 1,
+      last_outcome: 'eligible_short',
+      consecutive_failures: 0,
     });
     const failingCounts = FRONT5.map(
       (entry) => byId.get(entry.draftId)?.consecutive_failures,

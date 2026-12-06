@@ -68,7 +68,7 @@ beforeEach(async () => {
   // the shared database to 14, in which case the capped plan is a no-op
   // at version 14.
   const upgrade = await applyMigrations(db, V7_ONLY);
-  expect(upgrade.finalVersion).toBe(fullPlanApplied ? 14 : 7);
+  expect(upgrade.finalVersion).toBe(fullPlanApplied ? 15 : 7);
 });
 
 describe('slice 4 — migration 0007: inbound pipeline tables (schema 6 → 7)', () => {
@@ -92,9 +92,10 @@ describe('slice 4 — migration 0007: inbound pipeline tables (schema 6 → 7)',
       '0012_ai_image_provenance',
       '0013_bridge_gate_progress',
       '0014_dlq_resurrection',
+      '0015_gate_outcome_eligible_short',
     ]);
-    expect(full.finalVersion).toBe(14);
-    expect(await appliedSchemaVersion()).toBe(14);
+    expect(full.finalVersion).toBe(15);
+    expect(await appliedSchemaVersion()).toBe(15);
     // The shared per-file database is now at version 14; later tests'
     // beforeEach must expect 13, not 7.
     fullPlanApplied = true;

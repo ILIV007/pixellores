@@ -42,6 +42,15 @@ export interface AiLadderGates {
   readonly geminiPortPresent: boolean;
   /** The versioned per-provider eligibility view (Gemini false by default). */
   readonly geminiEligible: boolean;
+  /**
+   * Caller policy: whether Gemini may appear in THIS service's ladder
+   * (ADR-0092). Default true (omitted) — the rewrite service (Gemini is
+   * the editor) and event-relation keep it. The DRAFT service sets it
+   * FALSE: Workers AI drafts, Gemini edits — Gemini is never a draft
+   * fallback (owner order 2026-12-06, the Nov 22 architecture). When
+   * false, no Gemini candidate is ever built, whatever the other gates.
+   */
+  readonly geminiAllowed?: boolean;
 }
 
 /** One ladder candidate — the provider key and its allowlisted model id. */
@@ -68,7 +77,12 @@ function isProviderCandidate(model: AiModelRecord, gates: AiLadderGates): boolea
       // conjunction; this service-side gate is the layered defense.
       return gates.failoverEnabled && gates.backupPortPresent;
     case 'gemini':
+      // ADR-0092: the caller decides whether Gemini may draft at all.
+      // The draft service excludes it (Workers AI drafts, Gemini
+      // edits); the rewrite service (editor) and event-relation keep
+      // the default (allowed). Omitted = allowed.
       return (
+        (gates.geminiAllowed ?? true) &&
         gates.geminiEnabled &&
         gates.geminiKeyPresent &&
         gates.geminiPortPresent &&
