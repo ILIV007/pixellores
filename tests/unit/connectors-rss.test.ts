@@ -255,9 +255,9 @@ describe('rss connector — fetch contract', () => {
 
 /**
  * ADR-0068 — og:image (media by hotlink, no R2): imageless feed items
- * get one article fetch each (max 8 per feed, OLDEST-first — ADR-0086
- * §5: the freshest items have the next poll to win an image, while
- * the oldest are about to leave the feed window forever; feeds return
+ * get one article fetch each (max 8 per feed, NEWEST-first — ADR-0095
+ * amends ADR-0086 §5: the arrival poll is the only chance an item gets
+ * an image, so the freshest items must win the cap; feeds return
  * 10–20 items) to read og:image; every failure is fail-soft — the
  * items commit with or without an image, and a budget denial stops
  * og:image for the poll.
@@ -307,16 +307,16 @@ describe('rss connector — og:image (ADR-0068)', () => {
   });
 
   it('resolves og:image for imageless items and counts requests honestly', async () => {
-    // ADR-0086 §5 — OLDEST-first: the mock serves the oldest article
-    // ('two') first, then 'one'; the returned item ORDER is unchanged.
+    // ADR-0095 — NEWEST-first: the mock serves the freshest article
+    // ('one') first, then 'two'; the returned item ORDER is unchanged.
     const mock = createFetchMock([
       {
         status: 200,
         headers: { 'content-type': 'application/rss+xml' },
         bodyText: feedTwoImageless,
       },
-      { status: 200, bodyText: articleWithOg('https://cdn.example.com/two.jpg') },
       { status: 200, bodyText: articleWithOg('https://cdn.example.com/one.jpg') },
+      { status: 200, bodyText: articleWithOg('https://cdn.example.com/two.jpg') },
     ]);
     const result = await rssConnector().fetch({
       ...fetchInput,
@@ -330,7 +330,7 @@ describe('rss connector — og:image (ADR-0068)', () => {
       expect(result.requestCount).toBe(3);
     }
     expect(mock.calls).toHaveLength(3);
-    expect(mock.calls[1]?.url).toBe('https://blog.playstation.com/article/two');
+    expect(mock.calls[1]?.url).toBe('https://blog.playstation.com/article/one');
   });
 
   it('fetches at most eight article pages per feed (ADR-0079)', async () => {
@@ -358,16 +358,61 @@ describe('rss connector — og:image (ADR-0068)', () => {
     expect(result.status).toBe('changed');
     if (result.status === 'changed') {
       expect(result.items).toHaveLength(9);
-      // ADR-0086 §5 — OLDEST-first: the cap-8 budget goes to the eight
-      // OLDEST items (Item 9 … Item 2); the NEWEST item (Item 1) gets
+      // ADR-0095 — NEWEST-first: the cap-8 budget goes to the eight
+      // NEWEST items (Item 1 … Item 8); the OLDEST item (Item 9) gets
       // no fetch this poll. The mock serves 1.jpg … 8.jpg in fetch
-      // order, so Item 9 gets 1.jpg and Item 2 gets 8.jpg.
-      expect(result.items[0]?.imageUrl).toBeNull();
-      for (let i = 1; i < 9; i += 1) {
-        expect(result.items[i]?.imageUrl).toBe(`https://cdn.example.com/${9 - i}.jpg`);
+      // order, so Item 1 gets 1.jpg and Item 8 gets 8.jpg.
+      for (let i = 0; i < 8; i += 1) {
+        expect(result.items[i]?.imageUrl).toBe(`https://cdn.example.com/${i + 1}.jpg`);
+      }
+      expect(result.items[8]?.imageUrl).toBeNull();
+    }
+    expect(mock.calls).toHaveLength(9);
+  });
+
+  it('the freshest item gets its og:image on the arrival poll (Phase 65 — Fareidolia starvation)', async () => {
+    // ADR-0095 amends ADR-0086 §9: OLDEST-first starved fresh items —
+    // the Gematsu feed carries 20 imageless items and only the 8 oldest
+    // won an article fetch per poll, so the freshest item (which the
+    // drain drafts within hours) never got an image and its publication
+    // died photo_missing 3×. NEWEST-first: the 8 freshest items win.
+    const items = Array.from({ length: 20 }, (_, i) => {
+      const n = i + 1;
+      const hour = String(21 - n).padStart(2, '0');
+      return `<item><title>Item ${n}</title><link>https://blog.playstation.com/article/${n}</link><guid isPermaLink="false">ps-${n}</guid><pubDate>Mon, 06 Oct 2025 ${hour}:00:00 +0000</pubDate></item>`;
+    }).join('\n');
+    const feedTwentyImageless = `<?xml version="1.0"?><rss version="2.0"><channel><title>PS Blog</title>\n${items}\n</channel></rss>`;
+    const responses = [
+      {
+        status: 200,
+        headers: { 'content-type': 'application/rss+xml' },
+        bodyText: feedTwentyImageless,
+      },
+      ...Array.from({ length: 8 }, (_, i) => ({
+        status: 200,
+        bodyText: articleWithOg(`https://cdn.example.com/${i + 1}.jpg`),
+      })),
+    ];
+    const mock = createFetchMock(responses);
+    const result = await rssConnector().fetch({
+      ...fetchInput,
+      effects: connectorEffects(mock.fetchFn),
+    });
+    expect(result.status).toBe('changed');
+    if (result.status === 'changed') {
+      expect(result.items).toHaveLength(20);
+      // The 8 FRESHEST items (Item 1 … Item 8) win the cap-8 budget;
+      // the 12 oldest get no fetch this poll. The mock serves 1.jpg …
+      // 8.jpg in fetch order, so Item 1 gets 1.jpg and Item 8 gets 8.jpg.
+      for (let i = 0; i < 8; i += 1) {
+        expect(result.items[i]?.imageUrl).toBe(`https://cdn.example.com/${i + 1}.jpg`);
+      }
+      for (let i = 8; i < 20; i += 1) {
+        expect(result.items[i]?.imageUrl).toBeNull();
       }
     }
     expect(mock.calls).toHaveLength(9);
+    expect(mock.calls[1]?.url).toBe('https://blog.playstation.com/article/1');
   });
 
   it('a budget denial stops og:image for the poll, items still commit', async () => {
@@ -393,8 +438,8 @@ describe('rss connector — og:image (ADR-0068)', () => {
   });
 
   it('an article without og:image leaves the item imageless but committed', async () => {
-    // ADR-0086 §5 — OLDEST-first: 'two' is fetched first (it gets
-    // the og:image), 'one' second (no og:image) — the item ORDER is
+    // ADR-0095 — NEWEST-first: 'one' is fetched first (no og:image),
+    // 'two' second (it gets the og:image) — the item ORDER is
     // unchanged, only the FETCH order moved.
     const mock = createFetchMock([
       {
@@ -402,8 +447,8 @@ describe('rss connector — og:image (ADR-0068)', () => {
         headers: { 'content-type': 'application/rss+xml' },
         bodyText: feedTwoImageless,
       },
-      { status: 200, bodyText: articleWithOg('https://cdn.example.com/two.jpg') },
       { status: 200, bodyText: '<html><head><title>No og</title></head></html>' },
+      { status: 200, bodyText: articleWithOg('https://cdn.example.com/two.jpg') },
     ]);
     const result = await rssConnector().fetch({
       ...fetchInput,

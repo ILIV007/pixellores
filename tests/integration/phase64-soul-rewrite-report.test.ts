@@ -374,7 +374,7 @@ describe('Phase 64 — the human-approval Soul path (ADR-0094)', () => {
         geminiRewriteEnabled: true,
         eventRelationEnabled: false,
       },
-      buildInfo: { version: '1.58.0-test', commit: 'test', schema: 15 },
+      buildInfo: { version: '1.59.0-test', commit: 'test', schema: 15 },
       logger,
     });
     const outcome = await web.approveDraft({
@@ -614,7 +614,7 @@ describe('Phase 64 — /start is three lines with ONE 👾 (ADR-0094)', () => {
     expect(lines[0]).toBe(toBoldUnicode('👾 Welcome to Pixel!'));
     expect(lines[1]).toBe('Soul-voiced gaming news for @pixellores');
     expect(lines[2]).toBe('Open the dashboard with /menu — everything lives there.');
-    expect(started.text).not.toContain('v1.58.0');
+    expect(started.text).not.toContain('v1.59.0');
     expect(started.text).not.toContain('providers');
     expect(started.text).not.toContain('Daily cap');
     expect(started.text).not.toContain('/providers');

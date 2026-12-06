@@ -49,10 +49,11 @@ interface FeedCursorEntry {
 type FeedCursor = Record<string, FeedCursorEntry>;
 
 /**
- * ADR-0068 — og:image resolution bounds (ADR-0079 raises the cap 2 → 8:
- * feeds return 10–20 items and only the freshest few had any chance of
- * an article fetch). At most eight article fetches per feed per poll,
- * freshest-first: the feed is newer-first, so the first imageless items
+ * ADR-0068 — og:image resolution bounds (ADR-0079 raises the cap 2 → 8;
+ * ADR-0095 flips the order oldest-first → newest-first: the arrival
+ * poll is the only chance an item gets an image, so the freshest items
+ * must win the cap). At most eight article fetches per feed per poll,
+ * newest-first: the feed is newer-first, so the first imageless items
  * are the ones most likely new. Each fetch charges ONE source/day
  * ingestion unit (the same authority as the feed fetch); a budget denial
  * stops og:image for the poll only — the feed items still commit.
@@ -114,19 +115,26 @@ function parseCursor(cursor: string | null): FeedCursor {
 }
 
 /**
- * Resolve `og:image` for the OLDEST imageless items of one feed
- * (ADR-0068, ADR-0086 §5). At most `OG_IMAGE_MAX_PER_FEED` article
- * fetches, OLDEST-first within the poll: the feed arrives newer-first,
- * so the loop runs from the end — the freshest items already have the
- * next poll to win an image, while the oldest are about to leave the
- * feed window forever (msg 33: the VGC Simpsons item had NO image
- * field and zero media_assets rows — freshest-first starved it).
+ * Resolve `og:image` for the NEWEST imageless items of one feed
+ * (ADR-0068; ADR-0095 amends ADR-0086 §5, which had it OLDEST-first).
+ * At most `OG_IMAGE_MAX_PER_FEED` article fetches, NEWEST-first within
+ * the poll: the feed arrives newer-first, so the loop runs from the
+ * front. The arrival poll is the ONLY chance an item gets an image —
+ * item ids are fresh UUIDs per poll attempt and the ingest commit mints
+ * a media row only for inserted items, so a re-processed duplicate
+ * never heals (Phase 65: the Gematsu feed carries 20 imageless items
+ * and oldest-first spent all 8 fetches on the oldest, so the freshest
+ * item never got an article fetch and its publication died
+ * photo_missing 3×). Only fresh items can publish (fresh-first drain,
+ * newest-first DLQ, 48h gate), so the oldest items in the window are
+ * the ones that can safely wait — and photo-mandatory means an
+ * imageless old item simply never publishes, never a photo-less post.
  * Every outcome is fail-soft: a failed fetch skips that article, a
  * budget denial or a transport throw stops og:image for the feed —
  * the parsed items always survive, with or without an image. The
  * request count is honestly carried (each attempt charged exactly
  * what the transport reports). The returned item ORDER is unchanged
- * (feed order); only the FETCH order is oldest-first.
+ * (feed order); only the FETCH order is newest-first.
  */
 async function resolveOgImages(input: {
   readonly items: readonly ParsedFeedItem[];
@@ -136,7 +144,7 @@ async function resolveOgImages(input: {
   let requestCount = input.requestCount;
   let attempts = 0;
   const items = [...input.items];
-  for (let index = items.length - 1; index >= 0; index -= 1) {
+  for (let index = 0; index < items.length; index += 1) {
     if (attempts >= OG_IMAGE_MAX_PER_FEED) break;
     const item = items[index]!;
     if (item.imageUrl !== null) continue;
