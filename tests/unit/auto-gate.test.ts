@@ -512,3 +512,93 @@ describe('auto-gate ag2 — the substance depth, the verdict, the topic (ADR-008
     }
   });
 });
+
+describe('auto-gate ag2 — SHORT NEWS (ADR-0092 §2)', () => {
+  /**
+   * A short-news summary: 2 sentences, ~29 words (≥1 sentence, ≥15
+   * words, <100 words). Real news, too thin for the 100-word main
+   * bar — the Dec 6 live case (3 drafts refused for
+   * insufficient_summary on ~100-char excerpts). The word count is
+   * pinned so a drift here fails loud.
+   */
+  const SHORT_SUMMARY =
+    'بازی تازهٔ استودیوی مستقل برای پلی‌استیشن ۵ و ایکس‌باکس معرفی شد و قرار است به‌زودی منتشر شود. ' +
+    'سازندگان می‌گویند این بازی تجربه‌ای کوتاه و تازه برای بازیکنان خواهد بود.';
+
+  it('the short-summary fixture pins: 2 sentences, 29 words', () => {
+    expect(countSummarySentences(SHORT_SUMMARY)).toBe(2);
+    expect(countSummaryWords(SHORT_SUMMARY)).toBe(29);
+  });
+
+  it('a 1-claim grounded draft with a real brief is eligible_short, not insufficient_claims (the Dec 6 case)', () => {
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims(ONE_GROUNDED_CLAIM, cleanReport(1), { summaryFa: SHORT_SUMMARY }),
+    );
+    expect(verdict.kind).toBe('eligible_short');
+    if (verdict.kind === 'eligible_short') {
+      expect(verdict.claimCount).toBe(1);
+    }
+  });
+
+  it('a 3-claim grounded draft with a brief body is eligible_short, not insufficient_summary', () => {
+    const threeClaims = [
+      GROUNDED_CLAIM_A,
+      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
+      { text: 'ادعای سوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-2'] },
+    ];
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims(threeClaims, cleanReport(3), { summaryFa: SHORT_SUMMARY }),
+    );
+    expect(verdict.kind).toBe('eligible_short');
+  });
+
+  it('a fragment is NOT short news: a 3-claim draft with a <15-word body still goes to human review (insufficient_summary)', () => {
+    const threeClaims = [
+      GROUNDED_CLAIM_A,
+      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
+      { text: 'ادعای سوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-2'] },
+    ];
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims(threeClaims, cleanReport(3), {
+        summaryFa: 'خلاصهٔ تک‌جمله‌ای آزمون گیت.',
+      }),
+    );
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('insufficient_summary');
+    }
+  });
+
+  it('a long body is NOT short news: a 1-claim draft with a 113-word body stays insufficient_claims', () => {
+    // The default LONG_SUMMARY (113 words) with 1 claim: a thin main
+    // post with a padded body, not a brief.
+    const verdict = evaluateAutoPublishGate(docWithClaims(ONE_GROUNDED_CLAIM, cleanReport(1)));
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('insufficient_claims');
+    }
+  });
+
+  it('short news is never off-topic: a discount brief is still a POLICY rejection', () => {
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims(ONE_GROUNDED_CLAIM, cleanReport(1), {
+        headlineFa: 'توستر تازه با ۵۰٪ تخفیف',
+        summaryFa: SHORT_SUMMARY,
+      }),
+    );
+    expect(verdict.kind).toBe('requires_review');
+    if (verdict.kind === 'requires_review') {
+      expect(verdict.reason).toBe('off_topic_discount');
+    }
+  });
+
+  it('short news needs NO verdict: a brief without one is still eligible_short', () => {
+    const verdict = evaluateAutoPublishGate(
+      docWithClaims(ONE_GROUNDED_CLAIM, cleanReport(1), {
+        summaryFa: SHORT_SUMMARY,
+        verdict: undefined,
+      }),
+    );
+    expect(verdict.kind).toBe('eligible_short');
+  });
+});

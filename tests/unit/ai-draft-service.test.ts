@@ -318,21 +318,23 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
     expect(geminiPort.calls).toHaveLength(0);
   });
 
-  it('eligible Gemini fallback runs after transient CF failures', async () => {
+  it('ADR-0092: eligible Gemini NEVER drafts — transient CF failures defer, no fallback', async () => {
+    // Workers AI drafts, Gemini edits (owner order 2026-12-06). Even
+    // with Gemini configured AND eligible, it is not a draft
+    // candidate: after both Workers AI candidates fail transiently the
+    // draft defers with provider_unavailable and ZERO Gemini calls.
     cfPort.setOutcomes([{ kind: 'transient' }, { kind: 'transient' }]);
     geminiPort.setOutcomes([{ kind: 'ok', rawText: VALID_DRAFT_JSON }]);
     const outcome = await buildService(
       { geminiEnabled: true, geminiApiKeyPresent: true },
       { 'workers-ai': true, 'workers-ai-backup': true, gemini: true },
     ).generateNewsDraft(VALID_REQUEST);
-    expect(outcome.kind).toBe('draft');
-    expect(geminiPort.calls).toHaveLength(1);
-    expect(geminiPort.calls[0]?.modelId).toBe('gemini-3.5-flash-lite');
-    if (outcome.kind === 'draft') {
+    expect(outcome).toMatchObject({ kind: 'deferred', reason: 'provider_unavailable' });
+    expect(geminiPort.calls).toHaveLength(0);
+    if (outcome.kind === 'deferred') {
       expect(outcome.attempts.map((attempt) => attempt.provider)).toEqual([
         'workers-ai',
         'workers-ai',
-        'gemini',
       ]);
     }
   });
@@ -348,23 +350,25 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
       // ineligible case must be injected, not assumed.
       { 'workers-ai': true, 'workers-ai-backup': true, gemini: false },
     ).generateNewsDraft(VALID_REQUEST);
-    // Explicitly-ineligible Gemini stays OFF.
+    // ADR-0092: Gemini is not a draft candidate at all, so its
+    // eligibility never explains the outcome — the Workers AI
+    // failures defer with provider_unavailable, Gemini stays OFF.
     expect(geminiPort.calls).toHaveLength(0);
-    expect(outcome).toMatchObject({ kind: 'deferred', reason: 'eligibility_unverified' });
+    expect(outcome).toMatchObject({ kind: 'deferred', reason: 'provider_unavailable' });
   });
 
-  it('PARTIAL eligibility (the versioned default) lets the gated Gemini fallback run', async () => {
+  it('PARTIAL eligibility (the versioned default) does NOT let Gemini draft', async () => {
     cfPort.setOutcomes([{ kind: 'transient' }, { kind: 'transient' }]);
     geminiPort.setOutcomes([{ kind: 'ok', rawText: VALID_DRAFT_JSON }]);
     // No explicit eligibility: the default comes from ai-policy-v2.2.2
-    // (ADR-0067 — Gemini PARTIAL), so the flagged fallback is attempted.
+    // (ADR-0067 — Gemini PARTIAL). ADR-0092: even an eligible Gemini
+    // never drafts — Workers AI failures defer, Gemini stays OFF.
     const outcome = await buildService({
       geminiEnabled: true,
       geminiApiKeyPresent: true,
     }).generateNewsDraft(VALID_REQUEST);
-    expect(outcome.kind).toBe('draft');
-    expect(geminiPort.calls).toHaveLength(1);
-    expect(geminiPort.calls[0]?.modelId).toBe('gemini-3.5-flash-lite');
+    expect(outcome).toMatchObject({ kind: 'deferred', reason: 'provider_unavailable' });
+    expect(geminiPort.calls).toHaveLength(0);
   });
 
   it('a provider safety refusal is TERMINAL — no model or provider hopping', async () => {
@@ -440,6 +444,9 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
   });
 
   it('the attempt cap holds at 3 across the full ladder', async () => {
+    // ADR-0092: the draft ladder is Workers-AI-only (gemma + qwen —
+    // Gemini never drafts), so the full ladder is 2 candidates and the
+    // cap (3) is never reached; the ladder exhausts after both fail.
     cfPort.setOutcomes([{ kind: 'transient' }, { kind: 'transient' }]);
     geminiPort.setOutcomes([{ kind: 'transient' }]);
     const outcome = await buildService(
@@ -448,19 +455,25 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
     ).generateNewsDraft(VALID_REQUEST);
     expect(outcome.kind).toBe('deferred');
     if (outcome.kind === 'deferred') {
-      expect(outcome.attempts).toHaveLength(3);
+      expect(outcome.attempts).toHaveLength(2);
       expect(outcome.reason).toBe('provider_unavailable');
     }
+    expect(geminiPort.calls).toHaveLength(0);
   });
 
   it('auth failures are distinct, stop the provider, and surface provider_auth_failed', async () => {
+    // ADR-0092: Gemini never drafts, so the auth-failure case is a
+    // Workers AI auth failure — it stops the provider and surfaces
+    // provider_auth_failed, with ZERO Gemini calls.
+    cfPort.setOutcomes([{ kind: 'auth_failed' }]);
     geminiPort.setOutcomes([{ kind: 'auth_failed' }]);
     const outcome = await buildService(
-      { workersAiBindingPresent: false, geminiEnabled: true, geminiApiKeyPresent: true },
-      { 'workers-ai': false, 'workers-ai-backup': false, gemini: true },
+      { geminiEnabled: true, geminiApiKeyPresent: true },
+      { 'workers-ai': true, 'workers-ai-backup': true, gemini: true },
     ).generateNewsDraft(VALID_REQUEST);
     expect(outcome).toMatchObject({ kind: 'deferred', reason: 'provider_auth_failed' });
-    expect(geminiPort.calls).toHaveLength(1);
+    expect(cfPort.calls).toHaveLength(1);
+    expect(geminiPort.calls).toHaveLength(0);
   });
 
   it('missing binding fails closed with binding_missing and zero calls', async () => {

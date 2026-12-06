@@ -350,8 +350,14 @@ describe('AI draft service — circuit breaker across invocations', () => {
     expect(outcome).toEqual({ kind: 'deferred', reason: 'circuit_open', attempts: [] });
   });
 
-  it('ADR-0091: an open Workers AI breaker falls back to Gemini instead of stalling', async () => {
-    // Service with BOTH providers: Workers AI (primary) + Gemini.
+  it('ADR-0092: an open Workers AI breaker defers with circuit_open — Gemini is NEVER a draft fallback', async () => {
+    // Service with BOTH providers configured: Workers AI (primary) +
+    // Gemini. ADR-0092 (owner order 2026-12-06) REVERSES ADR-0091:
+    // Workers AI drafts, Gemini edits — Gemini is never a draft
+    // fallback, so an open Workers AI breaker ends the draft with
+    // typed `circuit_open` and ZERO calls to any provider. The job
+    // retries (recoverable); the fix for the stall is the stale
+    // breaker reset + the v2.4 live trial, not a fallback.
     const geminiPort = createFakePort('gemini');
     const dualService = () =>
       createAiDraftService({
@@ -368,25 +374,25 @@ describe('AI draft service — circuit breaker across invocations', () => {
     }
     expect(readBreakerRow(executor)).toMatchObject({ state: 'open' });
 
-    // Gemini succeeds: the draft is created despite the open breaker,
-    // with ZERO Workers AI calls in this invocation.
+    // Gemini is configured and eligible, but it is NOT a draft
+    // candidate: the draft defers, with ZERO calls to either provider.
     geminiPort.setOutcomes([{ kind: 'ok', rawText: VALID_DRAFT_JSON }]);
     const cfCallsBefore = cfPort.calls.length;
     const outcome = await dualService().generateNewsDraft(VALID_REQUEST);
-    expect(outcome.kind).toBe('draft');
+    expect(outcome).toEqual({ kind: 'deferred', reason: 'circuit_open', attempts: [] });
     expect(cfPort.calls).toHaveLength(cfCallsBefore);
-    expect(geminiPort.calls).toHaveLength(1);
-    // The Gemini success does NOT close the Workers AI breaker.
+    expect(geminiPort.calls).toHaveLength(0);
+    // The deferral does NOT close the Workers AI breaker.
     expect(readBreakerRow(executor)).toMatchObject({ state: 'open' });
   });
 
-  it('ADR-0091: with no other candidate the open breaker still returns circuit_open', async () => {
+  it('ADR-0092: the open breaker returns circuit_open for the single-provider service too', async () => {
     for (let i = 0; i < 3; i += 1) {
       await failingInvocation();
     }
     expect(readBreakerRow(executor)).toMatchObject({ state: 'open' });
-    // The single-provider service has no Gemini candidate, so the
-    // fallback has nothing to fall back to.
+    // No Gemini candidate exists for drafting at all (ADR-0092), so
+    // the open breaker always defers with circuit_open.
     const outcome = await buildService().generateNewsDraft(VALID_REQUEST);
     expect(outcome).toEqual({ kind: 'deferred', reason: 'circuit_open', attempts: [] });
   });

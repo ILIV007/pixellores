@@ -138,13 +138,14 @@ describe('R1.22 — migration 0006: editorial→post provenance (schema 5 → 6)
       '0012_ai_image_provenance',
       '0013_bridge_gate_progress',
       '0014_dlq_resurrection',
+      '0015_gate_outcome_eligible_short',
     ]);
-    expect(full.finalVersion).toBe(14);
-    expect(await appliedSchemaVersion()).toBe(14);
+    expect(full.finalVersion).toBe(15);
+    expect(await appliedSchemaVersion()).toBe(15);
     const fullIdRow = await executor.first<{ value: string }>({
       sql: `SELECT value FROM schema_metadata WHERE key = 'migration_id'`,
     });
-    expect(fullIdRow?.value).toBe('0014_dlq_resurrection');
+    expect(fullIdRow?.value).toBe('0015_gate_outcome_eligible_short');
   });
 
   it('preserves every legacy captured row byte-identically with NULL editorial provenance', async () => {
@@ -243,6 +244,6 @@ describe('R1.22 — migration 0006: editorial→post provenance (schema 5 → 6)
     await applyMigrations(db);
     const rerun = await applyMigrations(db);
     expect(rerun.applied).toEqual([]);
-    expect(rerun.finalVersion).toBe(14);
+    expect(rerun.finalVersion).toBe(15);
   });
 });

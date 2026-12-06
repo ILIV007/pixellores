@@ -114,16 +114,17 @@ describe('migration 0002 — populated schema-v1 database upgrades to schema v2'
       '0012_ai_image_provenance',
       '0013_bridge_gate_progress',
       '0014_dlq_resurrection',
+      '0015_gate_outcome_eligible_short',
     ]);
-    expect(result.finalVersion).toBe(14);
-    expect(await appliedSchemaVersion()).toBe(14);
+    expect(result.finalVersion).toBe(15);
+    expect(await appliedSchemaVersion()).toBe(15);
 
     const metadata = await db
       .prepare(`SELECT key, value FROM schema_metadata ORDER BY key`)
       .all<{ key: string; value: string }>();
     const byKey = new Map(metadata.results.map((row) => [row.key, row.value]));
-    expect(byKey.get('schema_version')).toBe('14');
-    expect(byKey.get('migration_id')).toBe('0014_dlq_resurrection');
+    expect(byKey.get('schema_version')).toBe('15');
+    expect(byKey.get('migration_id')).toBe('0015_gate_outcome_eligible_short');
     expect(byKey.get('applied_at')).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     // The UPDATE statements did not duplicate metadata rows.
     expect(metadata.results).toHaveLength(3);
@@ -199,10 +200,10 @@ describe('migration 0002 — populated schema-v1 database upgrades to schema v2'
     await applyMigrations(db);
     const again = await applyMigrations(db);
 
-    expect(again.observedVersion).toBe(14);
+    expect(again.observedVersion).toBe(15);
     expect(again.applied).toEqual([]);
-    expect(again.finalVersion).toBe(14);
-    expect(await appliedSchemaVersion()).toBe(14);
+    expect(again.finalVersion).toBe(15);
+    expect(await appliedSchemaVersion()).toBe(15);
 
     // No duplicate rows anywhere: legacy rows are exactly the three seeded.
     const updates = await db

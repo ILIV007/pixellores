@@ -260,6 +260,30 @@ describe('shared ladder builder (ai-policy-v2.3)', () => {
     ]);
   });
 
+  it('ADR-0092: geminiAllowed false excludes Gemini even when every other Gemini gate is on', () => {
+    // The draft service sets geminiAllowed: false (Workers AI drafts,
+    // Gemini edits). Omitted = allowed (the rewrite service / editor
+    // keeps Gemini). The exclusion is caller policy, not eligibility —
+    // so geminiSkippedIneligible stays false.
+    const ladder = buildAiCandidateLadder({
+      workersAiPrimaryPresent: true,
+      failoverEnabled: true,
+      backupPortPresent: true,
+      geminiEnabled: true,
+      geminiKeyPresent: true,
+      geminiPortPresent: true,
+      geminiEligible: true,
+      geminiAllowed: false,
+    });
+    expect(ladder.candidates.map((candidate) => candidate.provider)).toEqual([
+      'workers-ai',
+      'workers-ai',
+      'workers-ai-backup',
+      'workers-ai-backup',
+    ]);
+    expect(ladder.geminiSkippedIneligible).toBe(false);
+  });
+
   it('the BACKUP is absent unless BOTH the kill switch AND the wired port are present (fail-closed conjunction)', () => {
     const both = buildAiCandidateLadder({
       workersAiPrimaryPresent: true,

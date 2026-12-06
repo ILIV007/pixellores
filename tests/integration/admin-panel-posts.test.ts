@@ -165,7 +165,7 @@ describe('slice 6 — the admin panel posts screen over REAL D1', () => {
     expect(buttonLabels(screen.buttons)).toContain('📌 Auto-pin P0: OFF');
   });
 
-  it('the main screen carries Content (Posts lives under it — no pin line on main)', async () => {
+  it('the main screen carries Approve (Posts lives under it — no pin line on main)', async () => {
     const panel = buildPanel(true);
     const main = await panel.main({
       telegramUserId: OWNER_ID,
@@ -173,8 +173,10 @@ describe('slice 6 — the admin panel posts screen over REAL D1', () => {
       uiLanguage: 'en',
     });
     expect(main.text).not.toContain('Pinned:');
-    expect(buttonLabels(main.buttons)).toContain('📝 Content');
-    // Content (drafts) is the hub that carries Posts.
+    // ADR-0092 §6 — the daily-operations hub: Approve (drafts) replaces
+    // the Phase 62 Content hub on the main menu.
+    expect(buttonLabels(main.buttons)).toContain('✅ Approve');
+    // Approve (drafts) is the hub that carries Posts.
     const drafts = await panel.screen({
       telegramUserId: OWNER_ID,
       role: 'owner',

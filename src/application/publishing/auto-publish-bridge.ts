@@ -23,11 +23,13 @@
  *    date already past — is RETIRED (a `quality_rejections` row + the
  *    draft leaves `ready` for `rejected`), never bridged, never
  *    deferred. A draft with no reference items skips the check.
- *  - THE GATE VERDICT: only an `eligible_auto` verdict reaches the
- *    transition. A `requires_review` verdict (a claim the fact-guard
- *    could not ground) or a `refused` verdict (no measurable basis)
- *    leaves the draft exactly `ready` — the human review path stays,
- *    and nothing is enqueued.
+ *  - THE GATE VERDICT: only an `eligible_auto` or `eligible_short`
+ *    verdict reaches the transition (ADR-0092 §2: short news is a
+ *    legitimate compact format, not a thin main post). A
+ *    `requires_review` verdict (a claim the fact-guard could not
+ *    ground) or a `refused` verdict (no measurable basis) leaves the
+ *    draft exactly `ready` — the human review path stays, and nothing
+ *    is enqueued.
  *  - ELIGIBILITY IS NOT ACTIVATION: the fenced transition takes the
  *    bridge's own enablement (the mode check above) AND the eligible
  *    verdict — either one missing refuses with ZERO writes (the
@@ -277,7 +279,7 @@ async function recordGateEvaluationQuietly(
     readonly logger?: Logger;
   },
   draftId: string,
-  outcome: 'eligible_auto' | 'requires_review' | 'refused',
+  outcome: 'eligible_auto' | 'eligible_short' | 'requires_review' | 'refused',
   failureReason: string | null,
 ): Promise<void> {
   try {
@@ -659,8 +661,16 @@ export async function bridgeReadyDrafts(input: {
     }
     // The gate passed — record the eligible verdict (resetting the
     // consecutive-failure count) BEFORE the lane/cap deferrals: the
-    // verdict is final whatever the lane and cap decide.
-    await recordGateEvaluationQuietly(input, draft.id, 'eligible_auto', null);
+    // verdict is final whatever the lane and cap decide. ADR-0092 §2:
+    // a short-news verdict records distinctly (`eligible_short`) but
+    // rides the SAME rewrite + publish path — Gemini Soul still
+    // rewrites it, and the photo rule still applies at send.
+    await recordGateEvaluationQuietly(
+      input,
+      draft.id,
+      verdict.kind === 'eligible_short' ? 'eligible_short' : 'eligible_auto',
+      null,
+    );
     // ADR-0086 §4 (owner order (i)) — the rewrite seam runs AFTER the
     // gate passes: Gemini Soul rewrites ONLY gate-approved drafts, and
     // Soul is the LAST step before publish. A `rewrite.status =

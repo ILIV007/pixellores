@@ -59,8 +59,43 @@ export const DLQ_RESCAN_LIMIT = 25;
  * this constant follows it (a follow-up could read the live cap; the
  * cap-binding lives in the scheduler's store and this pass deliberately
  * does not couple to it).
+ *
+ * ADR-0092 §1 (Phase 63): the allowance is SPLIT into two independent
+ * shares — see `splitDraftAllowance`. The Dec 6 live stall: the DLQ
+ * resurrection resurrected 10 jobs (3 thin drafts refused, 7
+ * dead-lettered again) and consumed the WHOLE shared allowance, so
+ * the drain was skipped and 9 fresh items (4 gematsu + 2 Fortnite)
+ * got no draft job at all. Recovery must never starve fresh news.
  */
 export const DAILY_DRAFT_ALLOWANCE = 10;
+
+/**
+ * ADR-0092 §3 — the draft-allowance margin over the publish cap: the
+ * allowance funds the cap's posts PLUS the drafts the gate rejects
+ * (thin/off-topic) before one publishes. The cron derives the live
+ * allowance as `effectiveCap + DAILY_DRAFT_ALLOWANCE_MARGIN`, so an
+ * AUTO cap of 12 funds 16 draft attempts (the old fixed 6 + 4 = 10
+ * is the same rule, unchanged).
+ */
+export const DAILY_DRAFT_ALLOWANCE_MARGIN = 4;
+
+/**
+ * ADR-0092 §1 — the allowance split. Fresh items (the drain) take the
+ * larger share (ceil) because they are the channel's news; recovery
+ * (the DLQ) takes the smaller share (floor) because it re-tries
+ * already-failed items. The two shares are INDEPENDENT: a resurrection
+ * can never spend the drain's share, and a drain burst can never spend
+ * the resurrection's. With the default allowance 10: drain 5,
+ * resurrection 5. The split is pure (testable) — the headroom applies
+ * it to today's counts.
+ */
+export function splitDraftAllowance(allowance: number): {
+  readonly drainShare: number;
+  readonly resurrectionShare: number;
+} {
+  const total = Math.max(0, Math.floor(allowance));
+  return { drainShare: Math.ceil(total / 2), resurrectionShare: Math.floor(total / 2) };
+}
 
 /**
  * Pipeline-latency margin (ADR-0088 amendment 2026-12-05, PR #61): the
@@ -104,9 +139,11 @@ export interface ResurrectDeadLettersReport {
   /** Posts already published today (the allowance's context). */
   readonly publishedToday: number;
   /**
-   * Allowance left AFTER this pass (the drain's limit input — the cron
-   * reads this, never the pre-pass headroom, so the two steps can never
-   * double-spend the day).
+   * Allowance left AFTER this pass — the DRAIN's remaining share
+   * (ADR-0092 §1: the resurrection spends only its own share, so this
+   * is the drain share, unchanged by how many rows were resurrected).
+   * The cron reads this, never the pre-pass headroom, so the two steps
+   * can never double-spend the day.
    */
   readonly allowanceRemainingAfter: number;
 }
@@ -115,10 +152,19 @@ export interface ResurrectDeadLettersReport {
  * The shared daily headroom, computed ONCE per cron tick and handed to
  * BOTH the resurrection pass and the drain (ADR-0088 §3): one allowance
  * for the whole day, never double-spent.
+ *
+ * ADR-0092 §1: the allowance is SPLIT (see `splitDraftAllowance`) —
+ * the drain and the resurrection each have their OWN remaining share,
+ * so recovery can never starve fresh news (the Dec 6 stall). The
+ * `allowanceRemaining` total is kept for logging only.
  */
 export interface DailyDraftHeadroom {
-  /** Drafts still allowed today (allowance − created − resurrected). */
+  /** Drafts still allowed today in total (allowance − created − resurrected). */
   readonly allowanceRemaining: number;
+  /** Fresh-item drafts still allowed today (drain share − created today). */
+  readonly drainAllowanceRemaining: number;
+  /** Recovery drafts still allowed today (resurrection share − resurrected today). */
+  readonly resurrectionAllowanceRemaining: number;
   /** Workers AI effective headroom (cap − reserve − used today). */
   readonly workersAiHeadroom: number;
   /** Posts already published today. */
@@ -128,6 +174,12 @@ export interface DailyDraftHeadroom {
 export async function computeDailyDraftHeadroom(input: {
   readonly executor: DbExecutor;
   readonly nowMs: number;
+  /**
+   * The daily draft allowance (ADR-0092 §3: the AUTO cap's effective
+   * cap + 4). Defaults to DAILY_DRAFT_ALLOWANCE (10) — the fixed-cap-6
+   * value. The cron passes the live value; tests omit it.
+   */
+  readonly allowance?: number;
 }): Promise<DailyDraftHeadroom> {
   const dayStartMs = tehranDayStartMs(input.nowMs);
   const [createdToday, resurrectedToday, workersAiUsed, published] = await Promise.all([
@@ -140,12 +192,22 @@ export async function computeDailyDraftHeadroom(input: {
       limit: 16,
     }),
   ]);
-  const allowanceRemaining = Math.max(0, DAILY_DRAFT_ALLOWANCE - createdToday - resurrectedToday);
+  const allowance = input.allowance ?? DAILY_DRAFT_ALLOWANCE;
+  const shares = splitDraftAllowance(allowance);
+  const allowanceRemaining = Math.max(0, allowance - createdToday - resurrectedToday);
+  const drainAllowanceRemaining = Math.max(0, shares.drainShare - createdToday);
+  const resurrectionAllowanceRemaining = Math.max(0, shares.resurrectionShare - resurrectedToday);
   const workersAiHeadroom = Math.max(
     0,
     AI_DAILY_REQUEST_ATTEMPT_CAPS['workers-ai'] - AI_BUDGET_PRESSURE_RESERVE_UNITS - workersAiUsed,
   );
-  return { allowanceRemaining, workersAiHeadroom, publishedToday: published.length };
+  return {
+    allowanceRemaining,
+    drainAllowanceRemaining,
+    resurrectionAllowanceRemaining,
+    workersAiHeadroom,
+    publishedToday: published.length,
+  };
 }
 
 export async function resurrectDeadLetters(input: {
@@ -181,14 +243,18 @@ export async function resurrectDeadLetters(input: {
     skippedAllowance: 0,
     skippedBudget: 0,
     publishedToday: input.headroom.publishedToday,
-    allowanceRemainingAfter: input.headroom.allowanceRemaining,
+    // ADR-0092 §1: the drain's share — the resurrection never spends it.
+    allowanceRemainingAfter: input.headroom.drainAllowanceRemaining,
   };
-  if (perPass === 0 || input.headroom.allowanceRemaining <= 0) {
+  if (perPass === 0 || input.headroom.resurrectionAllowanceRemaining <= 0) {
     // ADR-0088 amendment: the skip was SILENT on the first live day
     // (2026-12-05 — allowance zeroed by 29 pre-cap dead-lettered jobs,
     // no log line anywhere). Warn so a frozen pass is visible.
+    // ADR-0092 §1: this now reports the RESURRECTION share — the drain
+    // keeps its own share even when recovery is exhausted.
     input.logger?.warn('editorial.dlq_skipped_allowance', {
-      allowanceRemaining: input.headroom.allowanceRemaining,
+      resurrectionAllowanceRemaining: input.headroom.resurrectionAllowanceRemaining,
+      drainAllowanceRemaining: input.headroom.drainAllowanceRemaining,
       publishedToday: input.headroom.publishedToday,
     });
     return report;
@@ -238,7 +304,8 @@ export async function resurrectDeadLetters(input: {
   }
 
   // ---- Stage 3 — top-selection (tier desc, oldest first, cap 2/source).
-  const take = Math.min(perPass, input.headroom.allowanceRemaining);
+  // ADR-0092 §1: the take is bounded by the RESURRECTION share only.
+  const take = Math.min(perPass, input.headroom.resurrectionAllowanceRemaining);
   const rowByKey = new Map(rows.map((row) => [row.job_id, row]));
   const selected = selectTopCandidates({
     candidates: funnel.kept.map((c) => ({
@@ -273,7 +340,10 @@ export async function resurrectDeadLetters(input: {
   });
   report.resurrected = resurrected;
   report.skippedAllowance = Math.max(0, selected.length - resurrected);
-  report.allowanceRemainingAfter = Math.max(0, input.headroom.allowanceRemaining - resurrected);
+  // ADR-0092 §1: the drain's share is untouched by the resurrection —
+  // the cron's drain limit reads this, so fresh items always keep
+  // their reserved share even when recovery spent its own.
+  report.allowanceRemainingAfter = input.headroom.drainAllowanceRemaining;
   input.logger?.info('editorial.dlq_resurrected', {
     scanned: report.scanned,
     droppedDeal: report.droppedDeal,

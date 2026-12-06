@@ -16,6 +16,7 @@ import { parseMenuArgument } from '../../src/admin/panel-command';
 import { createAdminPanelService } from '../../src/application/admin-panel/admin-panel-service';
 import {
   checkPublishGate,
+  readAutoPostEnabled,
   readPublishingSettings,
   readTodayCounts,
   recordOwnerPublication,
@@ -25,14 +26,17 @@ import {
   triggerEventOnP0,
 } from '../../src/adapters/db/publishing-settings-store';
 import {
+  AUTO_CAP_FLOOR,
   DEFAULT_DAILY_CAP,
   canChangePublishingSettings,
+  computeAutoCap,
   effectiveDailyCap,
   evaluatePublishGate,
   minGapMinutes,
   nextTehranDate,
   resolveEventState,
   tehranDateOf,
+  type DailyCapRecord,
 } from '../../src/domain/publishing/publishing-settings';
 import { createAdminPostService } from '../../src/application/admin-post/admin-post-service';
 import { findOpenCaptureSession } from '../../src/adapters/db/admin-post-store';
@@ -107,6 +111,12 @@ function createCapturingBotApi(): {
     },
     async answerCallbackQuery(input) {
       answers.push(input.text ?? '');
+    },
+    async setChatMenuButton() {
+      return true;
+    },
+    async getChatMenuButton() {
+      return null;
     },
   };
   return { client, sends, edits, answers };
@@ -213,15 +223,56 @@ describe('the publishing-settings domain (pure)', () => {
   });
 
   it('keeps today’s cap on the day of the change, applies the new one tomorrow', () => {
-    const record = { cap: 15, previousCap: 15, changedTehranDate: '' };
+    const record: DailyCapRecord = {
+      cap: 15,
+      previousCap: 15,
+      changedTehranDate: '',
+      auto: false,
+      autoCap: AUTO_CAP_FLOOR,
+      autoCapDate: '',
+    };
     expect(effectiveDailyCap(record, TODAY_TEHRAN)).toBe(15);
     const changed = {
       cap: 12,
       previousCap: effectiveDailyCap(record, TODAY_TEHRAN),
       changedTehranDate: TODAY_TEHRAN,
+      auto: false,
+      autoCap: AUTO_CAP_FLOOR,
+      autoCapDate: '',
     };
     expect(effectiveDailyCap(changed, TODAY_TEHRAN)).toBe(15);
     expect(effectiveDailyCap(changed, TOMORROW_TEHRAN)).toBe(12);
+  });
+
+  it('ADR-0092 §3 — AUTO cap: the stored autoCap binds today, the fixed cap is the fallback before the cron computes it', () => {
+    const autoToday: DailyCapRecord = {
+      cap: 6,
+      previousCap: 6,
+      changedTehranDate: '',
+      auto: true,
+      autoCap: 10,
+      autoCapDate: TODAY_TEHRAN,
+    };
+    expect(effectiveDailyCap(autoToday, TODAY_TEHRAN)).toBe(10);
+    expect(effectiveDailyCap(autoToday, TOMORROW_TEHRAN)).toBe(6);
+    const autoNotYetComputed: DailyCapRecord = {
+      cap: 6,
+      previousCap: 6,
+      changedTehranDate: '',
+      auto: true,
+      autoCap: AUTO_CAP_FLOOR,
+      autoCapDate: '',
+    };
+    expect(effectiveDailyCap(autoNotYetComputed, TODAY_TEHRAN)).toBe(6);
+  });
+
+  it('ADR-0092 §3 — computeAutoCap clamps the fresh-news count to [6, 12]', () => {
+    expect(computeAutoCap(0)).toBe(6);
+    expect(computeAutoCap(3)).toBe(6);
+    expect(computeAutoCap(6)).toBe(6);
+    expect(computeAutoCap(9)).toBe(9);
+    expect(computeAutoCap(12)).toBe(12);
+    expect(computeAutoCap(50)).toBe(12);
   });
 
   it('only owner and chief_editor may change publishing settings', () => {
@@ -375,10 +426,11 @@ describe('the /menu screens over the real ingress', () => {
     // when active); Channel Edit is a status line, not a toggle.
     expect(main.text).not.toContain('Event is ON');
     expect(main.text).toContain('Channel Edit: always on — edits update the channel in place');
-    // Phase 62 grouped hub: bot toggle + Publishing/Content + AI/Settings
-    // + Status/Site + Refresh = 7 callback buttons for the owner
-    // (the Site Web App button carries no callback token).
-    expect(main.keyboardTokens).toHaveLength(7);
+    // ADR-0092 §6 — the main menu is DAILY OPERATIONS: Auto-post
+    // toggle + Approve/Manual + Cap/Force tick + Test AI/Site +
+    // Settings/Refresh = 8 callback buttons for the owner (the Site
+    // Web App button carries no callback token).
+    expect(main.keyboardTokens).toHaveLength(8);
   });
 
   it('the main screen carries rich blocks (heading + status blockquote + channel-edit line)', async () => {
@@ -500,9 +552,10 @@ describe('the /menu screens over the real ingress', () => {
     const bot = createCapturingBotApi();
     const harness = buildReviewHarness({ panelEnabled: true, botApi: bot.client });
     await harness.ingress.processUpdate(privateMessage(241, OWNER_ID, '/menu'));
-    // Phase 62 grouped hub: [bot] [Publishing Content] [AI Settings] …
-    // — Settings is the 5th callback button; Mode lives on the Settings screen.
-    const settingsToken = bot.sends[0]!.keyboardTokens[4]!;
+    // ADR-0092 §6 — daily-operations hub: [Auto-post] [Approve
+    // Manual] [Cap Force tick] [Test AI Site] [Settings Refresh] —
+    // Settings is the 7th callback button; Mode lives on the Settings screen.
+    const settingsToken = bot.sends[0]!.keyboardTokens[6]!;
     await harness.ingress.processUpdate(callbackUpdate(242, OWNER_ID, settingsToken.slice(2)));
     expect(bot.sends).toHaveLength(1);
     expect(bot.edits).toHaveLength(1);
@@ -522,7 +575,9 @@ describe('the /menu screens over the real ingress', () => {
     const bot = createCapturingBotApi();
     const harness = buildReviewHarness({ panelEnabled: true, botApi: bot.client });
     await harness.ingress.processUpdate(privateMessage(251, CHIEF_EDITOR_ID, '/menu cap'));
-    const capToken = bot.sends[0]!.keyboardTokens[0]!;
+    // ADR-0092 §3 — the cap screen leads with the AUTO button, then the
+    // presets [6, 12, 15, 18]; the first preset (6) is the 2nd token.
+    const capToken = bot.sends[0]!.keyboardTokens[1]!;
     await harness.ingress.processUpdate(callbackUpdate(252, CHIEF_EDITOR_ID, capToken.slice(2)));
     // First preset is 6 (ADR-0084: presets are [6, 12, 15, 18]); v2
     // answers the terse ✅ Saved toast (no cap-specific toast).
@@ -531,7 +586,7 @@ describe('the /menu screens over the real ingress', () => {
     expect(JSON.parse(capJson!).cap).toBe(6);
     // The editor's own cap screen mints editor-bound tokens; the click is denied.
     await harness.ingress.processUpdate(privateMessage(253, EDITOR_ID, '/menu cap'));
-    const editorToken = bot.sends[1]!.keyboardTokens[0]!;
+    const editorToken = bot.sends[1]!.keyboardTokens[1]!;
     await harness.ingress.processUpdate(callbackUpdate(254, EDITOR_ID, editorToken.slice(2)));
     expect(bot.answers).toEqual([
       ADMIN_PANEL_STRINGS.en.callbackSaved,
@@ -541,6 +596,53 @@ describe('the /menu screens over the real ingress', () => {
     expect((await auditRows()).filter((row) => row.action === 'settings.cap_changed')).toHaveLength(
       1,
     );
+  });
+
+  it('ADR-0092 §3 — the AUTO button switches the cap back to AUTO (from a fixed cap)', async () => {
+    await seedAdmin(CHIEF_EDITOR_ID, 'chief_editor');
+    const bot = createCapturingBotApi();
+    const harness = buildReviewHarness({ panelEnabled: true, botApi: bot.client });
+    // Start from a fixed cap (6): the AUTO button is the first token.
+    await harness.ingress.processUpdate(privateMessage(261, CHIEF_EDITOR_ID, '/menu cap'));
+    const presetToken = bot.sends[0]!.keyboardTokens[1]!;
+    await harness.ingress.processUpdate(callbackUpdate(262, CHIEF_EDITOR_ID, presetToken.slice(2)));
+    expect(JSON.parse((await settingsRow('publishing.daily_cap'))!).auto).toBe(false);
+    await harness.ingress.processUpdate(privateMessage(263, CHIEF_EDITOR_ID, '/menu cap'));
+    const autoToken = bot.sends[1]!.keyboardTokens[0]!;
+    await harness.ingress.processUpdate(callbackUpdate(264, CHIEF_EDITOR_ID, autoToken.slice(2)));
+    expect(bot.answers).toContain(ADMIN_PANEL_STRINGS.en.callbackCapAuto);
+    const capJson = await settingsRow('publishing.daily_cap');
+    expect(JSON.parse(capJson!).auto).toBe(true);
+    // The stored row uses snake_case keys (auto_cap), like the rest of
+    // the cap record.
+    expect(JSON.parse(capJson!).auto_cap).toBe(AUTO_CAP_FLOOR);
+    expect((await auditRows()).filter((row) => row.action === 'settings.cap_changed')).toHaveLength(
+      2,
+    );
+  });
+
+  it('ADR-0092 §7 — the Auto-post toggle flips only auto-posting, never the mode', async () => {
+    const bot = createCapturingBotApi();
+    const harness = buildReviewHarness({ panelEnabled: true, botApi: bot.client });
+    const executor = createDbExecutor(env.DB);
+    expect(await readAutoPostEnabled(executor)).toBe(true);
+    await harness.ingress.processUpdate(privateMessage(271, OWNER_ID, '/menu'));
+    // The Auto-post toggle is the first callback button.
+    const toggleToken = bot.sends[0]!.keyboardTokens[0]!;
+    await harness.ingress.processUpdate(callbackUpdate(272, OWNER_ID, toggleToken.slice(2)));
+    expect(bot.answers).toEqual([ADMIN_PANEL_STRINGS.en.callbackAutoPostOff]);
+    expect(await readAutoPostEnabled(executor)).toBe(false);
+    // The mode is untouched — the bot stays ON (AI-admin work continues).
+    expect((await readPublishingSettings(executor)).mode).toBe('auto');
+    // Toggle back on.
+    const toggleBack = bot.edits[0]!.keyboardTokens[0]!;
+    await harness.ingress.processUpdate(callbackUpdate(273, OWNER_ID, toggleBack.slice(2)));
+    expect(bot.answers).toEqual([
+      ADMIN_PANEL_STRINGS.en.callbackAutoPostOff,
+      ADMIN_PANEL_STRINGS.en.callbackAutoPostOn,
+    ]);
+    expect(await readAutoPostEnabled(executor)).toBe(true);
+    expect((await readPublishingSettings(executor)).mode).toBe('auto');
   });
 });
 
@@ -573,10 +675,14 @@ describe('the daily cap: next-day rule, D1 counter, Tehran-midnight reset, P0 by
       uiLanguage: 'en',
       screen: 'cap',
     });
-    expect(capScreen.text).toContain('Cap in force today: 15');
-    // First preset is 6 (ADR-0084: presets are [6, 12, 15, 18]).
+    // ADR-0092 §3 — the default is AUTO (no autoCap computed yet), so
+    // the screen leads with AUTO while today's count uses the 15 fallback.
+    expect(capScreen.text).toContain('Cap in force today: AUTO');
+    expect(capScreen.text).toContain('Published today: 0 of 15');
+    // First preset is 6 (ADR-0084: presets are [6, 12, 15, 18]) — it is
+    // the first button of the SECOND row (the AUTO button leads row 1).
     const token6 = (
-      capScreen.buttons![0]![0]! as { readonly callbackData: string }
+      capScreen.buttons![1]![0]! as { readonly callbackData: string }
     ).callbackData.slice(2);
     const changed = await panel.handleCallback({
       telegramUserId: OWNER_ID,

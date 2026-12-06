@@ -12,6 +12,7 @@ import migration0011 from '../../migrations/0011_autonomous_soul_stamp.sql?raw';
 import migration0012 from '../../migrations/0012_ai_image_provenance.sql?raw';
 import migration0013 from '../../migrations/0013_bridge_gate_progress.sql?raw';
 import migration0014 from '../../migrations/0014_dlq_resurrection.sql?raw';
+import migration0015 from '../../migrations/0015_gate_outcome_eligible_short.sql?raw';
 import migration0002Synthetic from '../fixtures/migration-0002-synthetic.sql?raw';
 
 /**
@@ -100,9 +101,13 @@ export interface MigrationDescriptor {
  *      bridge scan again, ON TOP of the AI image provenance)
  *   -> 0014_dlq_resurrection (v14, the ADR-0088 DLQ resurrection counters:
  *      jobs.resurrect_count + resurrected_at_ms)
+ *   -> 0015_gate_outcome_eligible_short (v15, the ADR-0092 §2 short-news
+ *      CHECK widening: `draft_gate_evaluations.last_outcome` admits
+ *      `eligible_short` alongside `eligible_auto` / `requires_review` /
+ *      `refused`, via the 0006 table-recreation precedent)
  * The order here is exactly the order real Wrangler applies the files
  * (lexical filename order, one atomic batch per file), so a database that
- * walked the whole chain reports schema 14 with ALL capabilities present.
+ * walked the whole chain reports schema 15 with ALL capabilities present.
  * All candidates remain LOCAL-ONLY until the owner separately authorizes
  * remote application.
  *
@@ -125,6 +130,7 @@ export const MIGRATIONS: readonly MigrationDescriptor[] = [
   { id: '0012_ai_image_provenance', version: 12, sql: migration0012 },
   { id: '0013_bridge_gate_progress', version: 13, sql: migration0013 },
   { id: '0014_dlq_resurrection', version: 14, sql: migration0014 },
+  { id: '0015_gate_outcome_eligible_short', version: 15, sql: migration0015 },
 ];
 
 /**

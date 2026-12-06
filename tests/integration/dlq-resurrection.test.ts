@@ -171,7 +171,10 @@ describe('DLQ resurrection on real D1 (ADR-0088)', () => {
     expect(report.droppedEntertainment).toBe(0);
     expect(report.selected).toBe(2);
     expect(report.resurrected).toBe(2);
-    expect(report.allowanceRemainingAfter).toBe(DAILY_DRAFT_ALLOWANCE - 2);
+    // ADR-0092 §1 — the allowance is SPLIT: allowanceRemainingAfter is
+    // the DRAIN share (ceil(10/2) = 5), unchanged by the 2 resurrections
+    // (they spend only the resurrection share).
+    expect(report.allowanceRemainingAfter).toBe(5);
 
     const top = await executor.first<{
       status: string;
@@ -250,7 +253,10 @@ describe('DLQ resurrection on real D1 (ADR-0088)', () => {
     expect(report.droppedDeal).toBe(1);
     expect(report.selected).toBe(3);
     expect(report.resurrected).toBe(3);
-    expect(report.allowanceRemainingAfter).toBe(DAILY_DRAFT_ALLOWANCE - 1 - 3);
+    // ADR-0092 §1 — the drain share is ceil(10/2) = 5 minus the 1 live
+    // job created today = 4; the 3 resurrections spend only the
+    // resurrection share, so the drain share is untouched by them.
+    expect(report.allowanceRemainingAfter).toBe(4);
   });
 
   it('never resurrects a row whose item aged out between scan and write', async () => {

@@ -104,6 +104,12 @@ function createCapturingBotApi(): {
     async answerCallbackQuery(input) {
       answers.push(input.text ?? '');
     },
+    async setChatMenuButton() {
+      return true;
+    },
+    async getChatMenuButton() {
+      return null;
+    },
     async sendMessageRich(input) {
       const id = record('sendMessageRich', input.chatId, input.content.text);
       return { messageId: id } as TelegramSentMessage;

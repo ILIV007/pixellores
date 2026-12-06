@@ -70,6 +70,7 @@ import {
 import {
   readPublishingSettings,
   readTodayCounts,
+  setAutoCap,
   setDailyCap,
   setEventMode,
   setPublishMode,
@@ -124,8 +125,10 @@ import type {
   TelegramRichTextClient,
 } from '../../adapters/telegram/bot-api-client';
 import {
+  AUTO_CAP_FLOOR,
   effectiveDailyCap,
   isPublishMode,
+  tehranDateOf,
   type PublishMode,
 } from '../../domain/publishing/publishing-settings';
 import type { ChannelPostRefType, RetentionRule } from '../../domain/publishing/post-management';
@@ -279,6 +282,8 @@ export interface SettingsData {
   readonly mode: PublishMode;
   readonly cap: number;
   readonly effectiveCap: number;
+  /** ADR-0092 §3 — true when the daily cap is AUTO (adapts to fresh news). */
+  readonly capAuto: boolean;
   readonly eventActive: boolean;
   readonly today: TodayCounts;
   readonly flags: WebPanelAiFlags;
@@ -1556,13 +1561,28 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       if (!roleHasPermission(input.role, 'settings.editorial')) {
         return { kind: 'denied' };
       }
+      const nowMs = clock.now();
+      // ADR-0092 §3 — the web panel accepts 'auto' (the default): the
+      // cap adapts to the day's fresh news (6–12). The autoCap for
+      // today starts at the floor; the cron refreshes it on the next tick.
+      if (input.cap === 'auto') {
+        const outcome = await setAutoCap(executor, {
+          autoCap: AUTO_CAP_FLOOR,
+          actorId: input.telegramUserId,
+          nowMs,
+        });
+        if (outcome.kind === 'applied') {
+          return { kind: 'applied', effectiveFrom: tehranDateOf(nowMs) };
+        }
+        return { kind: 'no_change', cap: AUTO_CAP_FLOOR };
+      }
       if (typeof input.cap !== 'number' || !Number.isInteger(input.cap)) {
         return { kind: 'invalid' };
       }
       const outcome = await setDailyCap(executor, {
         cap: input.cap,
         actorId: input.telegramUserId,
-        nowMs: clock.now(),
+        nowMs,
       });
       if (outcome.kind === 'applied') {
         return { kind: 'applied', effectiveFrom: outcome.effectiveFrom };
@@ -1604,6 +1624,7 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
         mode: settings.mode,
         cap: settings.cap.cap,
         effectiveCap: effectiveDailyCap(settings.cap, today.tehranDate),
+        capAuto: settings.cap.auto,
         eventActive: settings.event?.active ?? false,
         today,
         flags: aiFlags,

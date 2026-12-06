@@ -171,15 +171,17 @@ describe('ADR-0082 — bridge backfills a report_absent draft', () => {
       logger,
     });
     // The rebuild happened (reevaluated 1) — and the rebuilt report is
-    // grounded, so the gate then sends the draft to HUMAN REVIEW on
-    // substance (2 claims < the 3-claim floor), never to the outbox.
+    // grounded. ADR-0092 §2: the draft is 2 claims with a 25-word
+    // summary, so it now meets the SHORT-NEWS bar (15–99 words, ≥1
+    // grounded claim) and bridges as `eligible_short` instead of going
+    // to human review on substance (2 claims < the 3-claim floor).
     expect(first).toEqual({
       kind: 'bridged',
       scanned: 1,
-      approved: 0,
-      enqueued: 0,
+      approved: 1,
+      enqueued: 1,
       duplicates: 0,
-      requiresReview: 1,
+      requiresReview: 0,
       refused: 0,
       retiredStale: 0,
       reevaluated: 1,
@@ -191,7 +193,9 @@ describe('ADR-0082 — bridge backfills a report_absent draft', () => {
       rejectedOffTopic: 0,
       retiredGate: 0,
       rejected: 0,
-      enqueuedPublications: [],
+      enqueuedPublications: [
+        { publicationId: `pub:auto:${ENTRY.draftId}`, draftId: ENTRY.draftId },
+      ],
     });
 
     const stored = JSON.parse(await draftDocumentJson(executor)) as Record<string, unknown>;
@@ -217,9 +221,10 @@ describe('ADR-0082 — bridge backfills a report_absent draft', () => {
     expect(metadata['claimsRequiringReviewBefore']).toBe(0);
     expect(metadata['claimsRequiringReviewAfter']).toBe(0);
 
-    // Second pass: the report now exists, so the gate decides on it
-    // (requires_review on substance, no numbers finding) and the
-    // backfill never re-triggers — one attempt per draft, bounded.
+    // Second pass: the report now exists and the draft already bridged
+    // as short news on the first pass (ADR-0092 §2), so it is no longer
+    // `ready` — the bridge scans 0 drafts and the backfill never
+    // re-triggers (one attempt per draft, bounded).
     const second = await bridgeReadyDrafts({
       executor,
       destination: DESTINATION,
@@ -229,8 +234,9 @@ describe('ADR-0082 — bridge backfills a report_absent draft', () => {
     });
     expect(second.kind).toBe('bridged');
     if (second.kind === 'bridged') {
+      expect(second.scanned).toBe(0);
       expect(second.reevaluated).toBe(0);
-      expect(second.requiresReview).toBe(1);
+      expect(second.requiresReview).toBe(0);
     }
     const auditsAfter = await executor.query<{ target_id: string }>({
       sql: `SELECT target_id FROM audit_events WHERE action = 'fact_guard_reevaluated'`,

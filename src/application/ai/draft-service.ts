@@ -269,7 +269,6 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
     const authFailedProviders = new Set<AiProvider>();
     let providerCalls = 0;
     let knownRetryAfterMs = 0;
-    let geminiSkippedIneligible = false;
     let sawHardQuotaDenial = false;
     let sawReservePressure = false;
 
@@ -301,10 +300,13 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
 
     // ---- Candidate ladder (the SHARED versioned-policy builder,
     // ai-policy-v2.3): Workers AI primary → Workers AI alternate →
-    // Workers AI BACKUP primary → Workers AI BACKUP alternate →
-    // (conditional) Gemini. The backup candidates gate on BOTH the
-    // operator kill switch AND the wired REST port (fail-closed). Pure
-    // and synchronous — no D1, no clock, no network.
+    // Workers AI BACKUP primary → Workers AI BACKUP alternate. NO
+    // Gemini (ADR-0092, owner order 2026-12-06): Workers AI models are
+    // the agents that CREATE the texts; Gemini is the channel admin
+    // that EDITS them (rewrite-service) — Gemini is never a draft
+    // fallback. The backup candidates gate on BOTH the operator kill
+    // switch AND the wired REST port (fail-closed). Pure and
+    // synchronous — no D1, no clock, no network.
     const ladder = buildAiCandidateLadder({
       workersAiPrimaryPresent:
         deps.config.workersAiBindingPresent && deps.ports['workers-ai'] !== undefined,
@@ -314,39 +316,37 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
       geminiKeyPresent: deps.config.geminiApiKeyPresent,
       geminiPortPresent: deps.ports.gemini !== undefined,
       geminiEligible: eligibility.gemini,
+      geminiAllowed: false,
     });
     const candidates: Candidate[] = ladder.candidates.map((candidate) => ({
       provider: candidate.provider,
       modelId: candidate.modelId,
     }));
-    geminiSkippedIneligible = ladder.geminiSkippedIneligible;
 
     if (candidates.length === 0) {
       return {
         kind: 'deferred',
-        reason: classifyZeroCandidates(deps.config, eligibility, geminiSkippedIneligible),
+        reason: classifyZeroCandidates(deps.config),
         attempts,
       };
     }
 
     // ---- Gate 3: the PRIMARY account's persistent AI circuit breaker —
     // consulted BEFORE any authorization, so an open breaker means ZERO
-    // Workers AI calls and ZERO charges. ADR-0091 (Phase 62): an open
-    // primary breaker no longer ends the draft — it only removes the
-    // Workers AI candidates from the ladder, and the draft continues
-    // with the remaining candidates (Gemini, a different provider with
-    // an independent latency profile — the Dec 5–6 live evidence is
-    // Workers AI `deadline_exceeded` while Gemini succeeds, so the
-    // defect is provider slowness, not a shared-path defect). The
-    // Workers AI BACKUP account is never reached this way (its
-    // candidates are Workers AI too, so they are filtered with the
-    // primary) — the ADR-0069 "never burn the backup on the same
-    // defect" rule still holds for the backup account. When no
-    // candidate remains the outcome is still typed `circuit_open`
-    // with zero calls. A failed breaker READ fails open (closed):
-    // the provider path still has its own budget/deadline guards,
-    // and a settings outage must not block drafting by itself.
-    let liveCandidates = candidates;
+    // Workers AI calls and ZERO charges. ADR-0092 (Phase 63, owner
+    // order 2026-12-06) REVERTS the ADR-0091 fallback: an open breaker
+    // ends the draft with typed `circuit_open` and zero calls — the
+    // draft does NOT continue with another provider, because Gemini is
+    // the EDITOR (rewrite-service), never a draft fallback. The job
+    // retries (recoverable); a half-open probe (breaker.allow) still
+    // runs, so a recovered Workers AI closes the breaker on its next
+    // success. The Workers AI BACKUP account is never reached on the
+    // same defect (ADR-0069). A failed breaker READ fails open
+    // (closed): the provider path still has its own budget/deadline
+    // guards, and a settings outage must not block drafting by itself.
+    // The REAL fix for the Dec 5–6 stall is the stale-breaker reset +
+    // the v2.4 (1024-token) live trial (ADR-0092 §1), not a fallback.
+    const liveCandidates = candidates;
     if (candidates.some((candidate) => candidate.provider === 'workers-ai')) {
       try {
         const breaker = await checkAiCircuitBreaker(deps.executor, startedAt, 'workers-ai');
@@ -355,16 +355,9 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
             consecutiveFailures: breaker.snapshot.consecutiveFailures,
             openedAtMs: breaker.snapshot.openedAtMs,
           });
-          liveCandidates = candidates.filter(
-            (candidate) =>
-              candidate.provider !== 'workers-ai' && candidate.provider !== 'workers-ai-backup',
-          );
-          if (liveCandidates.length === 0) {
-            return { kind: 'deferred', reason: 'circuit_open', attempts: [] };
-          }
-          deps.logger.info('ai.draft.circuit_open_fallback', {
-            providers: liveCandidates.map((candidate) => candidate.provider),
-          });
+          // ADR-0092: no fallback — every candidate is Workers AI, so
+          // an open breaker leaves none. The draft defers honestly.
+          return { kind: 'deferred', reason: 'circuit_open', attempts: [] };
         }
       } catch {
         deps.logger.warn('ai.draft.circuit_breaker_check_failed');
@@ -736,7 +729,6 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
     const reason = classifyExhausted(attempts, {
       skippedProviders,
       authFailedProviders,
-      geminiSkippedIneligible,
       sawProviderAttempt: attempts.some((attempt) => isProviderOutcome(attempt.outcome)),
       sawHardQuotaDenial,
       sawReservePressure,
@@ -764,22 +756,14 @@ function isProviderOutcome(outcome: AiAttemptRecord['outcome']): boolean {
   );
 }
 
-function classifyZeroCandidates(
-  config: AiDraftServiceConfig,
-  eligibility: Readonly<Record<AiProvider, boolean>>,
-  geminiSkippedIneligible: boolean,
-): AiDeferredReason {
+/**
+ * Zero candidates on a Workers-AI-only draft ladder (ADR-0092): Gemini
+ * is not a draft candidate, so its eligibility/key never explains it.
+ * Only the Workers AI binding can be the cause.
+ */
+function classifyZeroCandidates(config: AiDraftServiceConfig): AiDeferredReason {
   if (!config.workersAiBindingPresent) {
     return 'binding_missing';
-  }
-  if (geminiSkippedIneligible) {
-    return 'eligibility_unverified';
-  }
-  if (config.geminiEnabled && !config.geminiApiKeyPresent) {
-    return 'key_missing';
-  }
-  if (!eligibility.gemini) {
-    return 'eligibility_unverified';
   }
   return 'no_free_path';
 }
@@ -789,7 +773,6 @@ function classifyExhausted(
   state: {
     readonly skippedProviders: ReadonlySet<AiProvider>;
     readonly authFailedProviders: ReadonlySet<AiProvider>;
-    readonly geminiSkippedIneligible: boolean;
     readonly sawProviderAttempt: boolean;
     /** A HARD quota denial (app cap or the provider's own pool). */
     readonly sawHardQuotaDenial: boolean;
@@ -821,11 +804,6 @@ function classifyExhausted(
     // window — retryable (refunds/midnight can reopen units), never the
     // terminal hard denial.
     return 'budget_pressure';
-  }
-  if (state.geminiSkippedIneligible && state.sawProviderAttempt) {
-    // CF attempts failed AND the Gemini fallback stayed OFF for unverified
-    // eligibility — surface the eligibility gate, not a generic failure.
-    return 'eligibility_unverified';
   }
   if (state.sawProviderAttempt) {
     return 'provider_unavailable';

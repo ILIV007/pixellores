@@ -44,7 +44,7 @@ const BASE_OVERRIDES: Record<string, unknown> = {
   WEBHOOK_SECRET,
   OWNER_TELEGRAM_ID: String(OWNER_ID),
   TARGET_CHANNEL: '@pixellores',
-  APP_VERSION: '1.55.0',
+  APP_VERSION: '1.56.0',
   APP_COMMIT: '0123456789abcdef0123456789abcdef01234567',
   ENVIRONMENT: 'development',
 };
@@ -356,6 +356,27 @@ describe('web panel reads and the mode golden path', () => {
       body: { cap: 0 },
     });
     expect(badCap.body.kind).toBe('invalid');
+  });
+
+  it('ADR-0092 §3 — the web panel accepts cap "auto" (switches to AUTO)', async () => {
+    const cookie = await ownerCookie();
+    // Start from a fixed cap, then switch to AUTO.
+    const fixed = await call({
+      method: 'POST',
+      path: '/api/admin/schedule/cap',
+      cookie,
+      body: { cap: 6 },
+    });
+    expect(fixed.body.kind).toBe('applied');
+    const auto = await call({
+      method: 'POST',
+      path: '/api/admin/schedule/cap',
+      cookie,
+      body: { cap: 'auto' },
+    });
+    expect(auto.body.kind).toBe('applied');
+    const settings = await call({ method: 'GET', path: '/api/admin/settings', cookie });
+    expect(settings.body.capAuto).toBe(true);
   });
 });
 

@@ -48,19 +48,19 @@ beforeEach(async () => {
   // are pending; on later tests this is an idempotent no-op. Either way the
   // database ends at version 14.
   const upgrade = await applyMigrations(db);
-  expect(upgrade.finalVersion).toBe(14);
+  expect(upgrade.finalVersion).toBe(15);
 });
 
 describe('ADR-0072 — migration 0012: AI image provenance (schema 11 → 12)', () => {
   it('lands at version 14 with the 0014 migration id on a fresh schema-v11 database (0012 + 0013 + 0014 pending)', async () => {
     const rerun = await applyMigrations(db);
     expect(rerun.applied).toEqual([]);
-    expect(rerun.finalVersion).toBe(14);
-    expect(await appliedSchemaVersion()).toBe(14);
+    expect(rerun.finalVersion).toBe(15);
+    expect(await appliedSchemaVersion()).toBe(15);
     const idRow = await executor.first<{ value: string }>({
       sql: `SELECT value FROM schema_metadata WHERE key = 'migration_id'`,
     });
-    expect(idRow?.value).toBe('0014_dlq_resurrection');
+    expect(idRow?.value).toBe('0015_gate_outcome_eligible_short');
   });
 
   it('adds the four nullable ai_* columns; pre-existing rows stay NULL', async () => {
