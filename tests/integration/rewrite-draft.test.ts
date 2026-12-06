@@ -29,7 +29,7 @@ import { tehranBudgetDay, msUntilNextTehranMidnight } from '../../src/shared/tim
  *   never bridges failed ones).
  *
  * The honesty boundary pinned here:
- *  - a fenced document update is atomic: a non-ready draft refuses
+ *  - a fenced document update is atomic: a terminal draft refuses
  *    with ZERO writes, and a second execution of the same job writes
  *    nothing twice (no second rewrite, no second ai_runs row);
  *  - quota_denied defers to the next Tehran midnight WITHOUT
@@ -446,7 +446,35 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     expect(await harness.countAiRuns('news_rewrite')).toBe(1);
   });
 
-  it('a non-ready draft refuses with zero writes', async () => {
+  it('a terminal draft refuses with zero writes', async () => {
+    await harness.executor.run({
+      sql: `UPDATE drafts SET status = 'rejected' WHERE id = ?`,
+      params: [DRAFT_ID],
+    });
+    const outcome = await harness.runHandler();
+    expect(outcome.kind).toBe('success');
+    const draft = await harness.readDraft();
+    expect(draft?.status).toBe('rejected');
+    expect(draft?.documentJson).toBe(buildRawDraftJson());
+    expect(await harness.countAiRuns('news_rewrite')).toBe(0);
+  });
+
+  it('ADR-0094: an approved draft rewrites (the human path waits on it)', async () => {
+    await harness.executor.run({
+      sql: `UPDATE drafts SET status = 'approved' WHERE id = ?`,
+      params: [DRAFT_ID],
+    });
+    const outcome = await harness.runHandler();
+    expect(outcome.kind).toBe('success');
+    const draft = await harness.readDraft();
+    expect(draft?.status).toBe('approved');
+    const document = parseStoredDocument(draft?.documentJson ?? '');
+    expect((document['rewrite'] as Record<string, unknown>)['status']).toBe('rewritten');
+    expect(document['headlineFa']).toBe('تیتر بازنویسی‌شده');
+    expect(await harness.countAiRuns('news_rewrite')).toBe(1);
+  });
+
+  it('ADR-0094: an auto_approved draft rewrites (bridged while the flag was off)', async () => {
     await harness.executor.run({
       sql: `UPDATE drafts SET status = 'auto_approved' WHERE id = ?`,
       params: [DRAFT_ID],
@@ -455,8 +483,10 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     expect(outcome.kind).toBe('success');
     const draft = await harness.readDraft();
     expect(draft?.status).toBe('auto_approved');
-    expect(draft?.documentJson).toBe(buildRawDraftJson());
-    expect(await harness.countAiRuns('news_rewrite')).toBe(0);
+    const document = parseStoredDocument(draft?.documentJson ?? '');
+    expect((document['rewrite'] as Record<string, unknown>)['status']).toBe('rewritten');
+    expect(document['headlineFa']).toBe('تیتر بازنویسی‌شده');
+    expect(await harness.countAiRuns('news_rewrite')).toBe(1);
   });
 
   it('a missing draft is permanent, with zero provider calls', async () => {

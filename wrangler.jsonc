@@ -18,7 +18,7 @@
     "enabled": true,
   },
   "vars": {
-    "APP_VERSION": "1.57.0",
+    "APP_VERSION": "1.58.0",
     "ENVIRONMENT": "development",
     "LOG_LEVEL": "info",
     // Phase 1A build/schema metadata (non-secret — ADR-0020). APP_COMMIT is
@@ -245,7 +245,7 @@
     "preview": {
       "name": "pixel-preview",
       "vars": {
-        "APP_VERSION": "1.57.0",
+        "APP_VERSION": "1.58.0",
         "ENVIRONMENT": "preview",
         "LOG_LEVEL": "info",
         "APP_COMMIT": "local-dev",
@@ -305,13 +305,17 @@
         "TARGET_CHANNEL": "@pixellores",
         // Phase 6 AI adapter gates: AI_ENABLED + AI_GEMINI_ENABLED ship
         // ENABLED on preview (ADR-0073, owner order 2026-11-27 23:39
-        // Tehran) — the inbound Soul rewrite (Gemini ONLY) needs them;
-        // the pipeline-draft rewrite stage gate AI_GEMINI_REWRITE_ENABLED
-        // stays "false" (its default) so the cron bridge never requires
-        // rewrites for pipeline drafts. AI_IMAGE_ENABLED and
-        // AI_FAILOVER_ENABLED stay "false".
+        // Tehran) — the inbound Soul rewrite (Gemini ONLY) needs them.
+        // ADR-0094 (owner order 2026-12-06): the pipeline-draft rewrite
+        // stage gate AI_GEMINI_REWRITE_ENABLED ships ENABLED on preview —
+        // EVERY published post gets the Gemini Soul rewrite before it
+        // goes out (human-approval path + auto bridge + send-terminal
+        // guard); if Gemini is down the post defers honestly, never
+        // ships raw. AI_IMAGE_ENABLED and AI_FAILOVER_ENABLED stay
+        // "false".
         "AI_ENABLED": "true",
         "AI_GEMINI_ENABLED": "true",
+        "AI_GEMINI_REWRITE_ENABLED": "true",
         // ADR-0072 image-generation gate ships DISABLED on preview too:
         // the image service defers with zero provider calls and no-photo
         // posts go out as text exactly as before.

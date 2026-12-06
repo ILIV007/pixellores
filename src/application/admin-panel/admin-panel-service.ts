@@ -155,6 +155,7 @@ import {
 import { AI_IMAGE_BUDGET_KEY, readAiBudget } from '../../adapters/db/ai-budget-store';
 import { readFactGuardReport } from '../../domain/editorial/fact-guard';
 import { reevaluateDraftFactGuard } from '../editorial/fact-guard-reevaluation';
+import { ensureSoulRewriteForHumanApproval } from '../editorial/human-approval-soul-gate';
 import type { EditorialReviewService } from '../editorial/draft-review-view';
 import type { PostManagementService } from '../publishing/post-management-service';
 import type { ChannelPinRow, ChannelPostListRow } from '../../adapters/db/post-management-store';
@@ -914,27 +915,22 @@ export function createAdminPanelService(deps: {
     }
   }
 
-  /** /start (design §2): Fredy single-message welcome, everyone. */
+  /** /start (design §2, ADR-0094): Fredy single-message welcome,
+   *  everyone. Three lines only — title, tagline, how to open the
+   *  dashboard — plus the language + dashboard buttons. The state
+   *  and provider reads the old crowded page needed are gone with
+   *  it; the details live on /health, /stats and the dashboard. */
   async function renderStart(input: {
     readonly telegramUserId: number;
     readonly uiLanguage: AdminUiLanguage;
     readonly nowMs: number;
   }): Promise<AdminPanelReplyResult> {
     const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
-    const state = await loadState(input.nowMs);
-    const providers = await listProvidersWithHealth(executor);
-    const enabled = providers.filter((row) => row.enabled).length;
     const languageName = input.uiLanguage === 'fa' ? '🇮🇷 فارسی' : '🇬🇧 English';
     const parts: TelegramSafeHtml[] = [
       escapeTelegramHtml(toBoldUnicode(s.startTitle)),
-      escapeTelegramHtml(
-        s.startVersionLine(workerInfo === undefined ? '—' : workerInfo.applicationVersion),
-      ),
-      escapeTelegramHtml(s.startProvidersLine(enabled, providers.length)),
-      escapeTelegramHtml(s.startAiLine),
-      escapeTelegramHtml(s.startScheduleLine(state.capInForce)),
-      escapeTelegramHtml(s.startCommandsTitle),
-      ...s.startCommandLines.map((line) => escapeTelegramHtml(`  • ${line}`)),
+      escapeTelegramHtml(s.startTagline),
+      escapeTelegramHtml(s.startMenuLine),
     ];
     const [languageToken, dashboardToken] = await Promise.all([
       mintToken({
@@ -2605,8 +2601,20 @@ export function createAdminPanelService(deps: {
         readonly approvalMode: 'auto' | 'safe_auto' | 'approval';
       }
     | {
+        /** ADR-0094 — the Soul rewrite is still running: the draft is
+         *  `approved`, the rewrite job is enqueued, and the sweeper
+         *  enqueues the publication once the rewrite lands. */
+        readonly kind: 'rewrite_pending';
+      }
+    | {
         readonly kind: 'error';
-        readonly reason: 'paused' | 'no_destination' | 'not_found' | 'not_ready' | 'enqueue_failed';
+        readonly reason:
+          | 'paused'
+          | 'no_destination'
+          | 'not_found'
+          | 'not_ready'
+          | 'enqueue_failed'
+          | 'rewrite_failed';
       };
 
   /**
@@ -2639,6 +2647,28 @@ export function createAdminPanelService(deps: {
     }
     if (approval.kind === 'not_ready') {
       return { kind: 'error', reason: 'not_ready' };
+    }
+    // applied or already_approved: the Soul gate runs BEFORE the
+    // enqueue (ADR-0094) — while the rewrite flag is on, a draft whose
+    // Soul rewrite has not landed enqueues NOTHING: the rewrite job
+    // is enqueued instead and the publication follows from the
+    // sweeper once the rewrite lands. A failed rewrite never
+    // enqueues — the draft stays `approved` for human review.
+    const soulGate = await ensureSoulRewriteForHumanApproval({
+      executor,
+      draftId: input.draftId,
+      rewriteEnabled: rewriteEnabled ?? false,
+      nowMs: input.nowMs,
+      logger,
+    });
+    if (soulGate.kind === 'rewrite_failed') {
+      return { kind: 'error', reason: 'rewrite_failed' };
+    }
+    if (soulGate.kind === 'rewrite_pending') {
+      return { kind: 'rewrite_pending' };
+    }
+    if (soulGate.kind === 'enqueue_failed') {
+      return { kind: 'error', reason: 'enqueue_failed' };
     }
     // applied or already_approved: enqueue. The draft is `approved` now,
     // which every non-paused mode's outbox matrix accepts.
@@ -2685,6 +2715,8 @@ export function createAdminPanelService(deps: {
         return s.callbackDraftNotReady;
       case 'enqueue_failed':
         return s.callbackEnqueueFailed;
+      case 'rewrite_failed':
+        return s.callbackRewriteFailed;
     }
   }
 
@@ -2736,6 +2768,9 @@ export function createAdminPanelService(deps: {
     if (approved.kind === 'error') {
       return answer(approveErrorToast(s, approved.reason));
     }
+    if (approved.kind === 'rewrite_pending') {
+      return answer(s.callbackRewritePending);
+    }
     // A stale Approve button in approval mode: the scheduler send gate
     // is off there, so an approved row would sit — publish it now
     // (the same immediate path as draft Publish).
@@ -2777,6 +2812,9 @@ export function createAdminPanelService(deps: {
     });
     if (approved.kind === 'error') {
       return answer(approveErrorToast(s, approved.reason));
+    }
+    if (approved.kind === 'rewrite_pending') {
+      return answer(s.callbackRewritePending);
     }
     if (publisher === undefined) {
       return answer(s.callbackReadyUnavailable);
@@ -3130,6 +3168,9 @@ export function createAdminPanelService(deps: {
     });
     if (approved.kind === 'error') {
       return answer(approveErrorToast(s, approved.reason));
+    }
+    if (approved.kind === 'rewrite_pending') {
+      return answer(s.callbackRewritePending);
     }
     if (approved.approvalMode === 'approval') {
       return {

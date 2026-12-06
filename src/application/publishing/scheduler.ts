@@ -107,6 +107,7 @@ import {
   renderEditorialPostText,
 } from '../../domain/admin-post/editorial-post-render';
 import { contentTextHash } from '../../domain/publishing/publication-identity';
+import { readRewriteStatus } from '../../domain/editorial/mapper';
 import { findSourceItemRawJson, findStoryReferenceItems } from '../../adapters/db/editorial-store';
 import { extractImageUrlFromRawJson, imageUrlHost } from '../../domain/media/image-url';
 import {
@@ -492,6 +493,16 @@ export function createPublicationScheduler(deps: {
       readonly messageId: number;
     }) => Promise<boolean>;
   };
+  /**
+   * ADR-0094 — the Soul-rewrite requirement at the send terminal.
+   * OPTIONAL, default off (today's behavior): true while
+   * AI_GEMINI_REWRITE_ENABLED is on — a draft whose Soul rewrite has
+   * not landed is NEVER sent raw from ANY route (the scheduler is the
+   * ONLY sender, so this closes the human-approval path AND a direct
+   * D1-written publication row). The auto bridge already guarantees
+   * rewritten drafts; this is the backstop for the rest.
+   */
+  readonly rewriteRequired?: boolean;
   readonly sendGate: { readonly enabled: boolean };
   readonly contextProvider: PublicationPolicyContextProvider;
   readonly clock: Clock;
@@ -2004,6 +2015,62 @@ export function createPublicationScheduler(deps: {
       // Unreachable: the gate-ON path validated the transport before any
       // claim. The typed guard keeps the send honest under any cast.
       throw new AppError('config_invalid');
+    }
+    // ADR-0094 — SOUL REWRITE AT THE SEND TERMINAL (owner order Dec 6):
+    // while the rewrite flag is on, a draft whose Soul rewrite has not
+    // landed is NEVER sent raw. The claim releases to a 10-minute
+    // retry-wait (`rewrite_pending`) — the human-approval sweeper
+    // ensures the rewrite job exists for the draft, so the next pass
+    // re-resolves after the rewrite lands — and the attempt budget
+    // bounds it: a spent budget dead-letters at the claim boundary
+    // instead. This runs BEFORE the cap check and the send-started
+    // marker, so no network effect ever happens for a raw post, and it
+    // covers BOTH send entries (the scan and `publishOne`) because
+    // both funnel through here. Album content documents carry no
+    // editorial rewrite block and are exempt (they have no Soul
+    // rewrite concept — the discriminator, not a guess).
+    if (
+      deps.rewriteRequired === true &&
+      discriminateAlbumDocument(draft.document_json) !== 'album' &&
+      readRewriteStatus(draft.document_json) !== 'rewritten'
+    ) {
+      const retryPlan = planRetryAfterProvedFailure({
+        attempts: generation,
+        maxAttempts: row.max_attempts,
+        retryAfterMs: POLICY_DEFER_REEVALUATE_MS,
+        nowMs,
+      });
+      if (retryPlan.ok && retryPlan.action === 'retry_wait') {
+        const marked = await markClaimedRetryWait(deps.executor, {
+          publicationId: row.id,
+          generation,
+          errorCode: 'rewrite_pending',
+          runAfterMs: retryPlan.runAfterMs,
+          nowMs,
+        });
+        return marked.kind === 'written'
+          ? {
+              publicationId: row.id,
+              draftId: row.draft_id,
+              outcome: 'retry_scheduled',
+              code: 'rewrite_pending',
+            }
+          : { publicationId: row.id, draftId: row.draft_id, outcome: 'fence_rejected' };
+      }
+      const deadLetter = await markClaimedDeadLetter(deps.executor, {
+        publicationId: row.id,
+        generation,
+        errorCode: 'attempt_budget_spent',
+        nowMs,
+      });
+      return deadLetter.kind === 'written'
+        ? {
+            publicationId: row.id,
+            draftId: row.draft_id,
+            outcome: 'dead_lettered',
+            code: 'attempt_budget_spent',
+          }
+        : { publicationId: row.id, draftId: row.draft_id, outcome: 'fence_rejected' };
     }
     // ADR-0084 — the daily publication cap binds HERE, at the send
     // terminal (the scheduler is the ONLY sender): an autonomous

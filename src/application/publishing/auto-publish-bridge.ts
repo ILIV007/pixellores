@@ -152,6 +152,7 @@ import {
 } from '../../domain/publishing/guide-lane';
 import type { PublishMode } from '../../domain/publishing/publishing-settings';
 import type { Logger } from '../../observability/logger';
+import { readRewriteStatus } from '../../domain/editorial/mapper';
 
 /**
  * The publication priority of an AUTO-approved draft — P1 (75–89), the
@@ -243,28 +244,9 @@ export type AutoPublishBridgeReport =
       readonly rejected: number;
     };
 
-/** The rewrite status a stored draft document carries (ADR-0070). */
-function readRewriteStatus(documentJson: string): string | null {
-  try {
-    const parsed: unknown = JSON.parse(documentJson);
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return null;
-    }
-    // Stored document_json is the BARE StoredDraftDocument (see
-    // parseDraftDocumentForRewrite's shape note) — the rewrite block
-    // rides at the top level, never under a `document` key.
-    const rewrite = (parsed as Record<string, unknown>)['rewrite'];
-    if (rewrite === null || typeof rewrite !== 'object' || Array.isArray(rewrite)) {
-      return null;
-    }
-    const status = (rewrite as Record<string, unknown>)['status'];
-    return typeof status === 'string' ? status : null;
-  } catch {
-    // An unparsable document can never prove a rewrite landed — defer
-    // it (the gate below would refuse it anyway); never crash the pass.
-    return null;
-  }
-}
+/** ADR-0094 — moved to `src/domain/editorial/mapper.ts` (`readRewriteStatus`):
+ * the bridge, the human-approval gate, the sweeper and the scheduler
+ * send guard all read the same status from the same function. */
 
 /**
  * ADR-0074 — record one gate verdict in the progress table. The write
