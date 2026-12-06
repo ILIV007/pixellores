@@ -216,7 +216,7 @@ describe('bot Test AI (ADR-0090)', () => {
         return {
           kind: 'test_ok',
           provider: 'workers-ai',
-          modelId: '@cf/google/gemma-4-26b-a4b-it',
+          modelId: '@cf/meta/llama-3.1-8b-instruct',
           latencyMs: 123,
         };
       },
@@ -230,7 +230,7 @@ describe('bot Test AI (ADR-0090)', () => {
     expect(calls).toBe(1);
     expect(result.kind).toBe('reply');
     if (result.kind !== 'reply') return;
-    expect(result.toast).toBe('✅ AI OK — @cf/google/gemma-4-26b-a4b-it (123ms)');
+    expect(result.toast).toBe('✅ AI OK — @cf/meta/llama-3.1-8b-instruct (123ms)');
     expect(result.text).toContain('Soul');
   });
 

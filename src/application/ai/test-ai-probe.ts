@@ -10,8 +10,8 @@
  *   on a D1 error, exactly as the draft service treats a failed
  *   check). An open breaker reports `breaker_open` WITHOUT calling —
  *   a probe must not bypass the guard the pipeline obeys.
- * - Candidates walk in policy order (primary gemma-4-26b, alternate
- *   qwen3.8-27b, from `AI_MODEL_ALLOWLIST_V2` filtered to the
+ * - Candidates walk in policy order (primary llama-3.1-8b, alternate
+ *   llama-3.3-70b, from `AI_MODEL_ALLOWLIST_V2` filtered to the
  *   `workers-ai` provider — the backup candidates need the REST port,
  *   which the panel does not wire). The first success wins; a failure
  *   reports the last adapter outcome kind, never a raw error.

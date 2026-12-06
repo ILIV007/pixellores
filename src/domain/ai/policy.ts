@@ -123,12 +123,35 @@
  * service only), NEW per-attempt deadline 30 s (one slow model cannot
  * eat the invocation — the ladder continues on `deadline_exceeded`
  * while wall remains), wall stays 60 s.
+ *
+ * ai-policy-v2.5 (2026-12-06, ADR-0093) — DRAFT MODEL SWITCH, models
+ * changed. Live evidence Dec 6 (Phase 63 verification): after the
+ * v1.56.0 ship + breaker reset, the first 3 Workers AI `news_draft`
+ * attempts ALL failed `provider_unavailable` at ~22–28 s — NOT a
+ * deadline. A live REST probe of the REAL v5 prompt (4070-char system
+ * prompt + evidence) proves the root cause: gemma-4-26b AND qwen3.8-27b
+ * are REASONING models — they draft the entire JSON inside
+ * `reasoning_content` (3767 chars of thinking) and hit the length
+ * limit with `content` EMPTY (finish: length), at 1024 AND 2048
+ * tokens, with thin AND rich evidence, with and without `/no_think` /
+ * `enable_thinking: false`. The v2.2 "fix" (raise to 2048) only made
+ * the calls slower (45 s, still empty) — the reasoning expands to fill
+ * any budget. The same v5 prompt on the NON-reasoning
+ * @cf/meta/llama-3.1-8b-instruct returns a valid JSON draft in 1.9 s
+ * (finish: stop); @cf/meta/llama-3.3-70b-instruct-fp8-fast in 5.1 s.
+ * v2.5 therefore swaps the Workers AI draft ladder to Llama 3.1 8B
+ * (primary) + Llama 3.3 70B-fast (alternate), same ladder on the backup
+ * account. Gemini entries are UNCHANGED (rewrite stage only — the draft
+ * service passes geminiAllowed: false per ADR-0092, so Gemini never
+ * drafts). The Nov 22 binding's intent (Workers AI drafts, Gemini
+ * edits) is preserved; only the Workers AI model IDs change, because
+ * the v2 IDs cannot produce a draft on the v5 prompt at all.
  */
 
 import type { AiProvider } from './types';
 
 /** Version marker for the shipped allowlist/eligibility set. */
-export const AI_POLICY_VERSION = 'ai-policy-v2.4';
+export const AI_POLICY_VERSION = 'ai-policy-v2.5';
 
 /** Version marker for the shipped prompt contract (see ./prompt.ts).
  * v3 (ADR-0070): raw-extraction-only — the Soul v1 voice rules + the
@@ -162,7 +185,11 @@ export const AI_BOUNDS = {
    * event-relation and rewrite carry their own bounds). 1,024 ≈ content
    * (~400–600 tokens) + thinking headroom (ADR-0087: 2,048 made gemma
    * take 40–60 s and hit the wall on every call, Dec 4–5; Nov 21 probe
-   * scales 768 tokens → ~16.5 s, so 1,024 ≈ ~22 s). */
+   * scales 768 tokens → ~16.5 s, so 1,024 ≈ ~22 s). ai-policy-v2.5
+   * (ADR-0093): the v2 gemma/qwen reasoning models returned EMPTY
+   * content on the v5 prompt at any budget, so the ladder is Llama
+   * (non-reasoning) — Llama 3.1 8B returns a valid draft in ~2 s at
+   * 1,024 tokens live, so the 1,024 bound now has ample headroom. */
   maxOutputTokens: 1024,
   /** TOTAL wall deadline for one service invocation (all attempts/fallbacks). */
   totalWallDeadlineMs: 60_000,
@@ -210,25 +237,29 @@ export interface AiModelRecord {
  */
 export const AI_MODEL_ALLOWLIST_V2: readonly AiModelRecord[] = [
   {
-    modelId: '@cf/google/gemma-4-26b-a4b-it',
+    // ai-policy-v2.5 (ADR-0093): non-reasoning Llama — the v2 gemma/qwen
+    // reasoning models return EMPTY content on the v5 prompt (they spend
+    // the whole token budget thinking). Llama 3.1 8B returns a valid JSON
+    // draft in ~2 s live.
+    modelId: '@cf/meta/llama-3.1-8b-instruct',
     provider: 'workers-ai',
     role: 'primary',
     requiresEligibility: false,
   },
   {
-    modelId: '@cf/qwen/qwen3.8-27b',
+    modelId: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     provider: 'workers-ai',
     role: 'alternate',
     requiresEligibility: false,
   },
   {
-    modelId: '@cf/google/gemma-4-26b-a4b-it',
+    modelId: '@cf/meta/llama-3.1-8b-instruct',
     provider: 'workers-ai-backup',
     role: 'primary',
     requiresEligibility: false,
   },
   {
-    modelId: '@cf/qwen/qwen3.8-27b',
+    modelId: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     provider: 'workers-ai-backup',
     role: 'alternate',
     requiresEligibility: false,

@@ -10,7 +10,7 @@
  *
  * Prompt v3 (ADR-0070): RAW EXTRACTION ONLY. The Soul v1 voice/form
  * rules that prompt v2 carried (rules 6–7) LEFT this prompt — Workers AI
- * (gemma/qwen) extract plain factual Persian only, with NO Soul voice,
+ * (Llama, ai-policy-v2.5) extract plain factual Persian only, with NO Soul voice,
  * NO rewrite, NO categoryEmoji/trustLabel. The Soul belongs ONLY to the
  * Gemini-only rewrite prompt v1 (see ./rewrite-prompt.ts).
  *

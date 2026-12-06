@@ -178,7 +178,7 @@ function baseService(input: {
       geminiRewriteEnabled: false,
       eventRelationEnabled: false,
     },
-    buildInfo: { version: '1.56.0-test', commit: 'test', schema: 14 },
+    buildInfo: { version: '1.57.0-test', commit: 'test', schema: 14 },
     logger: silentLogger,
     panelEnabled: true,
     publisher: input.publisher,
