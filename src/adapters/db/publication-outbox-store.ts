@@ -1323,6 +1323,30 @@ export async function listTodayPublished(
   }));
 }
 
+/**
+ * ADR-0097 §6 — capped-day pacing: how many CAP-CONSUMING posts have
+ * published since `sinceMs` (the posting-window start). The filter
+ * mirrors `recordPublicationCounted` exactly: auto/safe_auto rows
+ * only (owner rows ride the separate owner bucket) and NOT P0
+ * (priority score >= 90 rides the bypass counter). ONE aggregate
+ * SELECT, zero content reads.
+ */
+export async function countPublishedSince(
+  executor: DbExecutor,
+  input: { readonly sinceMs: number },
+): Promise<number> {
+  const row = await executor.first<{ n: number }>({
+    sql: `SELECT COUNT(*) AS n FROM publications
+           WHERE status = 'published'
+             AND published_at IS NOT NULL
+             AND published_at >= ?
+             AND approval_mode IN ('auto', 'safe_auto')
+             AND priority < 90`,
+    params: [input.sinceMs],
+  });
+  return row?.n ?? 0;
+}
+
 // ---------------------------------------------------------------------------
 // Phase 9 read-only queue views (the /queue admin surface — ADR-0046 shape)
 // ---------------------------------------------------------------------------

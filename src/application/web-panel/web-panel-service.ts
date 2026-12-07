@@ -197,7 +197,8 @@ export interface WebPanelServiceDeps {
 export interface DashboardData {
   readonly mode: PublishMode;
   readonly cap: number;
-  readonly effectiveCap: number;
+  /** ADR-0097 §5 — null when AUTO is unlimited (no cap); JSON has no Infinity. */
+  readonly effectiveCap: number | null;
   readonly eventActive: boolean;
   readonly eventStartedAtMs: number | null;
   readonly today: TodayCounts;
@@ -259,10 +260,19 @@ export interface PostsData {
   readonly retention: RetentionRule;
 }
 
+/**
+ * ADR-0097 §5 — the JSON-safe effective cap: a finite cap passes
+ * through, unlimited AUTO (Infinity) becomes null ("no limit").
+ */
+export function effectiveCapOrNull(cap: number): number | null {
+  return Number.isFinite(cap) ? cap : null;
+}
+
 export interface ScheduleData {
   readonly mode: PublishMode;
   readonly cap: number;
-  readonly effectiveCap: number;
+  /** ADR-0097 §5 — null when AUTO is unlimited (no cap); JSON has no Infinity. */
+  readonly effectiveCap: number | null;
   readonly eventActive: boolean;
   readonly eventStartedAtMs: number | null;
   readonly today: TodayCounts;
@@ -281,7 +291,8 @@ export interface SoulData {
 export interface SettingsData {
   readonly mode: PublishMode;
   readonly cap: number;
-  readonly effectiveCap: number;
+  /** ADR-0097 §5 — null when AUTO is unlimited (no cap); JSON has no Infinity. */
+  readonly effectiveCap: number | null;
   /** ADR-0092 §3 — true when the daily cap is AUTO (adapts to fresh news). */
   readonly capAuto: boolean;
   readonly eventActive: boolean;
@@ -1144,7 +1155,7 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       return {
         mode: settings.mode,
         cap: settings.cap.cap,
-        effectiveCap: effectiveDailyCap(settings.cap, today.tehranDate),
+        effectiveCap: effectiveCapOrNull(effectiveDailyCap(settings.cap, today.tehranDate)),
         eventActive: settings.event?.active ?? false,
         eventStartedAtMs: settings.event?.active === true ? settings.event.startedAtMs : null,
         today,
@@ -1608,7 +1619,7 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       return {
         mode: settings.mode,
         cap: settings.cap.cap,
-        effectiveCap: effectiveDailyCap(settings.cap, today.tehranDate),
+        effectiveCap: effectiveCapOrNull(effectiveDailyCap(settings.cap, today.tehranDate)),
         eventActive: settings.event?.active ?? false,
         eventStartedAtMs: settings.event?.active === true ? settings.event.startedAtMs : null,
         today,
@@ -1632,7 +1643,10 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
     },
 
     async setCap(input): Promise<SetCapOutcome> {
-      if (!roleHasPermission(input.role, 'settings.editorial')) {
+      // ADR-0097 §5 — the cap number is an ADMIN action: any bot admin
+      // except the read-only viewer may set/clear it (mode/event stay
+      // under 'settings.editorial').
+      if (input.role === 'viewer') {
         return { kind: 'denied' };
       }
       const nowMs = clock.now();
@@ -1697,7 +1711,7 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       return {
         mode: settings.mode,
         cap: settings.cap.cap,
-        effectiveCap: effectiveDailyCap(settings.cap, today.tehranDate),
+        effectiveCap: effectiveCapOrNull(effectiveDailyCap(settings.cap, today.tehranDate)),
         capAuto: settings.cap.auto,
         eventActive: settings.event?.active ?? false,
         today,

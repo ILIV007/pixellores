@@ -398,12 +398,17 @@ describe('scheduler daily cap wiring (ADR-0079 §3.6)', () => {
     expect(await readDailyPosts('2023-11-15')).toBe(1);
   });
 
-  it('the cap bound admits 6 (and 15/18) and rejects 5', () => {
+  it('ADR-0097 §5 — the cap is free-form: any positive integer admits, 0/negative/fraction rejects', () => {
+    expect(isValidDailyCap(1)).toBe(true);
+    expect(isValidDailyCap(5)).toBe(true);
     expect(isValidDailyCap(6)).toBe(true);
     expect(isValidDailyCap(15)).toBe(true);
-    expect(isValidDailyCap(18)).toBe(true);
-    expect(isValidDailyCap(5)).toBe(false);
-    expect(isValidDailyCap(19)).toBe(false);
+    expect(isValidDailyCap(19)).toBe(true);
+    expect(isValidDailyCap(100)).toBe(true);
+    expect(isValidDailyCap(0)).toBe(false);
+    expect(isValidDailyCap(-1)).toBe(false);
+    expect(isValidDailyCap(1.5)).toBe(false);
+    expect(isValidDailyCap(Number.NaN)).toBe(false);
   });
 
   it('setDailyCap(6) applies from the next Tehran day, and the gate refuses at the cap (P0 bypasses)', async () => {
@@ -411,7 +416,9 @@ describe('scheduler daily cap wiring (ADR-0079 §3.6)', () => {
     expect(outcome.kind).toBe('applied');
     if (outcome.kind !== 'applied') return;
     expect(outcome.effectiveFrom).toBe('2023-11-16');
-    expect(await setDailyCap(executor, { cap: 5, actorId: ACTOR_ID, nowMs: NOW_MORNING })).toEqual({
+    // ADR-0097 §5: the cap is free-form, so 5 would apply — only a
+    // non-cap (0) is rejected and leaves the applied 6 untouched.
+    expect(await setDailyCap(executor, { cap: 0, actorId: ACTOR_ID, nowMs: NOW_MORNING })).toEqual({
       kind: 'invalid',
     });
     // Six counted posts on the effective day, then the gate refuses.

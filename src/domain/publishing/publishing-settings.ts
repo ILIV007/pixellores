@@ -16,7 +16,7 @@
  * panel service owns rendering. The SAME input ALWAYS yields the SAME
  * answer.
  */
-import { tehranBudgetDay } from '../../shared/time/tehran-day';
+import { tehranBudgetDay, tehranDayStartMs } from '../../shared/time/tehran-day';
 import type { AdminRole } from '../../admin/roles';
 
 /** The four publishing modes (DESIGN §10.2). */
@@ -31,29 +31,24 @@ export function isPublishMode(value: string): value is PublishMode {
 /** Default mode is direct (owner decision): scheduled + direct, no preview. */
 export const DEFAULT_PUBLISH_MODE: PublishMode = 'auto';
 
-/** Daily cap bounds (DESIGN §9.2): 6–18, default 15. ADR-0079 §3.6b: the
- * floor was 12 — the owner set the cap to 6/day (2026-11-28), and a
- * stored cap of 6 must validate (the store's read path silently falls
- * back to the 15 default for an out-of-range stored cap, so widening
- * the bound here is what makes the owner's cap actually bind). */
+/** Daily cap bounds (DESIGN §9.2): the cap is FREE-FORM (owner order
+ * 2026-12-07 ~11:51) — the admins type any number they want, no preset
+ * list, no clamp. The only bound is a positive safe integer (0 is not
+ * a cap — `paused` is how posting stops). `DEFAULT_DAILY_CAP` is the
+ * fixed-cap fallback stored when AUTO is off. */
 export const DEFAULT_DAILY_CAP = 15;
-export const MIN_DAILY_CAP = 6;
-export const MAX_DAILY_CAP = 18;
+export const MIN_DAILY_CAP = 1;
 
 export function isValidDailyCap(value: number): boolean {
-  return Number.isSafeInteger(value) && value >= MIN_DAILY_CAP && value <= MAX_DAILY_CAP;
+  return Number.isSafeInteger(value) && value >= MIN_DAILY_CAP;
 }
 
 /**
- * AUTO CAP (ADR-0092 §3, owner order 2026-12-06): the daily cap
- * ADAPTS to how much fresh, substantive news there is — more news →
- * more posts, less news → fewer. DEFAULT = AUTO. The floor is the
- * current cap (6 — never below today's level); the ceiling (12) is
- * the sane flood guard (the owner: more posts is fine "as long as
- * it's not too obvious"). The ceiling stays inside the valid cap
- * range (6–18). `computeAutoCap` is pure (testable): the cron
- * refreshes the stored autoCap once per day from the fresh-news
- * count, and `effectiveDailyCap` reads the stored value.
+ * AUTO CAP — SUPERSEDED (owner order 2026-12-07, ADR-0097 §5): AUTO
+ * is now UNLIMITED — there is no auto cap, so the [6, 12] clamp no
+ * longer binds anything. `computeAutoCap` is retained (pure, tested)
+ * for back-compat only; no enforcement path calls it anymore.
+ * The cron's `refreshAutoCap` returns Infinity in AUTO mode instead.
  */
 export const AUTO_CAP_FLOOR = 6;
 export const AUTO_CAP_CEILING = 12;
@@ -98,18 +93,19 @@ export function defaultDailyCapRecord(): DailyCapRecord {
 }
 
 /**
- * The cap in force on a Tehran date. AUTO: the stored autoCap for
- * today (computed by the cron from the fresh-news count); before the
- * cron computes it, the stored fixed cap (a safe fallback). FIXED: on
- * the day of the change the OLD cap still applies; from the next
- * Tehran day the new cap applies.
+ * The cap in force on a Tehran date. AUTO (the DEFAULT): NO LIMIT —
+ * `Number.POSITIVE_INFINITY` (owner order 2026-12-07, ADR-0097 §5).
+ * The number of posts follows the volume of QUALITY fresh news; the
+ * quality gates (pre-filter, substance bar, 48h gate) do the
+ * filtering, not a count. FIXED: on the day of the change the OLD cap
+ * still applies; from the next Tehran day the new cap applies.
+ * Callers that display the cap must render Infinity as "no limit"
+ * (see `formatDailyCap` in the panel strings); callers that persist
+ * it must never store it (see `nextDailyCapRecord`).
  */
 export function effectiveDailyCap(record: DailyCapRecord, tehranDate: string): number {
   if (record.auto === true) {
-    if (record.autoCapDate === tehranDate && isValidDailyCap(record.autoCap)) {
-      return record.autoCap;
-    }
-    return record.cap;
+    return Number.POSITIVE_INFINITY;
   }
   return record.changedTehranDate === tehranDate ? record.previousCap : record.cap;
 }
@@ -129,7 +125,10 @@ export function nextDailyCapRecord(
 ): DailyCapRecord {
   return {
     cap: newCap,
-    previousCap: effectiveDailyCap(record, todayTehranDate),
+    // ADR-0097 §5: AUTO has NO cap (Infinity), which can never be
+    // stored — a switch from AUTO keeps the last FIXED cap as today's
+    // effective cap (tomorrow picks the new one up, as always).
+    previousCap: record.auto === true ? record.cap : effectiveDailyCap(record, todayTehranDate),
     changedTehranDate: todayTehranDate,
     auto: false,
     autoCap: record.autoCap,
@@ -140,10 +139,10 @@ export function nextDailyCapRecord(
 /**
  * ADR-0092 §3 — the record after switching to AUTO on
  * `todayTehranDate`. The fixed `cap` is kept as the fallback / the
- * value restored when switching back to fixed. The autoCap for today
- * is the `autoCap` argument (computed by the cron from the fresh-news
- * count); if the cron has not computed it yet, the caller passes the
- * floor and the next tick refreshes it.
+ * value restored when switching back to fixed. ADR-0097 §5 (owner
+ * order 2026-12-07): AUTO is now NO LIMIT — the `autoCap` argument
+ * is vestigial (the panel passes the floor; it is stored but never
+ * enforced — `effectiveDailyCap` returns Infinity while auto is on).
  */
 export function nextAutoCapRecord(
   record: DailyCapRecord,
@@ -305,6 +304,105 @@ export function minGapMinutes(input: {
 }
 
 /**
+ * CAPPED-DAY PACING (ADR-0097 §6, owner order 2026-12-07): when a
+ * finite cap IS set, that day's posts are spread at RANDOM times
+ * across the whole posting window (07:00–02:00 Tehran, 19h) — never
+ * back-to-back until the quota is spent. The slots are derived
+ * deterministically from (window start, cap) with a seeded PRNG, so
+ * every tick agrees on the same schedule with NO storage: the k-th
+ * publication of the window takes slot k. Unlimited AUTO never
+ * paces (there is no quota to spread); P0 never waits (breaking
+ * news can't wait for a slot) — both are the caller's call, this
+ * module only answers "is the next slot due yet".
+ */
+
+/** Posting window: 07:00 Tehran to 02:00 next day (19 hours). */
+export const PUBLISH_WINDOW_START_HOUR_TEHRAN = 7;
+export const PUBLISH_WINDOW_MS = 19 * 60 * 60 * 1000;
+/**
+ * Slot generation is bounded (a free-form cap can be absurd — 10^9
+ * slots would be a CPU DoS in the Worker). Beyond this many posts a
+ * day the AI budget binds first anyway, so extra slots are moot; an
+ * index past the generated slots resolves as due.
+ */
+export const MAX_PACING_SLOTS = 256;
+
+/**
+ * The start of the posting window containing `nowMs`: the latest
+ * 07:00 Tehran at or before `nowMs`. (00:00–07:00 belongs to the
+ * window that started yesterday 07:00; 02:00–07:00 is past that
+ * window's end, so its slots are all due — pacing never blocks
+ * outside the window.)
+ */
+export function publishWindowStartMs(nowMs: number): number {
+  const dayStart = tehranDayStartMs(nowMs);
+  const windowStart = dayStart + PUBLISH_WINDOW_START_HOUR_TEHRAN * 60 * 60 * 1000;
+  return nowMs >= windowStart ? windowStart : windowStart - 24 * 60 * 60 * 1000;
+}
+
+/** FNV-1a 32-bit hash — the seed for the slot PRNG (pure, stable). */
+function fnv1a32(input: string): number {
+  let hash = 0x811c9dc5;
+  for (const ch of input) {
+    hash ^= ch.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/** Mulberry32 — small deterministic PRNG (no Math.random: every tick
+ * must agree on the same slots). */
+function mulberry32(seed: number): () => number {
+  let a = seed;
+  return (): number => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * The day's publish slots (absolute ms, sorted ascending): `cap`
+ * uniform-random offsets across the 19h window, seeded by
+ * (window start, cap). Same inputs → same slots, forever.
+ */
+export function dailyPublishSlots(cap: number, windowStartMs: number): readonly number[] {
+  const count = Math.min(Math.max(0, Math.floor(cap)), MAX_PACING_SLOTS);
+  const rand = mulberry32(fnv1a32(`${windowStartMs}:${cap}`));
+  const slots = Array.from(
+    { length: count },
+    () => windowStartMs + Math.floor(rand() * PUBLISH_WINDOW_MS),
+  );
+  slots.sort((a, b) => a - b);
+  return slots;
+}
+
+/**
+ * Is the next publication due under capped-day pacing? `cap` is the
+ * effective cap (Infinity = unlimited AUTO → always due, no pacing);
+ * `publishedInWindow` counts cap-consuming publications since the
+ * window start. Returns the slot instant the next post waits for
+ * (null when no slot applies).
+ */
+export function resolvePacingSlot(input: {
+  readonly cap: number;
+  readonly nowMs: number;
+  readonly publishedInWindow: number;
+}): { readonly due: boolean; readonly slotMs: number | null } {
+  if (!Number.isFinite(input.cap)) {
+    return { due: true, slotMs: null };
+  }
+  const slots = dailyPublishSlots(input.cap, publishWindowStartMs(input.nowMs));
+  if (input.publishedInWindow >= slots.length) {
+    return { due: true, slotMs: null };
+  }
+  const slotMs = slots[input.publishedInWindow]!;
+  return { due: input.nowMs >= slotMs, slotMs };
+}
+
+/**
  * Who may change mode/cap/event: owner and chief_editor ONLY. Enforced in
  * the panel service (defense in depth: router + callback time). This is a
  * ROLE check, not a blueprint permission: `roles.ts` mirrors the approved
@@ -313,4 +411,14 @@ export function minGapMinutes(input: {
  */
 export function canChangePublishingSettings(role: AdminRole): boolean {
   return role === 'owner' || role === 'chief_editor';
+}
+
+/**
+ * ADR-0097 §5 (owner order 2026-12-07 ~11:51): the daily-cap NUMBER
+ * is an admin action — any bot admin except the read-only `viewer`
+ * may set it (or clear it back to AUTO/no-limit). Mode/event stay
+ * under `canChangePublishingSettings` (owner/chief_editor only).
+ */
+export function canSetDailyCap(role: AdminRole): boolean {
+  return role !== 'viewer';
 }

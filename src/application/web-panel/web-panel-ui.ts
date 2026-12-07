@@ -167,7 +167,7 @@ export const ADMIN_APP_JS = `
       '<div class="row"><span class="k">Bot</span><span><span class="pill ' + (botOn ? 'on' : 'off') + '">' + (botOn ? 'ON' : 'OFF') + '</span> ' +
       '<button class="btn small" data-action="toggle-bot" data-mode="' + esc(d.mode) + '">' + (botOn ? 'Turn off' : 'Turn on') + '</button></span></div>' +
       '<div class="row"><span class="k">Mode</span><span>' + esc(d.mode) + '</span></div>' +
-      '<div class="row"><span class="k">Cap</span><span>' + d.today.counted + '/' + d.effectiveCap + ' today</span></div>' +
+      '<div class="row"><span class="k">Cap</span><span>' + d.today.counted + '/' + (d.effectiveCap == null ? '∞' : d.effectiveCap) + ' today</span></div>' +
       '<div class="row"><span class="k">Queue</span><span>' + d.queue.readyDrafts + ' ready · ' + d.queue.pendingPublications + ' pending</span></div>' +
       '<div class="row"><span class="k">Soul</span><span>v' + (d.soulVersion == null ? '—' : d.soulVersion) + '</span></div>' +
       '<div class="row"><span class="k">Providers</span><span>' + d.providers.enabled + '/' + d.providers.total + '</span></div>' +
@@ -241,8 +241,9 @@ export const ADMIN_APP_JS = `
       html += '<button class="btn small' + (s.mode === m ? ' primary' : '') + '" data-action="set-mode" data-mode="' + m + '">' + m + '</button>';
     });
     html += '</span></div>';
-    html += '<div class="row"><span class="k">Cap</span><span><input id="cap-input" type="number" min="1" max="30" value="' + s.cap + '" style="width:80px"> ' +
-      '<button class="btn small" data-action="set-cap">Save</button> <span class="muted">effective ' + s.effectiveCap + '</span></span></div>';
+    html += '<div class="row"><span class="k">Cap</span><span><input id="cap-input" type="number" min="1" value="' + s.cap + '" style="width:80px"> ' +
+      '<button class="btn small" data-action="set-cap">Save</button> ' +
+      '<button class="btn small" data-action="set-cap-auto">AUTO (no limit)</button> <span class="muted">effective ' + (s.effectiveCap == null ? '∞' : s.effectiveCap) + '</span></span></div>';
     html += '<div class="row"><span class="k">Event</span><span><span class="pill ' + (s.eventActive ? 'on' : 'off') + '">' + (s.eventActive ? 'ON' : 'OFF') + '</span> ' +
       '<button class="btn small" data-action="toggle-event" data-on="' + (s.eventActive ? '1' : '0') + '">' + (s.eventActive ? 'Turn off' : 'Turn on') + '</button></span></div>';
     html += '<div class="row"><span class="k">Today</span><span>' + s.today.counted + ' counted · ' + s.today.p0Bypass + ' P0 · ' + s.today.owner + ' owner</span></div>';
@@ -485,6 +486,7 @@ export const ADMIN_APP_JS = `
       postAction('/api/admin/schedule/cap', { cap: cap });
       return;
     }
+    if (action === 'set-cap-auto') { postAction('/api/admin/schedule/cap', { cap: 'auto' }); return; }
     if (action === 'toggle-event') { postAction('/api/admin/schedule/event', { active: t.getAttribute('data-on') !== '1' }); return; }
     if (action === 'force-tick') { postAction('/api/admin/schedule/force-tick', {}); return; }
     if (action === 'toggle-soul') { soulOpen = !soulOpen; render(); return; }

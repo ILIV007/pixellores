@@ -101,6 +101,7 @@ import {
 } from '../../admin/telegram-html';
 import {
   ADMIN_PANEL_STRINGS,
+  formatDailyCap,
   type DraftQueueCounts,
   type PanelScreen,
 } from '../../admin/panel-strings';
@@ -108,9 +109,9 @@ import { toBoldUnicode } from '../../admin/unicode-fonts';
 import type { TelegramRichBlock } from '../../adapters/telegram/bot-api-client';
 import {
   AUTO_CAP_FLOOR,
-  DEFAULT_DAILY_CAP,
   PUBLISH_MODES,
   canChangePublishingSettings,
+  canSetDailyCap,
   effectiveDailyCap,
   isPublishMode,
   isValidDailyCap,
@@ -181,9 +182,6 @@ import type {
 } from '../../adapters/telegram/bot-api-client';
 import type { ImageGenerationServicePort } from '../../domain/ai/image-types';
 import { createLogger, type Logger } from '../../observability/logger';
-
-/** The cap presets on the cap screen — 6 first (ADR-0084: the live cap is 6). */
-export const ADMIN_PANEL_CAP_PRESETS: readonly number[] = [6, 12, 15, 18];
 
 /**
  * Human-approved drafts queue at the auto lane's priority — the same
@@ -295,6 +293,18 @@ export interface AdminPanelService {
     readonly role: AdminRole;
     readonly uiLanguage: AdminUiLanguage;
     readonly screen: Exclude<PanelScreen, 'main'>;
+  }): Promise<AdminPanelReplyResult>;
+
+  /**
+   * ADR-0097 §5 — `/menu cap <number|auto>`: set a free-form cap or
+   * clear it back to no-limit AUTO. Any bot admin except `viewer`
+   * may call it (the cap number is an admin action, not owner-only).
+   */
+  setCap(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly cap: number | 'auto';
   }): Promise<AdminPanelReplyResult>;
 
   handleCallback(input: {
@@ -1199,7 +1209,10 @@ export function createAdminPanelService(deps: {
       escapeTelegramHtml(
         `${s.capCurrentLabel} ${state.capAuto ? s.capAutoLabel : state.capInForce}`,
       ),
-      escapeTelegramHtml(`${s.capTodayLabel} ${state.counts.counted} of ${state.capInForce}`),
+      escapeTelegramHtml(
+        `${s.capTodayLabel} ${state.counts.counted} of ${formatDailyCap(state.capInForce)}`,
+      ),
+      escapeTelegramHtml(s.capSetHint),
     ];
     if (state.pendingCap !== null && state.pendingEffectiveFrom !== null) {
       parts.push(
@@ -1208,19 +1221,10 @@ export function createAdminPanelService(deps: {
         ),
       );
     }
-    const presetTokens = await Promise.all(
-      ADMIN_PANEL_CAP_PRESETS.map((cap) =>
-        mintToken({
-          telegramUserId: input.telegramUserId,
-          action: ADMIN_PANEL_TOKEN_ACTIONS.setCap,
-          payload: { op: 'set_cap', cap },
-          nowMs: input.nowMs,
-        }),
-      ),
-    );
-    // ADR-0092 §3 — the AUTO option (the default): the cap adapts to
-    // the day's fresh news (6–12). It is the first button, marked
-    // when active.
+    // ADR-0097 §5 — the AUTO option (the default): NO LIMIT. It is the
+    // first button, marked when active. There are NO preset buttons
+    // (owner order 2026-12-07 ~11:51: the cap is free-form — the admin
+    // types any number with `/menu cap <n>`).
     const autoToken = await mintToken({
       telegramUserId: input.telegramUserId,
       action: ADMIN_PANEL_TOKEN_ACTIONS.setCapAuto,
@@ -1237,13 +1241,6 @@ export function createAdminPanelService(deps: {
       text: composeTelegramHtml(parts),
       buttons: [
         [button(autoToken, state.capAuto ? `${s.capAutoButton} ✅` : s.capAutoButton)],
-        presetTokens.map((token, index) => {
-          const cap = ADMIN_PANEL_CAP_PRESETS[index] ?? DEFAULT_DAILY_CAP;
-          return button(
-            token,
-            !state.capAuto && cap === state.capInForce ? `${cap} ✅` : String(cap),
-          );
-        }),
         [button(backToken, s.backButton)],
       ],
     };
@@ -1313,7 +1310,7 @@ export function createAdminPanelService(deps: {
     const parts: TelegramSafeHtml[] = [
       escapeTelegramHtml(toBoldUnicode(s.scheduleTitle)),
       escapeTelegramHtml(`${s.schedulePostingLabel} ${postingValue}`),
-      escapeTelegramHtml(`${s.scheduleCapLabel} ${state.capInForce}`),
+      escapeTelegramHtml(`${s.scheduleCapLabel} ${formatDailyCap(state.capInForce)}`),
       escapeTelegramHtml(`${s.scheduleWindowLabel} ${s.scheduleWindowValue}`),
       escapeTelegramHtml(`${s.scheduleNextTickLabel} ${s.scheduleNextTickValue}`),
       escapeTelegramHtml(s.scheduleTodayLine(state.counts.counted, state.capInForce)),
@@ -3436,6 +3433,66 @@ export function createAdminPanelService(deps: {
     };
   }
 
+  /**
+   * ADR-0097 §5 — apply a cap change (callback token OR `/menu cap`
+   * command) and render the cap screen. `cap` is a free-form number
+   * or 'auto' (clear back to no-limit AUTO). Returns the toast key
+   * alongside the render, so both callers answer the same way.
+   */
+  async function applyCapChange(input: {
+    readonly telegramUserId: number;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly cap: number | 'auto';
+    readonly nowMs: number;
+  }): Promise<
+    | {
+        readonly kind: 'rendered';
+        readonly rendered: AdminPanelReplyResult;
+        readonly toast: string;
+      }
+    | { readonly kind: 'invalid' }
+    | { readonly kind: 'no_change' }
+  > {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    if (input.cap === 'auto') {
+      // ADR-0092 §3 — switch to AUTO (now NO LIMIT, ADR-0097 §5).
+      // The autoCap argument is vestigial (the panel passes the floor).
+      const outcome = await setAutoCap(executor, {
+        autoCap: AUTO_CAP_FLOOR,
+        actorId: input.telegramUserId,
+        nowMs: input.nowMs,
+      });
+      if (outcome.kind === 'no_change') {
+        return { kind: 'no_change' };
+      }
+      const rendered = await renderCap({
+        telegramUserId: input.telegramUserId,
+        uiLanguage: input.uiLanguage,
+        state: await loadState(input.nowMs),
+        nowMs: input.nowMs,
+      });
+      return { kind: 'rendered', rendered, toast: s.callbackCapAuto };
+    }
+    const outcome = await setDailyCap(executor, {
+      cap: input.cap,
+      actorId: input.telegramUserId,
+      nowMs: input.nowMs,
+    });
+    if (outcome.kind === 'invalid') {
+      return { kind: 'invalid' };
+    }
+    if (outcome.kind === 'no_change') {
+      return { kind: 'no_change' };
+    }
+    const rendered = await renderCap({
+      telegramUserId: input.telegramUserId,
+      uiLanguage: input.uiLanguage,
+      state: await loadState(input.nowMs),
+      nowMs: input.nowMs,
+    });
+    return { kind: 'rendered', rendered, toast: s.callbackSaved };
+  }
+
   return {
     async start({ telegramUserId, uiLanguage }) {
       return renderStart({ telegramUserId, uiLanguage, nowMs: clock.now() });
@@ -3467,6 +3524,35 @@ export function createAdminPanelService(deps: {
         };
       }
       return renderScreen({ telegramUserId, role, uiLanguage, screen, nowMs: clock.now() });
+    },
+
+    async setCap({ telegramUserId, role, uiLanguage, cap }) {
+      const s = ADMIN_PANEL_STRINGS[uiLanguage];
+      if (!canSetDailyCap(role)) {
+        return {
+          kind: 'reply',
+          text: escapeTelegramHtml(s.capPermissionDenied),
+        };
+      }
+      const applied = await applyCapChange({
+        telegramUserId,
+        uiLanguage,
+        cap,
+        nowMs: clock.now(),
+      });
+      if (applied.kind === 'invalid') {
+        return {
+          kind: 'reply',
+          text: escapeTelegramHtml(s.callbackInvalidToken),
+        };
+      }
+      if (applied.kind === 'no_change') {
+        return {
+          kind: 'reply',
+          text: escapeTelegramHtml(s.callbackNoChange),
+        };
+      }
+      return { ...applied.rendered, toast: applied.toast };
     },
 
     async handleCallback({ telegramUserId, role, uiLanguage, token, callbackMeta }) {
@@ -3685,6 +3771,29 @@ export function createAdminPanelService(deps: {
           asNewMessage: true,
         };
       }
+      // ADR-0097 §5 — the cap number is an ADMIN action (any bot admin
+      // except the read-only viewer), NOT owner-only: it is checked
+      // BEFORE the owner/chief_editor blanket gate below, so editors
+      // and reviewers can set/clear the cap too. Mode/event stay
+      // under the blanket gate.
+      if (payload.op === 'set_cap' || payload.op === 'set_cap_auto') {
+        if (!canSetDailyCap(role)) {
+          return answer(s.callbackPermissionDenied);
+        }
+        const applied = await applyCapChange({
+          telegramUserId,
+          uiLanguage,
+          cap: payload.op === 'set_cap_auto' ? 'auto' : payload.cap,
+          nowMs,
+        });
+        if (applied.kind === 'invalid') {
+          return answer(s.callbackInvalidToken);
+        }
+        if (applied.kind === 'no_change') {
+          return answer(s.callbackNoChange);
+        }
+        return { ...applied.rendered, toast: applied.toast };
+      }
       // Mutations: owner + chief_editor ONLY. The token burns and nothing
       // moves for any other role — the denial is the toast, never a write.
       if (!canChangePublishingSettings(role)) {
@@ -3899,46 +4008,6 @@ export function createAdminPanelService(deps: {
           nowMs,
         });
         return { ...rendered, toast: s.callbackSaved };
-      }
-      if (payload.op === 'set_cap') {
-        const outcome = await setDailyCap(executor, {
-          cap: payload.cap,
-          actorId: telegramUserId,
-          nowMs,
-        });
-        if (outcome.kind === 'invalid') {
-          return answer(s.callbackInvalidToken);
-        }
-        if (outcome.kind === 'no_change') {
-          return answer(s.callbackNoChange);
-        }
-        const rendered = await renderCap({
-          telegramUserId,
-          uiLanguage,
-          state: await loadState(nowMs),
-          nowMs,
-        });
-        return { ...rendered, toast: s.callbackSaved };
-      }
-      if (payload.op === 'set_cap_auto') {
-        // ADR-0092 §3 — switch to AUTO. The autoCap for today is the
-        // floor; the cron refreshes it from the fresh-news count on
-        // the next tick (and the panel shows the effective cap).
-        const outcome = await setAutoCap(executor, {
-          autoCap: AUTO_CAP_FLOOR,
-          actorId: telegramUserId,
-          nowMs,
-        });
-        if (outcome.kind === 'no_change') {
-          return answer(s.callbackNoChange);
-        }
-        const rendered = await renderCap({
-          telegramUserId,
-          uiLanguage,
-          state: await loadState(nowMs),
-          nowMs,
-        });
-        return { ...rendered, toast: s.callbackCapAuto };
       }
       if (payload.op !== 'set_event') {
         return answer(s.callbackInvalidToken);

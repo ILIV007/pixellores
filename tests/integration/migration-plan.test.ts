@@ -83,6 +83,7 @@ describe('migration plan validation (pure — no database access)', () => {
       '0013_bridge_gate_progress',
       '0014_dlq_resurrection',
       '0015_gate_outcome_eligible_short',
+      '0016_gate_outcome_deferred',
     ]);
     expect(REAL_V2.version).toBe(2);
     expect(MIGRATIONS[2]!.version).toBe(3);
@@ -237,14 +238,15 @@ describe('applyMigrations — incremental, future-safe semantics', () => {
       '0013_bridge_gate_progress',
       '0014_dlq_resurrection',
       '0015_gate_outcome_eligible_short',
+      '0016_gate_outcome_deferred',
     ]);
-    expect(andAgain.finalVersion).toBe(15);
+    expect(andAgain.finalVersion).toBe(16);
 
     // No duplicate probe rows: the version-2 statements did not run again.
     const count = await db.prepare(`SELECT COUNT(*) AS n FROM migration_v2_probe`).first<{
       n: number;
     }>();
     expect(count?.n).toBe(1);
-    expect(await appliedSchemaVersion()).toBe(15);
+    expect(await appliedSchemaVersion()).toBe(16);
   });
 });

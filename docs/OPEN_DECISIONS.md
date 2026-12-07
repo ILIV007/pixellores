@@ -577,4 +577,9 @@ written, takes 0016 (schema 15 → 16) and widens the 0015 CHECK.
 Tonight's queue is single-category, so no deferral can occur tonight;
 the follow-up matters once ingestion diversifies the queue.
 
-**Status:** Open — follow-up after the 09:00 review.
+**Status:** CLOSED 2026-12-07 (Phase 67, ADR-0097 §5, migration 0016,
+schema 15 → 16): the CHECK admits `deferred`; every deferral is
+recorded distinctly (`category_share_cap` / `guide_lane` /
+`rewrite_deferred`) and counts as a failure (+1), so repeatedly-deferred
+drafts sink below unevaluated ones in the existing
+`consecutive_failures` scan order (no scan change needed).

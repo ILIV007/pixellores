@@ -436,12 +436,19 @@ export function createEditorialRewriteDraftHandler(
     // the SAME midnight deferral — refunds could reopen units sooner,
     // but the engine's only deferral primitive is the retry delay, and
     // midnight is the safe boundary for both.
+    //
+    // ADR-0097 §4 — the reason code MUST be `job_budget_parked`, not the
+    // generic `job_handler_retryable_error`: the engine honors a
+    // retryAfter floor past its 1h backoff cap ONLY for that code
+    // (ADR-0083, `decideRetry`). With the generic code the midnight
+    // deferral was clamped to 1h, so a denied rewrite re-ran hourly and
+    // burned its 10 attempts before the reset.
     if (outcome.reason === 'budget_denied' || outcome.reason === 'budget_pressure') {
       await recordRealRewriteRun(jobId, generation, observed, inputHash, rewriteFinishedAtMs);
       logger?.info('editorial.rewrite_draft.quota_deferred', { draftId: draft.id });
       return {
         kind: 'retry',
-        reasonCode: 'job_handler_retryable_error',
+        reasonCode: 'job_budget_parked',
         retryAfterMs: msUntilNextTehranMidnight(rewriteFinishedAtMs),
       };
     }

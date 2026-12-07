@@ -181,6 +181,13 @@ export const FACT_GUARD_LIMITATIONS = [
  * substrings of the ONE normalization; both Persian spellings (space and
  * ZWNJ) of the transfer phrase are listed explicitly. Bump this list ONLY
  * with a documented contract change (the version is the report's).
+ *
+ * ADR-0097 §2: the English `rumor`/`rumour` tokens join the list — the
+ * evidence is English RSS while the claim is Persian, so a Persian
+ * «شایعات» in the claim against English "rumors" in the evidence used to
+ * read as `rumor_marker_not_observed_in_evidence` (false positive on
+ * the Ed Boon post, msg 34). Matching is case-insensitive (see
+ * `markersIn`): the normalization does not lowercase, so the lens does.
  */
 export const FACT_GUARD_RUMOR_MARKERS: readonly string[] = [
   'شایعه',
@@ -197,6 +204,12 @@ export const FACT_GUARD_RUMOR_MARKERS: readonly string[] = [
   'به گفته',
   'طبق اعلام',
   'حدس زده می‌شود',
+  // ADR-0097 §2 — English tokens: the evidence is English RSS, the
+  // claim Persian. 'rumor' covers rumor/rumors/rumored; 'rumour' the
+  // UK spelling (rumour/rumours/rumoured). All markers are lowercase;
+  // `markersIn` lowercases the haystack, so case never matters.
+  'rumor',
+  'rumour',
 ];
 
 /**
@@ -309,7 +322,13 @@ function sortUnique(values: readonly string[]): readonly string[] {
 }
 
 function markersIn(normalizedText: string, markers: readonly string[]): readonly string[] {
-  const found = markers.filter((marker) => normalizedText.includes(marker));
+  // ADR-0097 §2 — case-insensitive: the normalization does not
+  // lowercase, and the evidence is English (a sentence-initial
+  // "Rumors" must match the lowercase 'rumor' marker). Persian has no
+  // case, so lowercasing the haystack is a no-op for it. The reported
+  // tokens are the list entries themselves, so casing never leaks out.
+  const haystack = normalizedText.toLowerCase();
+  const found = markers.filter((marker) => haystack.includes(marker));
   return sortUnique(found);
 }
 

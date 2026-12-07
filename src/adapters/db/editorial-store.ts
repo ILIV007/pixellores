@@ -647,7 +647,7 @@ export async function replaceDraftFactGuardReport(
 
 /** The gate verdict family a progress row records (never a free string). */
 export type GateEvaluationOutcome =
-  'eligible_auto' | 'eligible_short' | 'requires_review' | 'refused';
+  'eligible_auto' | 'eligible_short' | 'requires_review' | 'refused' | 'deferred';
 
 /**
  * ADR-0074 — record one bridge gate evaluation (migration 0013). The
@@ -656,6 +656,10 @@ export type GateEvaluationOutcome =
  * last failure reason rides along for diagnosis. The write is
  * best-effort progress, never a gate: a caller that cannot record an
  * evaluation logs and continues — the pass's verdicts stand either way.
+ *
+ * ADR-0097 §5 (OD-024): a `deferred` outcome ALSO increments the count
+ * — a deferral is not a pass, and repeatedly-deferred drafts must sink
+ * below unevaluated ones in the `consecutive_failures` scan order.
  */
 export async function recordGateEvaluation(
   executor: DbExecutor,
@@ -674,7 +678,7 @@ export async function recordGateEvaluation(
           ON CONFLICT(draft_id) DO UPDATE SET
             last_evaluated_at_ms = excluded.last_evaluated_at_ms,
             last_outcome = excluded.last_outcome,
-            consecutive_failures = CASE WHEN excluded.last_outcome IN ('requires_review', 'refused')
+            consecutive_failures = CASE WHEN excluded.last_outcome IN ('requires_review', 'refused', 'deferred')
               THEN draft_gate_evaluations.consecutive_failures + 1 ELSE 0 END,
             last_failure_reason = excluded.last_failure_reason,
             updated_at_ms = excluded.updated_at_ms`,

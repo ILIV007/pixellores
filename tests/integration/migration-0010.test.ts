@@ -50,19 +50,19 @@ beforeEach(async () => {
   // 0011 + 0012 + 0013 are pending; on later tests this is an idempotent no-op. Either way the
   // database ends at version 14.
   const upgrade = await applyMigrations(db);
-  expect(upgrade.finalVersion).toBe(15);
+  expect(upgrade.finalVersion).toBe(16);
 });
 
 describe('slice 8 — migration 0010: Soul versioning (schema 9 → 10)', () => {
   it('applies 0010 + 0011 + 0012 + 0013 + 0014 as the only pending steps on a fresh schema-v9 database', async () => {
     const rerun = await applyMigrations(db);
     expect(rerun.applied).toEqual([]);
-    expect(rerun.finalVersion).toBe(15);
-    expect(await appliedSchemaVersion()).toBe(15);
+    expect(rerun.finalVersion).toBe(16);
+    expect(await appliedSchemaVersion()).toBe(16);
     const idRow = await executor.first<{ value: string }>({
       sql: `SELECT value FROM schema_metadata WHERE key = 'migration_id'`,
     });
-    expect(idRow?.value).toBe('0015_gate_outcome_eligible_short');
+    expect(idRow?.value).toBe('0016_gate_outcome_deferred');
   });
 
   it('enforces the souls CHECK constraints at the database level', async () => {

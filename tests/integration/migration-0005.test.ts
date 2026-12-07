@@ -244,14 +244,15 @@ describe('migration 0004+0005+0006+0007+0008+0009+0010+0011+0012+0013+0014+0015 
       '0013_bridge_gate_progress',
       '0014_dlq_resurrection',
       '0015_gate_outcome_eligible_short',
+      '0016_gate_outcome_deferred',
     ]);
-    expect(result.finalVersion).toBe(15);
+    expect(result.finalVersion).toBe(16);
 
     // The metadata records the FINAL step of the linear chain — and the
     // final step PROVES every earlier step ran (strict continuity).
     const metadata = await metadataByKey();
-    expect(metadata.get('schema_version')).toBe('15');
-    expect(metadata.get('migration_id')).toBe('0015_gate_outcome_eligible_short');
+    expect(metadata.get('schema_version')).toBe('16');
+    expect(metadata.get('migration_id')).toBe('0016_gate_outcome_deferred');
 
     // BOTH capabilities are now physically present — the sequential SQL
     // apply (the real Wrangler order) leaves 0004's changes visible:
@@ -307,9 +308,10 @@ describe('migration 0004+0005+0006+0007+0008+0009+0010+0011+0012+0013+0014+0015 
       '0013_bridge_gate_progress',
       '0014_dlq_resurrection',
       '0015_gate_outcome_eligible_short',
+      '0016_gate_outcome_deferred',
     ]);
-    expect(result.finalVersion).toBe(15);
-    expect((await metadataByKey()).get('schema_version')).toBe('15');
+    expect(result.finalVersion).toBe(16);
+    expect((await metadataByKey()).get('schema_version')).toBe('16');
     expect(await hasColumn('source_state', 'poll_owner_job_id')).toBe(true);
     expect(await tableNamesLike('admin_post_%')).toHaveLength(5);
   });
@@ -318,7 +320,7 @@ describe('migration 0004+0005+0006+0007+0008+0009+0010+0011+0012+0013+0014+0015 
     await applyMigrations(db);
     const second = await applyMigrations(db);
     expect(second.applied).toEqual([]);
-    expect(second.finalVersion).toBe(15);
+    expect(second.finalVersion).toBe(16);
   });
 
   it('creates the guarded indexes (ownership + partial UNIQUE primary publication per version)', async () => {
@@ -460,12 +462,12 @@ describe('migration 0004+0005 — schema capability detection at every linear st
     });
   });
 
-  it('resolves ALL capabilities at schema 15 (0015 id, linear final state)', async () => {
+  it('resolves ALL capabilities at schema 16 (0016 id, linear final state)', async () => {
     await applyMigrations(db);
     const capability = await resolveSchemaCapability(executor());
     expect(capability).toEqual({
-      kind: 'known_v15_gate_outcome_eligible_short',
-      appliedSchemaVersion: 15,
+      kind: 'known_v16_gate_outcome_deferred',
+      appliedSchemaVersion: 16,
     });
   });
 
@@ -582,10 +584,10 @@ describe('migration 0004+0005 — failure atomicity and rollback on real D1', ()
     expect(metadata.get('migration_id')).toBe('0004_source_poll_ownership');
     expect(await hasColumn('source_state', 'poll_owner_job_id')).toBe(true);
 
-    // Recovery: drop the colliding table and the chain completes to 15.
+    // Recovery: drop the colliding table and the chain completes to 16.
     await db.exec('DROP TABLE admin_post_drafts');
     const recovery = await applyMigrations(db);
-    expect(recovery.finalVersion).toBe(15);
-    expect((await metadataByKey()).get('schema_version')).toBe('15');
+    expect(recovery.finalVersion).toBe(16);
+    expect((await metadataByKey()).get('schema_version')).toBe('16');
   });
 });

@@ -52,8 +52,8 @@ async function appliedSchemaVersion(): Promise<number> {
 }
 
 // Slice 9: the first test below advances the shared per-file database to
-// version 14 (the full plan continues past 0007 with exactly 0008 + 0009 +
-// 0010 + 0011 + 0012 + 0013 + 0014). Later tests' beforeEach therefore sees finalVersion 14, not 7 — the
+// version 16 (the full plan continues past 0007 with exactly 0008 + 0009 +
+// 0010 + 0011 + 0012 + 0013 + 0014 + 0015 + 0016). Later tests' beforeEach therefore sees finalVersion 16, not 7 — the
 // flag keeps the version assertion honest about which state the file is in.
 let fullPlanApplied = false;
 
@@ -63,12 +63,12 @@ beforeEach(async () => {
   await applyMigrations(db, V6_ONLY);
   // Upgrade to the V7-capped plan — on the first run ONLY 0007 is
   // pending; on later tests this is an idempotent no-op. Either way the
-  // database ends at version 7 (the full default plan continues to 14;
+  // database ends at version 7 (the full default plan continues to 16;
   // see the first test below) — unless the first test already advanced
-  // the shared database to 14, in which case the capped plan is a no-op
-  // at version 14.
+  // the shared database to 16, in which case the capped plan is a no-op
+  // at version 16.
   const upgrade = await applyMigrations(db, V7_ONLY);
-  expect(upgrade.finalVersion).toBe(fullPlanApplied ? 15 : 7);
+  expect(upgrade.finalVersion).toBe(fullPlanApplied ? 16 : 7);
 });
 
 describe('slice 4 — migration 0007: inbound pipeline tables (schema 6 → 7)', () => {
@@ -93,9 +93,10 @@ describe('slice 4 — migration 0007: inbound pipeline tables (schema 6 → 7)',
       '0013_bridge_gate_progress',
       '0014_dlq_resurrection',
       '0015_gate_outcome_eligible_short',
+      '0016_gate_outcome_deferred',
     ]);
-    expect(full.finalVersion).toBe(15);
-    expect(await appliedSchemaVersion()).toBe(15);
+    expect(full.finalVersion).toBe(16);
+    expect(await appliedSchemaVersion()).toBe(16);
     // The shared per-file database is now at version 14; later tests'
     // beforeEach must expect 13, not 7.
     fullPlanApplied = true;

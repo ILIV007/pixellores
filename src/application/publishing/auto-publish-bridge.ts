@@ -255,7 +255,7 @@ async function recordGateEvaluationQuietly(
     readonly logger?: Logger;
   },
   draftId: string,
-  outcome: 'eligible_auto' | 'eligible_short' | 'requires_review' | 'refused',
+  outcome: 'eligible_auto' | 'eligible_short' | 'requires_review' | 'refused' | 'deferred',
   failureReason: string | null,
 ): Promise<void> {
   try {
@@ -684,6 +684,11 @@ export async function bridgeReadyDrafts(input: {
           });
           continue;
         }
+        // ADR-0097 §5 (OD-024): record the deferral distinctly — the
+        // draft stays `ready`, and without a row the next pass would
+        // re-scan it at the front (consecutive_failures 0) and head-block
+        // the alternatives behind it.
+        await recordGateEvaluationQuietly(input, draft.id, 'deferred', 'rewrite_deferred');
         deferredRewrite += 1;
         continue;
       }
@@ -708,6 +713,8 @@ export async function bridgeReadyDrafts(input: {
       continue;
     }
     if (lane === 'guide' && guidesApproved >= MAX_GUIDES_PER_BRIDGE_PASS) {
+      // ADR-0097 §5 (OD-024): record the deferral distinctly (see above).
+      await recordGateEvaluationQuietly(input, draft.id, 'deferred', 'guide_lane');
       deferredGuideLane += 1;
       continue;
     }
@@ -735,6 +742,8 @@ export async function bridgeReadyDrafts(input: {
         alternativeCategoryAvailable,
       });
       if (!cap.ok || !cap.value.allowed) {
+        // ADR-0097 §5 (OD-024): record the deferral distinctly (see above).
+        await recordGateEvaluationQuietly(input, draft.id, 'deferred', 'category_share_cap');
         deferredCategoryCap += 1;
         continue;
       }

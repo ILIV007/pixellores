@@ -238,6 +238,7 @@ export const BRIDGE_GATE_PROGRESS_SCHEMA_VERSION = 13;
 export const SCHEMA_BRIDGE_GATE_PROGRESS_MIGRATION_ID = '0013_bridge_gate_progress';
 export const SCHEMA_DLQ_RESURRECTION_MIGRATION_ID = '0014_dlq_resurrection';
 export const SCHEMA_GATE_OUTCOME_ELIGIBLE_SHORT_MIGRATION_ID = '0015_gate_outcome_eligible_short';
+export const SCHEMA_GATE_OUTCOME_DEFERRED_MIGRATION_ID = '0016_gate_outcome_deferred';
 
 /** The distinct, typed capability states (R19-01 — no boolean merge). */
 export type SchemaCapability =
@@ -381,6 +382,17 @@ export type SchemaCapability =
       readonly appliedSchemaVersion: 15;
     }
   | {
+      /**
+       * ADR-0097 §5: the LINEAR final candidate state — 0016 applied on
+       * top of 0015. ALL capabilities are present, plus the `deferred`
+       * gate outcome in the `draft_gate_evaluations.last_outcome` CHECK
+       * (0016, OD-024). Every ingestion path treats this state exactly
+       * like the ownership mode.
+       */
+      readonly kind: 'known_v16_gate_outcome_deferred';
+      readonly appliedSchemaVersion: 16;
+    }
+  | {
       readonly kind: 'unresolved';
       readonly reason: SchemaCapabilityUnresolvedReason;
     };
@@ -422,7 +434,8 @@ export async function resolveSchemaCapability(executor: DbExecutor): Promise<Sch
     parsed === 12 ||
     parsed === 13 ||
     parsed === 14 ||
-    parsed === 15
+    parsed === 15 ||
+    parsed === 16
   ) {
     // The migration_id distinguishes the shapes a version number alone can
     // never prove: at version 4 the ownership column exists ONLY under the
@@ -440,7 +453,9 @@ export async function resolveSchemaCapability(executor: DbExecutor): Promise<Sch
     // 13 the linear chain requires the 0013 id (and implies 0004..0012's
     // changes); at version 14 the linear chain requires the 0014 id
     // (and implies 0004..0013's changes); at version 15 the linear
-    // chain requires the 0015 id (and implies 0004..0014's changes).
+    // chain requires the 0015 id (and implies 0004..0014's changes);
+    // at version 16 the linear chain requires the 0016 id (and implies
+    // 0004..0015's changes).
     // Anything else is UNRESOLVED — no invented valid shapes.
     let idRow: { value: string } | null;
     try {
@@ -501,6 +516,9 @@ export async function resolveSchemaCapability(executor: DbExecutor): Promise<Sch
     }
     if (parsed === 15 && idRow.value === SCHEMA_GATE_OUTCOME_ELIGIBLE_SHORT_MIGRATION_ID) {
       return { kind: 'known_v15_gate_outcome_eligible_short', appliedSchemaVersion: 15 };
+    }
+    if (parsed === 16 && idRow.value === SCHEMA_GATE_OUTCOME_DEFERRED_MIGRATION_ID) {
+      return { kind: 'known_v16_gate_outcome_deferred', appliedSchemaVersion: 16 };
     }
     return { kind: 'unresolved', reason: 'schema_capability_migration_id_unknown' };
   }

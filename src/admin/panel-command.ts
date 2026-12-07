@@ -5,6 +5,9 @@
  *   `/menu`           main panel
  *   `/menu mode`      mode screen
  *   `/menu cap`       cap screen
+ *   `/menu cap <n>`   set a FREE-FORM daily cap (ADR-0097 §5: any
+ *                     positive integer the admin types — no presets)
+ *   `/menu cap auto`  clear the cap back to no-limit AUTO
  *   `/menu event`     event screen
  *   `/menu schedule`  schedule screen (combined panel §4)
  *   `/menu drafts`    drafts & queue screen (combined panel §5)
@@ -20,16 +23,20 @@
  *
  * Validation happens BEFORE any store access:
  * - The remainder must be a single token — newlines, control characters
- *   and extra tokens are `invalid`.
+ *   and extra tokens are `invalid` — except the two-token `cap <n|auto>`
+ *   form above.
  *
  * The parser is pure: it never touches D1, never logs, and never echoes
  * the rejected input (the caller renders the static invalid-usage text).
  */
 import type { PanelScreen } from './panel-strings';
+import { isValidDailyCap } from '../domain/publishing/publishing-settings';
 
 export type MenuArgumentParse =
   | { readonly kind: 'main' }
   | { readonly kind: 'screen'; readonly screen: Exclude<PanelScreen, 'main'> }
+  | { readonly kind: 'set_cap'; readonly cap: number }
+  | { readonly kind: 'set_cap_auto' }
   | { readonly kind: 'invalid' };
 
 const MENU_SCREENS: readonly string[] = [
@@ -74,6 +81,22 @@ export function parseMenuArgument(remainder: string | undefined): MenuArgumentPa
     return { kind: 'invalid' };
   }
   const tokens = remainder.split(/[ \t]+/u);
+  if (tokens.length === 2 && tokens[0] === 'cap') {
+    // ADR-0097 §5 — `/menu cap <n|auto>`: the free-form cap setter.
+    // 'auto' clears back to no-limit AUTO; a bare integer sets the cap.
+    // Anything else (a second screen name, a non-number, 0, a negative)
+    // is invalid — the number is validated by the domain rule, so the
+    // parser and the store can never disagree about what a cap is.
+    const value = tokens[1] ?? '';
+    if (value === 'auto') {
+      return { kind: 'set_cap_auto' };
+    }
+    if (!/^\d+$/u.test(value)) {
+      return { kind: 'invalid' };
+    }
+    const cap = Number(value);
+    return isValidDailyCap(cap) ? { kind: 'set_cap', cap } : { kind: 'invalid' };
+  }
   if (tokens.length !== 1) {
     return { kind: 'invalid' };
   }

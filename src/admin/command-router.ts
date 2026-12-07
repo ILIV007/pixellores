@@ -530,6 +530,20 @@ export type TelegramAction =
       // 'main' is the bare `/menu` form (panel_main) — a screen argument
       // never names it (parseMenuArgument enforces the same exclusion).
       readonly screen: Exclude<PanelScreen, 'main'>;
+    }
+  | {
+      /**
+       * ADR-0097 §5 — `/menu cap <n|auto>`: the free-form cap setter
+       * (any positive integer, or 'auto' to clear back to no-limit
+       * AUTO). Same gating as `panel_main`; the service re-checks the
+       * admin (non-viewer) rule for the mutation.
+       */
+      readonly type: 'panel_set_cap';
+      readonly chatId: number;
+      readonly telegramUserId: number;
+      readonly role: AdminRole;
+      readonly uiLanguage: AdminUiLanguage;
+      readonly cap: number | 'auto';
     };
 
 export interface CommandRouteContext {
@@ -1669,6 +1683,24 @@ export function createCommandRouter(context: CommandRouteContext): CommandRouter
             role: actor.role,
             uiLanguage: panelUi,
             screen: parsedMenuArgument.screen,
+          };
+        case 'set_cap':
+          return {
+            type: 'panel_set_cap',
+            chatId,
+            telegramUserId: update.fromUserId,
+            role: actor.role,
+            uiLanguage: panelUi,
+            cap: parsedMenuArgument.cap,
+          };
+        case 'set_cap_auto':
+          return {
+            type: 'panel_set_cap',
+            chatId,
+            telegramUserId: update.fromUserId,
+            role: actor.role,
+            uiLanguage: panelUi,
+            cap: 'auto',
           };
         case 'invalid':
           return {

@@ -693,6 +693,7 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
     action:
       | Extract<TelegramAction, { readonly type: 'panel_main' }>
       | Extract<TelegramAction, { readonly type: 'panel_screen' }>
+      | Extract<TelegramAction, { readonly type: 'panel_set_cap' }>
       | Extract<TelegramAction, { readonly type: 'panel_start' }>,
   ): Promise<void> {
     if (adminPanel === undefined) {
@@ -712,12 +713,19 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
               role: action.role,
               uiLanguage: action.uiLanguage,
             })
-          : await adminPanel.screen({
-              telegramUserId: action.telegramUserId,
-              role: action.role,
-              uiLanguage: action.uiLanguage,
-              screen: action.screen,
-            });
+          : action.type === 'panel_set_cap'
+            ? await adminPanel.setCap({
+                telegramUserId: action.telegramUserId,
+                role: action.role,
+                uiLanguage: action.uiLanguage,
+                cap: action.cap,
+              })
+            : await adminPanel.screen({
+                telegramUserId: action.telegramUserId,
+                role: action.role,
+                uiLanguage: action.uiLanguage,
+                screen: action.screen,
+              });
     const buttons = result.buttons as AdminPostButtons | undefined;
     await sendPanelReply(
       action.chatId,
@@ -1173,6 +1181,7 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
         return;
       case 'panel_main':
       case 'panel_screen':
+      case 'panel_set_cap':
       case 'panel_start':
         await executeAdminPanel(action);
         return;

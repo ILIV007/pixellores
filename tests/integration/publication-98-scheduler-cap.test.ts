@@ -15,6 +15,10 @@ import {
   createStoriesPolicyContextProvider,
   type PublicationChannelTransport,
 } from '../../src/application/publishing/scheduler';
+import {
+  dailyPublishSlots,
+  publishWindowStartMs,
+} from '../../src/domain/publishing/publishing-settings';
 import { createLogger } from '../../src/observability/logger';
 import { fixedClock, type MutableClock } from '../../src/shared/time/clock';
 
@@ -76,13 +80,20 @@ async function insertDraft(id: string, storyId: string): Promise<void> {
   });
 }
 
-/** Seed settings.publishing.daily_cap = cap (changed on a different Tehran day, so it is effective today). */
+/** Seed settings.publishing.daily_cap = cap (changed on a different Tehran day, so it is effective today). ADR-0097 §5: a fixed cap is `auto: false` — an absent `auto` parses as AUTO (unlimited) and the gate would never bind. */
 async function seedCap(cap: number): Promise<void> {
   await executor.run({
     sql: `INSERT INTO settings (key, value_json, schema_version, updated_by, updated_at)
           VALUES ('publishing.daily_cap', ?, 1, NULL, ?)`,
     params: [
-      JSON.stringify({ cap, previous_cap: cap, changed_tehran_date: '2023-11-14' }),
+      JSON.stringify({
+        cap,
+        previous_cap: cap,
+        changed_tehran_date: '2023-11-14',
+        auto: false,
+        auto_cap: cap,
+        auto_cap_date: '',
+      }),
       NOW_MORNING,
     ],
   });
@@ -179,6 +190,12 @@ describe('publishing-98 scheduler cap binding (ADR-0084)', () => {
       approvalMode: 'safe_auto',
       nowMs: clock.now(),
     });
+    // ADR-0097 §6 — capped-day pacing: the first slot for cap 6 on
+    // 2023-11-15 is 10:07 Tehran, minutes AFTER the 10:00 test clock
+    // (the forged counted bucket has no publications rows, so the
+    // pacing index is 0). Advance past it so the send is due.
+    const firstSlot = dailyPublishSlots(CAP, publishWindowStartMs(clock.now()))[0]!;
+    clock.advance(firstSlot - clock.now() + 60_000);
     const transport = makeTransport();
     const scheduler = buildScheduler(transport);
     const report = await scheduler.scanDuePublications();
@@ -188,6 +205,36 @@ describe('publishing-98 scheduler cap binding (ADR-0084)', () => {
     const row = await findPublicationById(executor, 'pub-under');
     expect(row?.status).toBe('published');
     expect((await readTodayCounts(executor, { nowMs: NOW_MORNING })).counted).toBe(CAP);
+  });
+
+  it('ADR-0097 §6 — before its slot, an autonomous row defers with pacing_wait (no send)', async () => {
+    await seedCap(CAP);
+    await insertStory('s-pacing');
+    await insertDraft('d-pacing', 's-pacing');
+    await enqueuePublication(executor, {
+      publicationId: 'pub-pacing',
+      draftId: 'd-pacing',
+      destination: DESTINATION,
+      priorityScore: 62,
+      approvalMode: 'safe_auto',
+      nowMs: clock.now(),
+    });
+    // 10:00 Tehran is 7 minutes BEFORE the first slot (10:07) for cap
+    // 6 on 2023-11-15 — the gate allows (0 of 6) but pacing holds it.
+    const transport = makeTransport();
+    const scheduler = buildScheduler(transport);
+    const report = await scheduler.scanDuePublications();
+
+    expect(report.details[0]).toMatchObject({
+      publicationId: 'pub-pacing',
+      outcome: 'deferred_policy',
+      code: 'pacing_wait',
+    });
+    expect(transport.calls).toBe(0);
+    const row = await findPublicationById(executor, 'pub-pacing');
+    expect(row?.status).toBe('pending');
+    expect(row?.attempts).toBe(0);
+    expect(row?.run_after).toBe(NOW_MORNING + REEVALUATE_MS);
   });
 
   it('owner row sends AT the cap — the check never applies to approval mode', async () => {
@@ -211,5 +258,12 @@ describe('publishing-98 scheduler cap binding (ADR-0084)', () => {
     expect(transport.calls).toBe(1);
     const row = await findPublicationById(executor, 'pub-owner');
     expect(row?.status).toBe('published');
+    // ADR-0097 §3 (PR #51 counting gap, ADR-0084 honest gap): the owner
+    // send counts in the separate owner bucket — the counted bucket
+    // stays AT the cap, so the next autonomous row is not deferred by
+    // an owner post until the reset.
+    const counts = await readTodayCounts(executor, { nowMs: NOW_MORNING });
+    expect(counts.counted).toBe(CAP);
+    expect(counts.owner).toBe(1);
   });
 });

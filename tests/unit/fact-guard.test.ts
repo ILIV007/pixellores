@@ -283,6 +283,29 @@ describe('fact guard — the rumor lens (hedging language is observed, promotion
     expect(report.claims[0]!.reviewRequired).toBe(true);
   });
 
+  it('ADR-0097 §2 — Persian «شایعات» in the claim vs English "rumors" in the evidence ⇒ reflected, not a false positive', () => {
+    // The Ed Boon post (msg 34): the evidence is English RSS, the
+    // claim Persian — the old Persian-only list read the Persian marker
+    // against an unmarked English excerpt as
+    // `rumor_marker_not_observed_in_evidence`. The English token now
+    // matches too, so both sides are hedged.
+    const report = build({
+      claims: claims({ text: 'طبق شایعات، بازی ریبوت می‌شود.' }),
+      excerptText: 'Rumors suggest the game is getting a reboot.',
+    });
+    expect(findingsOf(report, 0).has('rumor_language_reflected')).toBe(true);
+    expect(findingsOf(report, 0).has('rumor_marker_not_observed_in_evidence')).toBe(false);
+    expect(report.claims[0]!.reviewRequired).toBe(false);
+  });
+
+  it('ADR-0097 §2 — matching is case-insensitive (sentence-initial "Rumors" matches the lowercase marker)', () => {
+    const report = build({
+      claims: claims({ text: 'شایعه شده است بازی ریبوت می‌شود.' }),
+      excerptText: 'Rumors suggest the game is getting a reboot.',
+    });
+    expect(findingsOf(report, 0).has('rumor_language_reflected')).toBe(true);
+  });
+
   it('the FLAGSHIP case: source rumor language ABSENT from the claim ⇒ promotion-to-fact risk (review, never false)', () => {
     const report = build({
       claims: claims({ text: 'بازی در سال ۲۰۲۵ عرضه می‌شود.' }),

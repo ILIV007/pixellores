@@ -21,6 +21,7 @@ import {
   readTodayCounts,
   recordOwnerPublication,
   recordPublication,
+  refreshAutoCap,
   setDailyCap,
   setPublishMode,
   triggerEventOnP0,
@@ -29,12 +30,17 @@ import {
   AUTO_CAP_FLOOR,
   DEFAULT_DAILY_CAP,
   canChangePublishingSettings,
+  canSetDailyCap,
   computeAutoCap,
+  dailyPublishSlots,
   effectiveDailyCap,
   evaluatePublishGate,
   minGapMinutes,
+  nextDailyCapRecord,
   nextTehranDate,
+  publishWindowStartMs,
   resolveEventState,
+  resolvePacingSlot,
   tehranDateOf,
   type DailyCapRecord,
 } from '../../src/domain/publishing/publishing-settings';
@@ -212,6 +218,19 @@ describe('the /menu argument grammar (pure)', () => {
     expect(parseMenuArgument('mode\ncap')).toEqual({ kind: 'invalid' });
     expect(parseMenuArgument('MODE')).toEqual({ kind: 'invalid' });
   });
+
+  it('ADR-0097 §5 — /menu cap <n|auto> sets a free-form cap or clears back to AUTO', () => {
+    expect(parseMenuArgument('cap 10')).toEqual({ kind: 'set_cap', cap: 10 });
+    expect(parseMenuArgument('cap 1')).toEqual({ kind: 'set_cap', cap: 1 });
+    expect(parseMenuArgument('cap 100')).toEqual({ kind: 'set_cap', cap: 100 });
+    expect(parseMenuArgument('cap auto')).toEqual({ kind: 'set_cap_auto' });
+    expect(parseMenuArgument('cap 0')).toEqual({ kind: 'invalid' });
+    expect(parseMenuArgument('cap -1')).toEqual({ kind: 'invalid' });
+    expect(parseMenuArgument('cap 1.5')).toEqual({ kind: 'invalid' });
+    expect(parseMenuArgument('cap abc')).toEqual({ kind: 'invalid' });
+    expect(parseMenuArgument('cap 10 extra')).toEqual({ kind: 'invalid' });
+    expect(parseMenuArgument('cap AUTO')).toEqual({ kind: 'invalid' });
+  });
 });
 
 describe('the publishing-settings domain (pure)', () => {
@@ -244,7 +263,7 @@ describe('the publishing-settings domain (pure)', () => {
     expect(effectiveDailyCap(changed, TOMORROW_TEHRAN)).toBe(12);
   });
 
-  it('ADR-0092 §3 — AUTO cap: the stored autoCap binds today, the fixed cap is the fallback before the cron computes it', () => {
+  it('ADR-0097 §5 — AUTO is NO LIMIT: effectiveDailyCap is Infinity whenever auto is on', () => {
     const autoToday: DailyCapRecord = {
       cap: 6,
       previousCap: 6,
@@ -253,8 +272,9 @@ describe('the publishing-settings domain (pure)', () => {
       autoCap: 10,
       autoCapDate: TODAY_TEHRAN,
     };
-    expect(effectiveDailyCap(autoToday, TODAY_TEHRAN)).toBe(10);
-    expect(effectiveDailyCap(autoToday, TOMORROW_TEHRAN)).toBe(6);
+    // The stored autoCap is vestigial — AUTO never binds a count.
+    expect(effectiveDailyCap(autoToday, TODAY_TEHRAN)).toBe(Number.POSITIVE_INFINITY);
+    expect(effectiveDailyCap(autoToday, TOMORROW_TEHRAN)).toBe(Number.POSITIVE_INFINITY);
     const autoNotYetComputed: DailyCapRecord = {
       cap: 6,
       previousCap: 6,
@@ -263,7 +283,82 @@ describe('the publishing-settings domain (pure)', () => {
       autoCap: AUTO_CAP_FLOOR,
       autoCapDate: '',
     };
-    expect(effectiveDailyCap(autoNotYetComputed, TODAY_TEHRAN)).toBe(6);
+    expect(effectiveDailyCap(autoNotYetComputed, TODAY_TEHRAN)).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it('ADR-0097 §5 — switching from AUTO to a fixed cap never stores Infinity as previousCap', () => {
+    const autoRecord: DailyCapRecord = {
+      cap: 6,
+      previousCap: 6,
+      changedTehranDate: '',
+      auto: true,
+      autoCap: 10,
+      autoCapDate: TODAY_TEHRAN,
+    };
+    const fixed = nextDailyCapRecord(autoRecord, 9, TODAY_TEHRAN);
+    expect(fixed.previousCap).toBe(6);
+    expect(fixed.auto).toBe(false);
+    expect(effectiveDailyCap(fixed, TODAY_TEHRAN)).toBe(6);
+    expect(effectiveDailyCap(fixed, TOMORROW_TEHRAN)).toBe(9);
+  });
+
+  it('ADR-0097 §5 — the cap number is an admin action: every role except viewer may set it', () => {
+    expect(canSetDailyCap('owner')).toBe(true);
+    expect(canSetDailyCap('chief_editor')).toBe(true);
+    expect(canSetDailyCap('editor')).toBe(true);
+    expect(canSetDailyCap('reviewer')).toBe(true);
+    expect(canSetDailyCap('source_manager')).toBe(true);
+    expect(canSetDailyCap('viewer')).toBe(false);
+    // Mode/event stay owner/chief_editor-only.
+    expect(canChangePublishingSettings('editor')).toBe(false);
+    expect(canChangePublishingSettings('viewer')).toBe(false);
+  });
+
+  it('ADR-0097 §6 — the pacing window starts at the latest 07:00 Tehran at or before now', () => {
+    // 2025-10-09 Tehran (UTC+3:30): 07:00 = 03:30 UTC, 01:00 = 21:30 UTC (prev day).
+    const day0700 = Date.UTC(2025, 9, 9, 3, 30);
+    const day0800 = Date.UTC(2025, 9, 9, 4, 30);
+    const day0100 = Date.UTC(2025, 9, 8, 21, 30);
+    const day0500 = Date.UTC(2025, 9, 9, 1, 30);
+    expect(publishWindowStartMs(day0800)).toBe(day0700);
+    expect(publishWindowStartMs(day0700)).toBe(day0700);
+    expect(publishWindowStartMs(day0100)).toBe(Date.UTC(2025, 9, 8, 3, 30));
+    expect(publishWindowStartMs(day0500)).toBe(Date.UTC(2025, 9, 8, 3, 30));
+  });
+
+  it('ADR-0097 §6 — daily slots are deterministic, sorted, inside the 19h window, bounded at 256', () => {
+    const start = Date.UTC(2025, 9, 9, 3, 30);
+    const slots = dailyPublishSlots(6, start);
+    expect(slots).toHaveLength(6);
+    expect([...slots].sort((a, b) => a - b)).toEqual(slots);
+    for (const slot of slots) {
+      expect(slot).toBeGreaterThanOrEqual(start);
+      expect(slot).toBeLessThan(start + 19 * 60 * 60 * 1000);
+    }
+    expect(dailyPublishSlots(6, start)).toEqual(slots);
+    expect(dailyPublishSlots(7, start)).not.toEqual(slots);
+    expect(dailyPublishSlots(1000, start)).toHaveLength(256);
+  });
+
+  it('ADR-0097 §6 — pacing waits for the next slot; unlimited AUTO and a spent quota are always due', () => {
+    const start = Date.UTC(2025, 9, 9, 3, 30);
+    const slots = dailyPublishSlots(6, start);
+    const first = slots[0]!;
+    expect(resolvePacingSlot({ cap: 6, nowMs: first - 1, publishedInWindow: 0 })).toEqual({
+      due: false,
+      slotMs: first,
+    });
+    expect(resolvePacingSlot({ cap: 6, nowMs: first, publishedInWindow: 0 })).toEqual({
+      due: true,
+      slotMs: first,
+    });
+    expect(resolvePacingSlot({ cap: 6, nowMs: start, publishedInWindow: 6 })).toEqual({
+      due: true,
+      slotMs: null,
+    });
+    expect(
+      resolvePacingSlot({ cap: Number.POSITIVE_INFINITY, nowMs: start, publishedInWindow: 0 }),
+    ).toEqual({ due: true, slotMs: null });
   });
 
   it('ADR-0092 §3 — computeAutoCap clamps the fresh-news count to [6, 12]', () => {
@@ -414,14 +509,14 @@ describe('the /menu router (flag-off and RBAC)', () => {
 });
 
 describe('the /menu screens over the real ingress', () => {
-  it('shows the defaults on the main panel: auto, cap 15, 0 of 15, channel-edit line', async () => {
+  it('shows the defaults on the main panel: auto, no-limit cap, 0 of ∞, channel-edit line', async () => {
     const bot = createCapturingBotApi();
     const harness = buildReviewHarness({ panelEnabled: true, botApi: bot.client });
     await harness.ingress.processUpdate(privateMessage(201, OWNER_ID, '/menu'));
     expect(bot.sends).toHaveLength(1);
     const main = bot.sends[0]!;
     expect(main.text).toContain('auto');
-    expect(main.text).toContain('0 of 15');
+    expect(main.text).toContain('0 of ∞');
     // v2: no event line while the event is off (the line appears only
     // when active); Channel Edit is a status line, not a toggle.
     expect(main.text).not.toContain('Event is ON');
@@ -569,32 +664,26 @@ describe('the /menu screens over the real ingress', () => {
     expect(bot.edits[1]?.keyboardTokens).toHaveLength(5);
   });
 
-  it('the chief editor may change the cap; an editor may not', async () => {
+  it('ADR-0097 §5 — the chief editor AND an editor may change the cap; a viewer may not', async () => {
     await seedAdmin(CHIEF_EDITOR_ID, 'chief_editor');
     await seedAdmin(EDITOR_ID, 'editor');
+    await seedAdmin(VIEWER_ID, 'viewer');
     const bot = createCapturingBotApi();
     const harness = buildReviewHarness({ panelEnabled: true, botApi: bot.client });
-    await harness.ingress.processUpdate(privateMessage(251, CHIEF_EDITOR_ID, '/menu cap'));
-    // ADR-0092 §3 — the cap screen leads with the AUTO button, then the
-    // presets [6, 12, 15, 18]; the first preset (6) is the 2nd token.
-    const capToken = bot.sends[0]!.keyboardTokens[1]!;
-    await harness.ingress.processUpdate(callbackUpdate(252, CHIEF_EDITOR_ID, capToken.slice(2)));
-    // First preset is 6 (ADR-0084: presets are [6, 12, 15, 18]); v2
-    // answers the terse ✅ Saved toast (no cap-specific toast).
-    expect(bot.answers).toEqual([ADMIN_PANEL_STRINGS.en.callbackSaved]);
-    const capJson = await settingsRow('publishing.daily_cap');
-    expect(JSON.parse(capJson!).cap).toBe(6);
-    // The editor's own cap screen mints editor-bound tokens; the click is denied.
-    await harness.ingress.processUpdate(privateMessage(253, EDITOR_ID, '/menu cap'));
-    const editorToken = bot.sends[1]!.keyboardTokens[1]!;
-    await harness.ingress.processUpdate(callbackUpdate(254, EDITOR_ID, editorToken.slice(2)));
-    expect(bot.answers).toEqual([
-      ADMIN_PANEL_STRINGS.en.callbackSaved,
-      ADMIN_PANEL_STRINGS.en.callbackPermissionDenied,
-    ]);
+    // Chief editor sets 6 via the /menu cap command (no presets anymore).
+    await harness.ingress.processUpdate(privateMessage(251, CHIEF_EDITOR_ID, '/menu cap 6'));
+    expect(bot.sends[0]?.text).toContain('New cap from tomorrow: 6');
     expect(JSON.parse((await settingsRow('publishing.daily_cap'))!).cap).toBe(6);
+    // An editor may change it too — the cap number is an admin action,
+    // not owner-only.
+    await harness.ingress.processUpdate(privateMessage(252, EDITOR_ID, '/menu cap 9'));
+    expect(JSON.parse((await settingsRow('publishing.daily_cap'))!).cap).toBe(9);
+    // The viewer is denied and nothing moves.
+    await harness.ingress.processUpdate(privateMessage(253, VIEWER_ID, '/menu cap 7'));
+    expect(bot.sends[2]?.text).toContain(ADMIN_PANEL_STRINGS.en.capPermissionDenied);
+    expect(JSON.parse((await settingsRow('publishing.daily_cap'))!).cap).toBe(9);
     expect((await auditRows()).filter((row) => row.action === 'settings.cap_changed')).toHaveLength(
-      1,
+      2,
     );
   });
 
@@ -602,10 +691,9 @@ describe('the /menu screens over the real ingress', () => {
     await seedAdmin(CHIEF_EDITOR_ID, 'chief_editor');
     const bot = createCapturingBotApi();
     const harness = buildReviewHarness({ panelEnabled: true, botApi: bot.client });
-    // Start from a fixed cap (6): the AUTO button is the first token.
-    await harness.ingress.processUpdate(privateMessage(261, CHIEF_EDITOR_ID, '/menu cap'));
-    const presetToken = bot.sends[0]!.keyboardTokens[1]!;
-    await harness.ingress.processUpdate(callbackUpdate(262, CHIEF_EDITOR_ID, presetToken.slice(2)));
+    // Start from a fixed cap (6, via the /menu cap command): the AUTO
+    // button is the first token of the cap screen.
+    await harness.ingress.processUpdate(privateMessage(261, CHIEF_EDITOR_ID, '/menu cap 6'));
     expect(JSON.parse((await settingsRow('publishing.daily_cap'))!).auto).toBe(false);
     await harness.ingress.processUpdate(privateMessage(263, CHIEF_EDITOR_ID, '/menu cap'));
     const autoToken = bot.sends[1]!.keyboardTokens[0]!;
@@ -647,18 +735,28 @@ describe('the /menu screens over the real ingress', () => {
 });
 
 describe('the daily cap: next-day rule, D1 counter, Tehran-midnight reset, P0 bypass', () => {
-  it('rejects out-of-range caps at the store boundary', async () => {
+  it('rejects non-caps at the store boundary (ADR-0097 §5: any positive integer is a cap)', async () => {
     const executor = createDbExecutor(env.DB);
-    // ADR-0079 §3.6: the lower bound is 6 (was 12), so 5 is the
-    // out-of-range value below it; 6 itself applies (see the
-    // publication-85 cap test).
-    expect(await setDailyCap(executor, { cap: 5, actorId: OWNER_ID, nowMs: NOW })).toEqual({
+    // Free-form: 5 and 19 are valid caps now — only 0 / negative /
+    // fractional values are invalid, and nothing is stored for them.
+    expect(await setDailyCap(executor, { cap: 0, actorId: OWNER_ID, nowMs: NOW })).toEqual({
       kind: 'invalid',
     });
-    expect(await setDailyCap(executor, { cap: 19, actorId: OWNER_ID, nowMs: NOW })).toEqual({
+    expect(await setDailyCap(executor, { cap: 1.5, actorId: OWNER_ID, nowMs: NOW })).toEqual({
       kind: 'invalid',
     });
     expect(await settingsRow('publishing.daily_cap')).toBeNull();
+  });
+
+  it('ADR-0097 §5 — refreshAutoCap returns Infinity in AUTO mode (no recompute, no write)', async () => {
+    const executor = createDbExecutor(env.DB);
+    // Default record is AUTO: unlimited, and the refresh writes nothing.
+    expect(await refreshAutoCap(executor, { nowMs: NOW })).toBe(Number.POSITIVE_INFINITY);
+    expect(await settingsRow('publishing.daily_cap')).toBeNull();
+    // After a fixed cap is set, the refresh returns today's effective cap.
+    const applied = await setDailyCap(executor, { cap: 7, actorId: OWNER_ID, nowMs: NOW });
+    expect(applied.kind).toBe('applied');
+    expect(await refreshAutoCap(executor, { nowMs: NOW })).toBe(15);
   });
 
   it('a cap change keeps today’s cap and applies from the next Tehran day', async () => {
@@ -675,20 +773,19 @@ describe('the daily cap: next-day rule, D1 counter, Tehran-midnight reset, P0 by
       uiLanguage: 'en',
       screen: 'cap',
     });
-    // ADR-0092 §3 — the default is AUTO (no autoCap computed yet), so
-    // the screen leads with AUTO while today's count uses the 15 fallback.
+    // ADR-0097 §5 — the default is AUTO (NO LIMIT), so the screen
+    // leads with AUTO and today's count shows ∞; the hint tells the
+    // admin to type any number with /menu cap <n>.
     expect(capScreen.text).toContain('Cap in force today: AUTO');
-    expect(capScreen.text).toContain('Published today: 0 of 15');
-    // First preset is 6 (ADR-0084: presets are [6, 12, 15, 18]) — it is
-    // the first button of the SECOND row (the AUTO button leads row 1).
-    const token6 = (
-      capScreen.buttons![1]![0]! as { readonly callbackData: string }
-    ).callbackData.slice(2);
-    const changed = await panel.handleCallback({
+    expect(capScreen.text).toContain('Published today: 0 of ∞');
+    expect(capScreen.text).toContain('/menu cap 10');
+    // ADR-0097 §5 — set the cap through the /menu cap path (no presets
+    // anymore): panel.setCap applies 6 from tomorrow.
+    const changed = await panel.setCap({
       telegramUserId: OWNER_ID,
       role: 'owner',
       uiLanguage: 'en',
-      token: token6,
+      cap: 6,
     });
     // v2: a mutation re-renders the cap screen in place with the ✅ Saved
     // toast (no cap-specific toast, no bare answer).
@@ -761,8 +858,13 @@ describe('the daily cap: next-day rule, D1 counter, Tehran-midnight reset, P0 by
     expect(gate.counted).toBe(0);
   });
 
-  it('the cap binds at 15, a P0 still publishes past it and is marked', async () => {
+  it('a FIXED cap binds at 15, a P0 still publishes past it and is marked (AUTO itself never binds)', async () => {
     const executor = createDbExecutor(env.DB);
+    // ADR-0097 §5: the default is AUTO (unlimited) — the gate only
+    // binds once a fixed cap is set. 15 applies from tomorrow, but
+    // today keeps the default fixed fallback (15), so it binds today.
+    const applied = await setDailyCap(executor, { cap: 15, actorId: OWNER_ID, nowMs: NOW });
+    expect(applied.kind).toBe('applied');
     for (let i = 0; i < DEFAULT_DAILY_CAP; i++) {
       await recordPublication(executor, { isP0: false, nowMs: NOW });
     }
