@@ -23,8 +23,19 @@ export const INBOUND_CAPTION_LIMIT = 1024;
 
 const FOOTER_BLOCK = `\n\n${INBOUND_FOOTER}`;
 
-/** Latin/URL runs embedded in Persian text get bidi isolation (LRI/PDI). */
-const LATIN_RUN = /[A-Za-z0-9@][A-Za-z0-9@:/?#._~%+&=;,-]*[A-Za-z0-9@/?#._~%+&=;-]|[A-Za-z0-9@]/g;
+/**
+ * Latin/URL runs embedded in Persian text get bidi isolation (LRI/PDI).
+ *
+ * Phase 66 — the run is a whole PHRASE, not a word: Latin segments
+ * joined by spaces ("GTA VI", "Attack on Titan 3") take ONE wrapping
+ * pair, so the phrase keeps its LTR order inside RTL text. Per-word
+ * isolation reversed multi-word names on display ("VI GTA"). The
+ * apostrophe joins a possessive ("Child's") but never ends a segment,
+ * so a closing quote stays outside the pair.
+ */
+const LATIN_SEGMENT =
+  "[A-Za-z0-9@][A-Za-z0-9@:/?#._~%+&=;,'-]*[A-Za-z0-9@/?#._~%+&=;-]|[A-Za-z0-9@]";
+const LATIN_RUN = new RegExp(`(?:${LATIN_SEGMENT})(?: +(?:${LATIN_SEGMENT}))*`, 'g');
 const HAS_PERSIAN = /[\u0600-\u06FF]/;
 
 export function normalizePersianText(text: string): string {

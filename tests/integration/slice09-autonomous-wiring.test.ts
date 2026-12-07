@@ -368,6 +368,7 @@ describe('slice 9 — the wired autonomous chain', () => {
       filteredOffTopic: 0,
       filteredEntertainment: 0,
       heldNearDup: 1,
+      filteredProvider: 0,
       conflicts: 0,
     });
     const statuses = await chain.executor.query<{ processing_status: string }>({
@@ -448,6 +449,7 @@ describe('slice 9 — the wired autonomous chain', () => {
       filteredOffTopic: 1,
       filteredEntertainment: 0,
       heldNearDup: 0,
+      filteredProvider: 0,
       conflicts: 0,
     });
     const statuses = await chain.executor.query<{ id: string; processing_status: string }>({

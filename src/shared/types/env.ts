@@ -88,6 +88,14 @@ export interface PixelSecrets {
    */
   readonly GROQ_API_KEY?: string;
   readonly YOUTUBE_API_KEY: string;
+  /**
+   * SECRET (Phase 66, ADR-0096) — the Exa API key for full-article
+   * enrichment (/contents) + targeted fact-check search (/search).
+   * Conditional: consumed only when the EDITORIAL_EXA_ENRICHMENT_ENABLED
+   * gate is on. Values exist only via `wrangler secret put` or a
+   * git-ignored `.dev.vars` file; never logged, echoed, or serialized.
+   */
+  readonly EXA_API_KEY?: string;
   readonly REDDIT_CLIENT_ID: string;
   readonly REDDIT_CLIENT_SECRET: string;
   readonly IGDB_CLIENT_ID: string;
@@ -324,6 +332,13 @@ export interface WorkerEnv {
    * when the binding is missing; the media path refuses fail-closed.
    */
   readonly MEDIA?: R2Bucket;
+  /**
+   * SECRET (Phase 66, ADR-0096) — the Exa API key (conditional; the
+   * enrichment step does NOT run without it). Values exist only via
+   * `wrangler secret put` or a git-ignored `.dev.vars` file; never
+   * logged, echoed, or serialized.
+   */
+  readonly EXA_API_KEY?: string;
   /**
    * SECRET — Gemini API key (conditional; the Workers-AI-only path does
    * NOT require it). Values exist only via `wrangler secret put` or a

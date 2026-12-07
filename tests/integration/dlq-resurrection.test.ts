@@ -32,7 +32,15 @@ const PSB = 'playstation_blog';
 const IGN = 'ign_games';
 
 async function freshDb(executor: DbExecutor): Promise<void> {
-  for (const table of ['jobs', 'source_items', 'sources', 'budgets', 'publications']) {
+  // media_assets first: it references source_items (FK).
+  for (const table of [
+    'jobs',
+    'media_assets',
+    'source_items',
+    'sources',
+    'budgets',
+    'publications',
+  ]) {
     await executor.run({ sql: `DELETE FROM ${table}` });
   }
 }
@@ -70,6 +78,14 @@ async function seedItem(
       NOW,
       contentHash,
     ],
+  });
+  // Phase 66 order 6: the fixtures are ordinary photo'd items, so the
+  // provider filter's photo signal passes them at stage 3.
+  await executor.run({
+    sql: `INSERT INTO media_assets (id, source_item_id, type, canonical_url, rights_status,
+            status, created_at, updated_at)
+          VALUES (?, ?, 'photo', ?, 'official', 'validated', ?, ?)`,
+    params: [`asset-${input.id}`, input.id, `https://example.com/${input.id}/img.jpg`, NOW, NOW],
   });
 }
 

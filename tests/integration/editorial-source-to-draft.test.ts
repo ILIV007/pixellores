@@ -14,6 +14,7 @@ import type {
 import { sha256Hex } from '../../src/shared/ids/idempotency-key';
 import { enqueueEditorialPrepareDraft } from '../../src/application/editorial/enqueue-prepare-draft';
 import { createEditorialPrepareDraftHandler } from '../../src/application/editorial/prepare-draft-handler';
+import type { ExaEnrichmentService } from '../../src/application/editorial/exa-enrichment';
 import { createAiDraftService } from '../../src/application/ai/draft-service';
 import type { AiCallOutcome, AiProviderPort } from '../../src/domain/ai/types';
 import {
@@ -117,6 +118,10 @@ function createHarness(options?: {
   workersAiBindingPresent?: boolean;
   failBatchesMatching?: (statements: readonly { sql: string }[]) => boolean;
   budgetStoreBroken?: boolean;
+  /** Phase 66: the fake Exa enrichment service + its gate. */
+  enrichment?: { readonly enabled: boolean; readonly service: ExaEnrichmentService };
+  /** Phase 66: wire the fact-guard report gate (needed for the targeted fact-check). */
+  factGuardEnabled?: boolean;
   /** Runs AGAINST THE RAW executor right BEFORE the editorial commit batch
    *  (R1.11.1 regression hook): the handler has already read the item; the
    *  commit batch has not executed yet — the demonstrated race window. */
@@ -202,6 +207,8 @@ function createHarness(options?: {
         createEditorialPrepareDraftHandler({
           executor,
           aiService,
+          ...(options?.factGuardEnabled === true ? { factGuard: { enabled: true } } : {}),
+          ...(options?.enrichment !== undefined ? { enrichment: options.enrichment } : {}),
           nowMs: () => clock.now(),
           logger,
         }),
@@ -1609,5 +1616,159 @@ describe('R1.11.1 corrections (Posidon correctness review) — traced-claim guar
       sql: 'SELECT status, error_code FROM ai_runs',
     });
     expect(aiRun).toMatchObject({ status: 'invalid', error_code: 'editorial_no_traced_claim' });
+  });
+});
+
+describe('Phase 66 — Exa enrichment + targeted fact-check (ADR-0096)', () => {
+  it('enriches a thin excerpt before the AI call and records the fact-check observation', async () => {
+    const enrichmentCalls: { enrich: unknown[]; factCheck: unknown[] } = {
+      enrich: [],
+      factCheck: [],
+    };
+    const fakeEnrichment: ExaEnrichmentService = {
+      enrichThinExcerpt: async (input) => {
+        enrichmentCalls.enrich.push(input);
+        return {
+          text:
+            'ENRICHED-MARKER ' +
+            'Full article text about the walkthrough mission steps. '.repeat(10),
+          record: {
+            source: 'exa_contents' as const,
+            fetchedAtMs: NOW,
+            chars: 500,
+            originalChars: input.excerptText.length,
+          },
+        };
+      },
+      factCheck: async (input) => {
+        enrichmentCalls.factCheck.push(input);
+        return {
+          query: input.query,
+          searchedAtMs: NOW,
+          results: [
+            {
+              url: 'https://example.com/sales',
+              title: 'Sales',
+              snippet: 'the game sold 2 million copies',
+            },
+          ],
+          matchedTokens: ['۲'],
+          source: 'exa_search' as const,
+        };
+      },
+    };
+    const harness = createHarness({
+      enrichment: { enabled: true, service: fakeEnrichment },
+      factGuardEnabled: true,
+    });
+    await seedSource(harness.rawExecutor);
+    const hash = await seedItem(harness.rawExecutor, {
+      id: 'item-exa',
+      title: 'راهنمای تکمیل مأموریت آزمایشی',
+      body: 'راهنمای کوتاه.',
+    });
+    // The draft carries one plain claim + one claim with a number that
+    // appears NOWHERE in the (enriched) excerpt — the fact guard flags
+    // it, so exactly ONE targeted search runs for it.
+    harness.setScript((_callIndex, input) => {
+      const evidenceId =
+        EVIDENCE_HEADER_RE.exec(
+          input.messages.find((message) => message.role === 'user')?.content ?? '',
+        )?.[1] ?? 'missing-evidence-id';
+      return {
+        kind: 'ok',
+        rawText: JSON.stringify({
+          headlineFa: 'تیتر آزمایشی خبر',
+          summaryFa: 'خلاصهٔ آزمایشی خبر بر اساس شواهد ارائه‌شده.',
+          claims: [
+            { text: 'استودیوی آزمایشی از عرضهٔ نسخهٔ جدید خبر داد.', evidenceIds: [evidenceId] },
+            { text: 'بازی ۲ میلیون نسخه فروخت.', evidenceIds: [evidenceId] },
+          ],
+        }),
+        usage: { inputTokens: 42, outputTokens: 17 },
+      };
+    });
+
+    const enqueue = await enqueueEditorialPrepareDraft({
+      engine: harness.engine,
+      executor: harness.rawExecutor,
+      sourceItemId: 'item-exa',
+    });
+    expect(enqueue.kind).toBe('created');
+    const outcomes = await runPipeline(harness);
+    expect(outcomes).toEqual(['ack:job_completed']);
+
+    // The AI evidence input carried the ENRICHED text, not the thin RSS excerpt.
+    expect(harness.providerCalls).toHaveLength(1);
+    const userContent = harness.providerCalls[0]!.messages.find(
+      (message) => message.role === 'user',
+    )?.content;
+    expect(userContent).toContain('ENRICHED-MARKER');
+    expect(userContent).not.toContain('راهنمای کوتاه.');
+
+    // The enrichment ran once, for this item's canonical URL.
+    expect(enrichmentCalls.enrich).toHaveLength(1);
+    expect(enrichmentCalls.enrich[0]).toMatchObject({
+      canonicalUrl: 'https://example.com/item-exa',
+    });
+    // The fact-check ran exactly once, for the unwitnessed-number claim.
+    expect(enrichmentCalls.factCheck).toHaveLength(1);
+    expect(enrichmentCalls.factCheck[0]).toMatchObject({
+      query: 'بازی ۲ میلیون نسخه فروخت.',
+      missingTokens: ['۲'],
+    });
+
+    // The draft document carries both observations in the same commit.
+    const story = await findStoryByKey(
+      harness.rawExecutor,
+      await storyKeyForSnapshot('item-exa', hash),
+    );
+    expect(story).not.toBeNull();
+    const draftRow = await harness.rawExecutor.first<{ document_json: string }>({
+      sql: 'SELECT document_json FROM drafts WHERE story_id = ?',
+      params: [story!.id],
+    });
+    const document = JSON.parse(draftRow!.document_json) as {
+      enrichment?: { source: string; originalChars: number };
+      externalCorroboration?: { query: string; matchedTokens: string[]; source: string };
+      factGuard?: { counts: { numberFindings: number; claimsRequiringReview: number } };
+    };
+    expect(document.enrichment).toMatchObject({ source: 'exa_contents' });
+    expect(document.enrichment!.originalChars).toBeLessThan(200);
+    expect(document.factGuard?.counts.numberFindings).toBeGreaterThan(0);
+    expect(document.factGuard?.counts.claimsRequiringReview).toBeGreaterThan(0);
+    expect(document.externalCorroboration).toMatchObject({
+      query: 'بازی ۲ میلیون نسخه فروخت.',
+      matchedTokens: ['۲'],
+      source: 'exa_search',
+    });
+  });
+
+  it('stores no enrichment payload when the gate is off (accepted shape byte-identical)', async () => {
+    const harness = createHarness();
+    await seedSource(harness.rawExecutor);
+    const hash = await seedItem(harness.rawExecutor, {
+      id: 'item-exa-off',
+      title: 'راهنمای تکمیل مأموریت آزمایشی',
+      body: 'راهنمای کوتاه.',
+    });
+    const enqueue = await enqueueEditorialPrepareDraft({
+      engine: harness.engine,
+      executor: harness.rawExecutor,
+      sourceItemId: 'item-exa-off',
+    });
+    expect(enqueue.kind).toBe('created');
+    expect(await runPipeline(harness)).toEqual(['ack:job_completed']);
+    const story = await findStoryByKey(
+      harness.rawExecutor,
+      await storyKeyForSnapshot('item-exa-off', hash),
+    );
+    const draftRow = await harness.rawExecutor.first<{ document_json: string }>({
+      sql: 'SELECT document_json FROM drafts WHERE story_id = ?',
+      params: [story!.id],
+    });
+    const document = JSON.parse(draftRow!.document_json) as Record<string, unknown>;
+    expect('enrichment' in document).toBe(false);
+    expect('externalCorroboration' in document).toBe(false);
   });
 });

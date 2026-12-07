@@ -23,8 +23,11 @@
  *
  * Pure: no D1, no clock — the caller reads the window (see
  * readPhotoLessBudgetWindow in the publication outbox store) and feeds
- * the counts in. A post counts as photo-less iff it was published with
- * zero media_usages rows (a text send records no usage rows).
+ * the counts in. Phase 66 (order 3d): a post counts as photo-less iff
+ * it was published with NO source photo — an AI-generated image does
+ * NOT count as a photo here (the old zero-usages count let 7 AI
+ * images in a row through on Dec 7, because every regen records a
+ * usage).
  */
 
 /** The rolling window size: the last N published posts. */

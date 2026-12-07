@@ -81,6 +81,9 @@ import { createAiRewriteService } from '../ai/rewrite-service';
 import { createEventRelationService } from '../ai/event-relation-service';
 import { createWorkersAiAdapter } from '../../adapters/ai/workers-ai-adapter';
 import { createGeminiAdapter } from '../../adapters/ai/gemini-adapter';
+import { createExaClient } from '../../adapters/ai/exa-client';
+import { createExaEnrichmentService } from '../editorial/exa-enrichment';
+import { resolveKvCache } from '../../adapters/kv/cache-store';
 import { createWorkersAiRestAdapter } from '../../adapters/ai/workers-ai-rest-adapter';
 import type { AiProvider, AiProviderPort } from '../../domain/ai/types';
 import { createConnectorRegistry } from '../../connectors/registry';
@@ -305,6 +308,23 @@ export function resolveJobsEngine(env: WorkerEnv, logger?: Logger): EngineResolu
         workersAiBindingPresent,
       },
     });
+    // Phase 66 (ADR-0096): the Exa enrichment dep exists ONLY when the
+    // flag is on AND the worker secret is present; otherwise the handler
+    // gets no dep at all and never calls Exa. The KV cache resolves
+    // fail-soft (absent binding ⇒ the service runs uncached, never
+    // failing a draft).
+    const exaCacheOutcome = resolveKvCache(env);
+    const exaEnrichment =
+      editorial.config.EDITORIAL_EXA_ENRICHMENT_ENABLED && env.EXA_API_KEY !== undefined
+        ? {
+            enabled: true as const,
+            service: createExaEnrichmentService({
+              client: createExaClient(fetch, env.EXA_API_KEY),
+              cache: exaCacheOutcome.ok ? exaCacheOutcome.cache : null,
+              nowMs: () => clock.now(),
+            }),
+          }
+        : undefined;
     handlers.push(
       createEditorialPrepareDraftHandler({
         executor,
@@ -346,6 +366,7 @@ export function resolveJobsEngine(env: WorkerEnv, logger?: Logger): EngineResolu
           // AI_ENABLED.
           enabled: editorial.config.EDITORIAL_FACT_GUARD_ENABLED,
         },
+        enrichment: exaEnrichment,
         nearDup: {
           // Slice 6 (DESIGN §10.1): the near-dup adjudication is WIRED
           // ON inside the already-gated editorial pipeline — the step

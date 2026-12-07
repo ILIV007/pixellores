@@ -190,15 +190,18 @@ export function createMediaAssetStore(executor: DbExecutor): MediaAssetStore {
       // content hash is the identity (a retry regenerates with a new
       // seed, so no dedup is attempted here — a failed send leaves a
       // validated orphan row, never a block). The ai_* columns are the
-      // durable provenance (migration 0012).
+      // durable provenance (migration 0012). Phase 66 (order 3d): the
+      // source_item_id is the REUSE key — a later attempt for the same
+      // item re-sends the uploaded asset instead of generating fresh.
       const result = await executor.run({
         sql: `INSERT INTO media_assets
-                (id, type, sha256, mime_type, file_size, rights_status, attribution,
+                (id, source_item_id, type, sha256, mime_type, file_size, rights_status, attribution,
                  ai_provider, ai_model, ai_prompt, ai_seed,
                  status, created_at, updated_at)
-              VALUES (?, 'photo', ?, ?, ?, 'official', 'ai-generated', ?, ?, ?, ?, 'validated', ?, ?)`,
+              VALUES (?, ?, 'photo', ?, ?, ?, 'official', 'ai-generated', ?, ?, ?, ?, 'validated', ?, ?)`,
         params: [
           input.id,
+          input.sourceItemId ?? null,
           input.sha256Hex,
           input.mimeType,
           input.byteLength,
@@ -211,6 +214,28 @@ export function createMediaAssetStore(executor: DbExecutor): MediaAssetStore {
         ],
       });
       return result.changes >= 1 ? { ok: true } : { ok: false, reason: 'asset_write_failed' };
+    },
+
+    async findGeneratedAssetBySourceItem(sourceItemId) {
+      // Phase 66 (order 3d) — the REUSE lookup: the newest 'uploaded'
+      // generated asset for the item. Only 'uploaded' rows qualify: a
+      // 'validated' row's bytes are gone (never stored in R2), so it
+      // cannot be re-sent. The source_item_id index covers the lookup.
+      const row = await executor.first<{
+        readonly id: string;
+        readonly telegram_file_id: string | null;
+      }>({
+        sql: `SELECT id, telegram_file_id FROM media_assets
+              WHERE source_item_id = ? AND ai_model IS NOT NULL
+                AND status = 'uploaded' AND telegram_file_id IS NOT NULL
+              ORDER BY updated_at DESC, id DESC
+              LIMIT 1`,
+        params: [sourceItemId],
+      });
+      if (row === null || row.telegram_file_id === null) {
+        return null;
+      }
+      return { id: row.id, telegramFileId: row.telegram_file_id };
     },
 
     async markUploaded(id, fileId, updatedAtMs) {

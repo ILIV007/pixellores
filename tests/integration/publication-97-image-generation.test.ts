@@ -15,17 +15,18 @@ import {
   type PublicationMediaGroupTransport,
 } from '../../src/application/publishing/scheduler';
 import type { ImageGenerationServicePort } from '../../src/domain/ai/image-types';
-import { AI_IMAGE_DISCLOSURE_LINE } from '../../src/domain/ai/image-policy';
 import { createLogger } from '../../src/observability/logger';
 import { fixedClock, type MutableClock } from '../../src/shared/time/clock';
 
 /**
  * ADR-0072 — the scheduler's generated-image + editorial-album paths:
- * a no-photo post gets ONE generated image (bytes upload + disclosure
- * in the caption, provenance in the ledger, file_id cached); a refused
- * real photo is NEVER replaced by a generated one; 2..4 source photos
- * go out as ONE media group (real only); every image failure degrades
- * to text; the editorial album heals from recorded evidence.
+ * a no-photo post gets ONE generated image (bytes upload, provenance
+ * in the ledger, file_id cached); a refused real photo is NEVER
+ * replaced by a generated one; 2..4 source photos go out as ONE media
+ * group (real only); every image failure degrades to text; the
+ * editorial album heals from recorded evidence. Phase 66 order 3d: an
+ * already-uploaded generation for the same item is REUSED by file_id
+ * instead of generating fresh.
  */
 
 const db: D1Database = env.DB;
@@ -135,6 +136,25 @@ async function insertAsset(
           VALUES (?, ?, 'photo', ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, 'cdn.example.com',
             NULL, ?, 'validated', NULL, ?, ?)`,
     params: [id, itemId, imageUrl, imageUrl, rightsStatus, fileId, NOW_MORNING, NOW_MORNING],
+  });
+}
+
+async function insertUploadedGeneratedAsset(
+  id: string,
+  itemId: string,
+  fileId: string,
+): Promise<void> {
+  // A generation from an EARLIER attempt: status 'uploaded', the
+  // telegram file_id saved — the reuse candidate for the same item.
+  await executor.run({
+    sql: `INSERT INTO media_assets (id, source_item_id, type, canonical_url, source_url, mime_type,
+            width, height, duration_seconds, file_size, sha256, visual_key, rights_status,
+            attribution, r2_key, telegram_file_id, status, expires_at, created_at, updated_at,
+            ai_provider, ai_model, ai_prompt, ai_seed)
+          VALUES (?, ?, 'photo', NULL, NULL, 'image/jpeg', NULL, NULL, NULL, 7, ?, NULL, 'official',
+            'ai-generated', NULL, ?, 'uploaded', NULL, ?, ?, 'workers-ai',
+            '@cf/black-forest-labs/flux-1-schnell', 'Cinematic wide shot, no text in image', NULL)`,
+    params: [id, itemId, await sha256Hex(IMAGE_BYTES), fileId, NOW_MORNING, NOW_MORNING],
   });
 }
 
@@ -308,7 +328,7 @@ beforeEach(async () => {
 });
 
 describe('publication-97 image generation (ADR-0072)', () => {
-  it('sends ONE generated image when no source photo exists, with disclosure + provenance + cached file_id', async () => {
+  it('sends ONE generated image when no source photo exists, with provenance + cached file_id, and no AI disclosure line', async () => {
     await insertStory('s-gen-1');
     await insertDraft('d-gen-1', 's-gen-1');
     await insertSourceItem('item-gen-1', 's-gen-1', null, 'https://example.com/article-1');
@@ -325,7 +345,9 @@ describe('publication-97 image generation (ADR-0072)', () => {
     expect(bytesCalls[0]?.byteLength).toBe(IMAGE_BYTES.byteLength);
     expect(bytesCalls[0]?.contentType).toBe('image/jpeg');
     expect(bytesCalls[0]?.captionText).toContain('تیتر خبر گیمینگ');
-    expect(bytesCalls[0]?.captionText).toContain(AI_IMAGE_DISCLOSURE_LINE);
+    // Phase 66 (owner order Dec 7): NO AI-made label anywhere in a
+    // published post — the image stays, the disclosure line is gone.
+    expect(bytesCalls[0]?.captionText).not.toContain('ساختهٔ هوش مصنوعی');
 
     const row = await findPublicationById(executor, 'pub-gen-1');
     expect(row?.status).toBe('published');
@@ -364,6 +386,36 @@ describe('publication-97 image generation (ADR-0072)', () => {
       params: ['pub-gen-1'],
     });
     expect(usages.rows).toEqual([{ media_asset_id: asset!.id, ordinal: 0 }]);
+  });
+
+  it('Phase 66 order 3d: reuses an already-uploaded generation for the same item — zero new generations', async () => {
+    await insertStory('s-reuse');
+    await insertDraft('d-reuse', 's-reuse');
+    await insertSourceItem('item-reuse', 's-reuse', null, 'https://example.com/article-reuse');
+    await insertUploadedGeneratedAsset('asset-reuse', 'item-reuse', 'file-reused-1');
+    const imageService = makeImageService('generated');
+    const { transport, messageCalls, photoCalls, bytesCalls } = makeTransport();
+    await enqueue('pub-reuse', 'd-reuse');
+    const report = await buildScheduler(transport, imageService).scanDuePublications();
+
+    expect(report.details[0]).toMatchObject({ publicationId: 'pub-reuse', outcome: 'sent' });
+    // No new generation: the earlier upload is re-sent by file_id.
+    expect(imageService.calls).toBe(0);
+    expect(bytesCalls).toHaveLength(0);
+    expect(messageCalls).toHaveLength(0);
+    expect(photoCalls).toHaveLength(1);
+    expect(photoCalls[0]?.photo).toBe('file-reused-1');
+    expect(photoCalls[0]?.captionText).toContain('تیتر خبر گیمینگ');
+    // The usage binds to the REUSED asset, and no new asset row is minted.
+    const usages = await executor.query<{ media_asset_id: string; ordinal: number }>({
+      sql: `SELECT media_asset_id, ordinal FROM media_usages WHERE publication_id = ?`,
+      params: ['pub-reuse'],
+    });
+    expect(usages.rows).toEqual([{ media_asset_id: 'asset-reuse', ordinal: 0 }]);
+    const assets = await executor.query<{ id: string }>({
+      sql: `SELECT id FROM media_assets WHERE ai_provider = 'workers-ai'`,
+    });
+    expect(assets.rows).toEqual([{ id: 'asset-reuse' }]);
   });
 
   it('never generates when a source photo exists (the real photo wins)', async () => {

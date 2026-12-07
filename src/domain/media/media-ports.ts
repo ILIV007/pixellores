@@ -97,6 +97,13 @@ export interface GeneratedAssetInsertV1 {
   readonly aiPrompt: string;
   /** The seed actually used, or null when the model takes none. */
   readonly aiSeed: number | null;
+  /**
+   * Phase 66 (order 3d) — the source item the image was generated for:
+   * the REUSE key (a later attempt for the same item re-sends the
+   * uploaded asset instead of regenerating). Absent = unlinked (a
+   * story with no reference item); such a row can never be reused.
+   */
+  readonly sourceItemId?: string;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -134,6 +141,17 @@ export interface MediaAssetStore {
   insertGeneratedAsset(
     input: GeneratedAssetInsertV1,
   ): Promise<{ ok: true } | { ok: false; reason: 'asset_write_failed' }>;
+  /**
+   * Phase 66 (order 3d) — the REUSE lookup: the newest 'uploaded'
+   * generated asset for one source item (its telegram file_id is
+   * saved), or null when the item has no reusable generation. Only
+   * 'uploaded' rows qualify: a 'validated' row's bytes are gone (never
+   * stored in R2), so it cannot be re-sent. The caller re-sends the
+   * returned file_id as a 'photo' plan instead of generating fresh.
+   */
+  findGeneratedAssetBySourceItem(
+    sourceItemId: string,
+  ): Promise<{ readonly id: string; readonly telegramFileId: string } | null>;
   /** Insert ONE staged candidate row (status 'candidate', r2_key set, deadline set). */
   insertAsset(
     record: MediaAssetRecordV1,

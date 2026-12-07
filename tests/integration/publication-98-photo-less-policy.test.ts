@@ -21,7 +21,8 @@ import { fixedClock, type MutableClock } from '../../src/shared/time/clock';
 /**
  * Order 3 — the photo-less budget (owner order 2026-12-06): the store
  * read over the rolling window (last 20 published within 7 days,
- * photo-less = zero media_usages rows) and the scheduler's slot
+ * photo-less = no SOURCE photo — Phase 66 order 3d: an AI-generated
+ * image does NOT count as a photo) and the scheduler's slot
  * decisions — slot 1 regenerates first and falls back to text when
  * generation fails, slot 2 sends as text with no generation attempt,
  * an exhausted budget retries (photo_missing).
@@ -131,10 +132,13 @@ async function insertAsset(id: string, itemId: string, imageUrl: string): Promis
  * A directly-seeded published row: `withPhoto` binds one usage row (a
  * photo'd publication); without it the row has zero usages (a
  * photo-less publication). `publishedAtMs` defaults to NOW_MORNING.
+ * `withAiPhoto` binds one usage of an AI-GENERATED asset — Phase 66
+ * order 3d: it still counts as photo-less (an AI image is not a
+ * source photo).
  */
 async function insertPublished(
   id: string,
-  input: { publishedAtMs?: number; withPhoto?: boolean } = {},
+  input: { publishedAtMs?: number; withPhoto?: boolean; withAiPhoto?: boolean } = {},
 ): Promise<void> {
   // The default seed time is 2h before the scan: the scheduler policy
   // schedules a send 25–45 min after the last published post, so a seed
@@ -166,6 +170,30 @@ async function insertPublished(
       sql: `INSERT INTO media_usages (media_asset_id, publication_id, ordinal, created_at)
             VALUES (?, ?, 0, ?)`,
       params: [`asset-${id}`, id, NOW_MORNING],
+    });
+  }
+  if (input.withAiPhoto === true) {
+    await insertSourceItem(`item-${id}`, `s-${id}`, null, `https://example.com/${id}`);
+    await executor.run({
+      sql: `INSERT INTO media_assets (id, source_item_id, type, canonical_url, source_url, mime_type,
+              width, height, duration_seconds, file_size, sha256, visual_key, rights_status,
+              attribution, r2_key, telegram_file_id, status, expires_at, created_at, updated_at,
+              ai_provider, ai_model, ai_prompt, ai_seed)
+            VALUES (?, ?, 'photo', NULL, NULL, 'image/jpeg', NULL, NULL, NULL, 7, ?, NULL, 'official',
+              'ai-generated', NULL, 'file-ai-1', 'uploaded', NULL, ?, ?, 'workers-ai',
+              '@cf/black-forest-labs/flux-1-schnell', 'Cinematic wide shot, no text in image', NULL)`,
+      params: [
+        `asset-ai-${id}`,
+        `item-${id}`,
+        await sha256Hex(IMAGE_BYTES),
+        NOW_MORNING,
+        NOW_MORNING,
+      ],
+    });
+    await executor.run({
+      sql: `INSERT INTO media_usages (media_asset_id, publication_id, ordinal, created_at)
+            VALUES (?, ?, 0, ?)`,
+      params: [`asset-ai-${id}`, id, NOW_MORNING],
     });
   }
 }
@@ -284,6 +312,18 @@ describe('publication-98 photo-less budget window (Order 3)', () => {
     expect(await readPhotoLessBudgetWindow(executor, { nowMs: NOW_MORNING })).toEqual({
       total: 3,
       photoLess: 1,
+    });
+  });
+
+  it('Phase 66 order 3d: a post with ONLY an AI-generated image still counts as photo-less', async () => {
+    // The Dec 7 bug: 7 AI images in a row never consumed the budget,
+    // because every regen records a usage row.
+    await insertPublished('pub-ai-1', { withAiPhoto: true });
+    await insertPublished('pub-ai-2', { withAiPhoto: true });
+    await insertPublished('pub-src-1', { withPhoto: true });
+    expect(await readPhotoLessBudgetWindow(executor, { nowMs: NOW_MORNING })).toEqual({
+      total: 3,
+      photoLess: 2,
     });
   });
 

@@ -444,9 +444,7 @@ describe('v3 — renderEditorialPostText reproduces the approved msg-16 form', (
 
   it('folds Persian digits and isolates Latin runs inside Persian text', () => {
     expect(foldDigitsToLatin('۳٫۷۹ میلیارد و ۳۲٫۵ میلیون')).toBe('3.79 میلیارد و 32.5 میلیون');
-    expect(isolateLatinSpan('بازی GTA VI منتشر شد')).toBe(
-      `بازی ${LRI}GTA${PDI} ${LRI}VI${PDI} منتشر شد`,
-    );
+    expect(isolateLatinSpan('بازی GTA VI منتشر شد')).toBe(`بازی ${LRI}GTA VI${PDI} منتشر شد`);
     const outcome = renderEditorialPostText(
       JSON.stringify({
         schemaVersion: 1,
@@ -457,8 +455,26 @@ describe('v3 — renderEditorialPostText reproduces the approved msg-16 form', (
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
     expect(outcome.text).toContain(`فروش ${LRI}3.79${PDI} میلیارد دلاری در روز نخست`);
-    expect(outcome.text).toContain(`بازی ${LRI}GTA${PDI} ${LRI}VI${PDI} منتشر شد.`);
+    expect(outcome.text).toContain(`بازی ${LRI}GTA VI${PDI} منتشر شد.`);
     expect(outcome.text).not.toMatch(/[۰-۹٠-٩]/);
+  });
+
+  it('Phase 66 — a multi-word Latin name takes ONE isolation pair, so it cannot flip', () => {
+    // Per-word isolation rendered "GTA VI" as "VI GTA" in the channel.
+    expect(isolateLatinSpan('بازی‌های تازه‌ای مثل Attack on Titan 3')).toBe(
+      `بازی‌های تازه‌ای مثل ${LRI}Attack on Titan 3${PDI}`,
+    );
+    expect(isolateLatinSpan('بازی Professor Layton and the New World of Steam منتشر شد')).toBe(
+      `بازی ${LRI}Professor Layton and the New World of Steam${PDI} منتشر شد`,
+    );
+    expect(isolateLatinSpan("تو مأموریت «Child's Play»")).toBe(
+      `تو مأموریت «${LRI}Child's Play${PDI}»`,
+    );
+    // A figure with a leading $ still isolates whole; a single word is unchanged.
+    expect(isolateLatinSpan('فروش $3.79B ثبت شد')).toBe(`فروش ${LRI}$3.79B${PDI} ثبت شد`);
+    expect(isolateLatinSpan('بازی Everbloom منتشر شد')).toBe(`بازی ${LRI}Everbloom${PDI} منتشر شد`);
+    // The pair never swallows the space before Persian text.
+    expect(isolateLatinSpan('در GTA VI بازی کن')).toBe(`در ${LRI}GTA VI${PDI} بازی کن`);
   });
 
   it('accepts claims on their text alone: a non-unverified or missing status no longer fails the render', () => {

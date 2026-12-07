@@ -40,7 +40,11 @@ export function rewriteDigitSequences(text: string): readonly string[] {
 
 /** Stable guard refusal codes (never raw text). */
 export type RewriteGuardRefusalCode =
-  'empty_rewrite' | 'number_not_in_raw' | 'verdict_repeats_summary' | 'rewrite_still_dry';
+  | 'empty_rewrite'
+  | 'number_not_in_raw'
+  | 'verdict_repeats_summary'
+  | 'rewrite_still_dry'
+  | 'spelling_denied';
 
 /**
  * Check a rewritten headline + summary + verdict against the raw fact
@@ -101,6 +105,52 @@ export function checkInboundRewritePreservesNumbers(input: {
   for (const token of rewriteDigitSequences(input.rewrittenText)) {
     if (!rawFolded.includes(token)) {
       return { ok: false, code: 'number_not_in_raw', token };
+    }
+  }
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Spelling denylist (Phase 66, order 3g)
+// ---------------------------------------------------------------------------
+
+/**
+ * Known misspellings observed in published posts — a rewritten text
+ * containing one is refused (retry-once-then-reject, like the other
+ * guards). Entries MUST be distinctive misspellings, never common
+ * words: the match is a substring over the Arabic-letter-folded,
+ * ZWNJ-stripped text, so a short entry would false-positive inside
+ * legitimate words. Seeded with the live msg-44 typo «بازیکنرای»
+ * (correct: «بازیکن‌های»); extend with observed typos only.
+ */
+export const PERSIAN_SPELLING_DENYLIST: readonly string[] = ['بازیکنرای'];
+
+/** Fold Arabic letters and strip ZWNJ/ZWJ so a typo matches in any script variant. */
+function foldForSpellingCheck(text: string): string {
+  return text
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/[\u200c\u200d]/g, '');
+}
+
+/**
+ * Check a rewritten headline + summary + verdict against the spelling
+ * denylist. Returns the FIRST matching entry (the denylist token only
+ * — never raw draft text) so the refusal stays log-safe.
+ */
+export function checkRewriteSpelling(input: {
+  readonly headlineFa: string;
+  readonly summaryFa: string;
+  readonly verdictFa: string;
+}):
+  | { readonly ok: true }
+  | { readonly ok: false; readonly code: RewriteGuardRefusalCode; readonly token?: string } {
+  const folded = foldForSpellingCheck(
+    `${input.headlineFa}\n${input.summaryFa}\n${input.verdictFa}`,
+  );
+  for (const entry of PERSIAN_SPELLING_DENYLIST) {
+    if (folded.includes(foldForSpellingCheck(entry))) {
+      return { ok: false, code: 'spelling_denied', token: entry };
     }
   }
   return { ok: true };

@@ -112,6 +112,7 @@ import {
   checkInboundRewritePreservesNumbers,
   checkRewriteAddsSoul,
   checkRewritePreservesNumbers,
+  checkRewriteSpelling,
   checkRewriteVerdictRepetition,
 } from '../../domain/ai/rewrite-guard';
 import { GAMING_CATEGORIES, type GamingCategory } from '../../domain/inbound/classifier';
@@ -749,9 +750,9 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
         };
       },
       guard: (parsed) => {
-        // Numbers first, then repetition, then dryness — first failure
-        // wins, same rejected-attempt semantics (falls to the next
-        // Gemini model).
+        // Numbers first, then spelling, then repetition, then dryness —
+        // first failure wins, same rejected-attempt semantics (falls to
+        // the next Gemini model).
         const numbers = checkRewritePreservesNumbers({
           rawHeadlineFa: headlineFa,
           rawSummaryFa: summaryFa,
@@ -762,6 +763,16 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
         });
         if (!numbers.ok) {
           return numbers;
+        }
+        // Phase 66 order 3g: a known misspelling in the rewrite refuses
+        // the attempt (the live msg-44 «بازیکنرای» typo).
+        const spelling = checkRewriteSpelling({
+          headlineFa: parsed.headlineFa,
+          summaryFa: parsed.summaryFa,
+          verdictFa: parsed.verdict,
+        });
+        if (!spelling.ok) {
+          return spelling;
         }
         const repetition = checkRewriteVerdictRepetition({
           summaryFa: parsed.summaryFa,

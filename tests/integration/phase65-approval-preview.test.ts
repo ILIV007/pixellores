@@ -51,13 +51,18 @@ const LONG_SUMMARY =
 const REWRITTEN_BLOCK = {
   status: 'rewritten',
   model: 'gemini',
-  promptVersion: 'pixel-news-rewrite-v3',
+  promptVersion: 'pixel-news-rewrite-v4',
   soulVersion: 'v1',
   attempts: 1,
   rewrittenAtMs: NOW,
 };
 
-function eligibleDocument(itemId: string, contentHash: string, headlineFa: string): string {
+function eligibleDocument(
+  itemId: string,
+  contentHash: string,
+  headlineFa: string,
+  categoryEmoji?: string,
+): string {
   const report = buildFactGuardReport({
     snapshot: { sourceItemId: itemId, contentHash },
     evidence: { evidenceId: itemId, excerptText: EXCERPT, excerptTruncated: false },
@@ -74,6 +79,9 @@ function eligibleDocument(itemId: string, contentHash: string, headlineFa: strin
     modelClaims: CLAIM_TEXTS.map((text) => ({ text, status: 'unverified' })),
     factGuard: report,
     rewrite: REWRITTEN_BLOCK,
+    ...(categoryEmoji !== undefined
+      ? { soulForm: { categoryEmoji, trustLabel: '#گزارش‌شده' } }
+      : {}),
   });
 }
 
@@ -101,6 +109,7 @@ async function seedReadyDraft(input: {
   readonly draftId: string;
   readonly itemId: string;
   readonly headlineFa: string;
+  readonly categoryEmoji?: string;
 }): Promise<void> {
   const executor = createDbExecutor(db);
   const contentHash = `hash-${input.itemId}`;
@@ -144,7 +153,7 @@ async function seedReadyDraft(input: {
       input.draftId,
       input.storyId,
       input.headlineFa,
-      eligibleDocument(input.itemId, contentHash, input.headlineFa),
+      eligibleDocument(input.itemId, contentHash, input.headlineFa, input.categoryEmoji),
       NOW,
       NOW,
     ],
@@ -354,5 +363,81 @@ describe('Phase 65 ORDER 4 — the approval-preview bug', () => {
     expect(previews[0]?.text).toContain('تیتر خبر تاییدشده');
     expect(previews[0]?.text).not.toContain('Ready to publish');
     expect(previews[0]?.text).not.toContain('Next bridge tick');
+  });
+});
+
+describe('Phase 66 order 3e — category-based auto priority (the overnight flood)', () => {
+  // Tehran 03:00 on 2023-11-16 — inside the quiet hours (01:00–08:30)
+  // and outside the posting window (07:00–02:00). A P2 post must stay
+  // pending; a P1 post still publishes (the blueprint pin).
+  const NIGHT = NOW + 17 * 3_600_000;
+
+  it('a routine 🎮 draft enqueues at P2 (60) and stays pending overnight', async () => {
+    await seedReadyDraft({
+      storyId: 's-p66-p2',
+      draftId: 'd-p66-p2',
+      itemId: 'item-p66-p2',
+      headlineFa: 'تیتر خبر معمولی',
+      categoryEmoji: '🎮',
+    });
+    const executor = createDbExecutor(db);
+    const clock = fixedClock(NIGHT);
+    const botApi = createCapturingBotApi();
+
+    const tick = await runBridgeTick({
+      executor,
+      destination: DESTINATION,
+      rewriteEnabled: true,
+      panelEnabled: true,
+      ownerTelegramId: OWNER_ID,
+      botApi: botApi.client as never,
+      clock,
+      logger,
+      source: 'cron',
+    });
+    expect(tick.enqueued).toBe(1);
+    const publication = await findPublicationById(executor, 'pub:auto:d-p66-p2');
+    // P2 (55–60): the quiet gate holds it until the morning window
+    // instead of publishing through the night.
+    expect(publication?.priority).toBe(60);
+    expect(publication?.status).toBe('pending');
+    // Deferred to the morning window (07:00), not merely past now.
+    expect(publication?.run_after).toBeGreaterThanOrEqual(NIGHT + 4 * 3_600_000);
+  });
+
+  it('a genuinely breaking 🚨 draft still enqueues at P1 (80) and goes out through the night', async () => {
+    await seedReadyDraft({
+      storyId: 's-p66-p1',
+      draftId: 'd-p66-p1',
+      itemId: 'item-p66-p1',
+      headlineFa: 'تیتر خبر فوری',
+      categoryEmoji: '🚨',
+    });
+    const executor = createDbExecutor(db);
+    const clock = fixedClock(NIGHT);
+    const botApi = createCapturingBotApi();
+
+    const tick = await runBridgeTick({
+      executor,
+      destination: DESTINATION,
+      rewriteEnabled: true,
+      panelEnabled: true,
+      ownerTelegramId: OWNER_ID,
+      botApi: botApi.client as never,
+      clock,
+      logger,
+      source: 'cron',
+    });
+    expect(tick.enqueued).toBe(1);
+    const publication = await findPublicationById(executor, 'pub:auto:d-p66-p1');
+    expect(publication?.priority).toBe(80);
+    // P1 latency is 30–90 min from the enqueue anchor (ADR-0079 §3.6),
+    // so it is not due inside this same tick — but its run_after is
+    // still through the night (03:30–04:30), never the morning window:
+    // the P1 exemption from the quiet gate is what the Japan post
+    // proved live at 05:00 on Dec 7.
+    expect(publication?.status).toBe('pending');
+    expect(publication?.run_after).toBeGreaterThan(NIGHT);
+    expect(publication?.run_after).toBeLessThanOrEqual(NIGHT + 90 * 60_000);
   });
 });

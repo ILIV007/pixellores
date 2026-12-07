@@ -21,6 +21,7 @@ import {
   checkInboundRewritePreservesNumbers,
   checkRewriteAddsSoul,
   checkRewritePreservesNumbers,
+  checkRewriteSpelling,
   checkRewriteVerdictRepetition,
   foldDigitsForRewriteGuard,
 } from '../../src/domain/ai/rewrite-guard';
@@ -57,17 +58,32 @@ import { createLogger } from '../../src/observability/logger';
  * ai-draft-service.test.ts (no native binding, no network, no real D1).
  */
 
-describe('rewrite prompt v3 (ADR-0070 §3, ADR-0086 §3, Phase 65 orders 1–2)', () => {
+describe('rewrite prompt v4 (ADR-0070 §3, ADR-0086 §3, Phase 65 orders 1–2, Phase 66 orders 3e–3f)', () => {
   it('is deterministic and version-stamped', () => {
     const first = buildNewsRewriteSystemPrompt();
     const second = buildNewsRewriteSystemPrompt();
     expect(first).toBe(second);
     expect(first).toContain(AI_REWRITE_PROMPT_VERSION);
-    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v3');
+    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v4');
     expect(AI_REWRITE_SOUL_VERSION).toBe('v1');
   });
 
-  it('Phase 65 order 1: prompt v3 demands a new-angle verdict, never a restatement', () => {
+  it('Phase 66 order 3f: 🚨 is reserved for genuinely breaking news — a routine official announcement is 🎮 or 🔵', () => {
+    const system = buildNewsRewriteSystemPrompt();
+    expect(system).toContain('🚨 فقط خبر واقعاً');
+    expect(system).toContain('فوری و تعیین‌کننده');
+    expect(system).toContain('اعلام رسمیِ معمولی (معرفی،');
+    expect(system).toContain('تاریخ انتشار، پورت، تریلر) 🚨 نیست؛ 🎮 یا 🔵 است');
+  });
+
+  it('Phase 66 order 3f: the Iranian angle only when genuinely relevant — never forced', () => {
+    const system = buildNewsRewriteSystemPrompt();
+    expect(system).toContain('زاویهٔ ایرانی فقط وقتی واقعاً مرتبط است بده');
+    expect(system).toContain('وقتی خبر هیچ ربطی به');
+    expect(system).toContain('کاربر ایرانی ندارد، زاویهٔ ایرانی نساز و ننویس');
+  });
+
+  it('Phase 65 order 1: prompt v4 demands a new-angle verdict, never a restatement', () => {
     const system = buildNewsRewriteSystemPrompt();
     expect(system).toContain('"verdict"');
     expect(system).toContain('برداشتِ بسته‌کننده');
@@ -80,7 +96,7 @@ describe('rewrite prompt v3 (ADR-0070 §3, ADR-0086 §3, Phase 65 orders 1–2)'
     expect(system).toContain('عین شکل لاتینِ پیش‌نویس خام');
   });
 
-  it('Phase 65 order 2: prompt v3 makes the summary closing vary — the پ.ن is the exception, not the default', () => {
+  it('Phase 65 order 2: prompt v4 makes the summary closing vary — the پ.ن is the exception, not the default', () => {
     const system = buildNewsRewriteSystemPrompt();
     expect(system).toContain('پایان‌بندی خلاصه از پستی به پست دیگر فرق می‌کند');
     expect(system).toContain('یک سؤال از');
@@ -419,6 +435,47 @@ describe('verdict-repetition guard (rewrite v3, Phase 65 order 1)', () => {
   });
 });
 
+describe('spelling denylist guard (Phase 66, order 3g)', () => {
+  it('refuses the live msg-44 typo «بازیکنرای» in any rewritten field', () => {
+    for (const field of ['headlineFa', 'summaryFa', 'verdictFa'] as const) {
+      const outcome = checkRewriteSpelling({
+        headlineFa: 'تیتر خبر',
+        summaryFa: 'متن خبر',
+        verdictFa: 'جمع‌بندی',
+        [field]: 'این بازی برای بازیکنرای تازه جذاب است',
+      });
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.code).toBe('spelling_denied');
+        expect(outcome.token).toBe('بازیکنرای');
+      }
+    }
+  });
+
+  it('matches across Arabic-letter and ZWNJ variants of the typo', () => {
+    // Arabic yeh inside the typo, and a ZWNJ splitting it — the fold
+    // normalizes both before matching.
+    const outcome = checkRewriteSpelling({
+      headlineFa: 'تیتر خبر',
+      summaryFa: 'این بازی برای بازيکن‌رای تازه جذاب است',
+      verdictFa: 'جمع‌بندی',
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.code).toBe('spelling_denied');
+    }
+  });
+
+  it('passes clean text, including the correct «بازیکن‌های»', () => {
+    const outcome = checkRewriteSpelling({
+      headlineFa: 'تیتر خبر',
+      summaryFa: 'این بازی برای بازیکن‌های تازه جذاب است',
+      verdictFa: 'جمع‌بندی',
+    });
+    expect(outcome.ok).toBe(true);
+  });
+});
+
 describe('dryness guard (rewrite v3, Phase 65 order 5)', () => {
   // The Dec 6 Corenswet lesson: the Soul rewrite RAN but stayed dry
   // because there was nothing to rewrite WITH — a rewrite that echoes
@@ -741,7 +798,7 @@ describe('mapper: soulForm optional + rewrite block (ADR-0070 §4)', () => {
       categoryEmoji: '🔵',
       trustLabel: '#گزارش‌شده',
       model: 'gemini-3.5-flash-lite',
-      promptVersion: 'pixel-news-rewrite-v3',
+      promptVersion: 'pixel-news-rewrite-v4',
       soulVersion: 'v1',
       attempts: 1,
       rewrittenAtMs: 1_700_000_000_000,
@@ -989,7 +1046,7 @@ describe('rewrite service (ADR-0070 §3)', () => {
       expect(outcome.attempts).toHaveLength(1);
       expect(outcome.attempts[0]?.modelId).toBe('gemini-3.5-flash-lite');
       expect(outcome.attempts[0]?.outcome).toBe('succeeded');
-      expect(outcome.attempts[0]?.promptVersion).toBe('pixel-news-rewrite-v3');
+      expect(outcome.attempts[0]?.promptVersion).toBe('pixel-news-rewrite-v4');
     }
     expect(port.calls).toHaveLength(1);
     expect(port.calls[0]?.maxOutputTokens).toBe(AI_REWRITE_MAX_OUTPUT_TOKENS);

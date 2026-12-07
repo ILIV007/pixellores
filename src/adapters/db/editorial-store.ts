@@ -119,6 +119,14 @@ export interface FreshSourceItemRow {
   readonly title: string;
   readonly body_excerpt: string | null;
   readonly published_at_ms: number | null;
+  /**
+   * Phase 66 order 6 — the provider filter's photo signal: 1 when a
+   * usable source photo exists (a media_assets row in a sendable
+   * status for this item), else 0. A blocked asset is not a photo.
+   */
+  readonly has_photo: number;
+  /** Phase 66 order 6 — the source's raw config_json (the providerFilter lives under it). */
+  readonly config_json: string | null;
 }
 
 export async function listFreshSourceItems(
@@ -128,7 +136,14 @@ export async function listFreshSourceItems(
   const limit = Math.max(1, Math.min(25, Math.floor(input.limit)));
   const rows = await executor.query<FreshSourceItemRow>({
     sql: `SELECT si.id, si.source_id, s.trust_tier, si.title,
-                 si.body_excerpt, si.published_at AS published_at_ms
+                 si.body_excerpt, si.published_at AS published_at_ms,
+                 CASE WHEN EXISTS (
+                   SELECT 1 FROM media_assets ma
+                    WHERE ma.source_item_id = si.id
+                      AND ma.status IN ('validated', 'selected', 'uploaded')
+                      AND ma.rights_status <> 'blocked'
+                 ) THEN 1 ELSE 0 END AS has_photo,
+                 s.config_json AS config_json
             FROM source_items si
             JOIN sources s ON s.id = si.source_id
            WHERE si.processing_status = 'new'

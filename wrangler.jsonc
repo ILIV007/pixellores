@@ -18,7 +18,7 @@
     "enabled": true,
   },
   "vars": {
-    "APP_VERSION": "1.61.0",
+    "APP_VERSION": "1.62.0",
     "ENVIRONMENT": "development",
     "LOG_LEVEL": "info",
     // Phase 1A build/schema metadata (non-secret — ADR-0020). APP_COMMIT is
@@ -245,7 +245,7 @@
     "preview": {
       "name": "pixel-preview",
       "vars": {
-        "APP_VERSION": "1.61.0",
+        "APP_VERSION": "1.62.0",
         "ENVIRONMENT": "preview",
         "LOG_LEVEL": "info",
         "APP_COMMIT": "local-dev",
@@ -299,6 +299,13 @@
         // while this is off (defaults 'false' in phase5.ts), so the
         // bridge can never gate on it. Pure zero-cost derivation.
         "EDITORIAL_FACT_GUARD_ENABLED": "true",
+        // Phase 66 Exa enrichment gate ships ENABLED on preview
+        // (ADR-0096, owner order Dec 7): thin drafts are enriched from
+        // the full article and verifiable claims get ONE Lite search.
+        // The step ALSO requires the EXA_API_KEY worker secret (set
+        // Dec 7 as a Cloudflare secret on pixel-preview) — without it
+        // the dep is never constructed and no Exa call is made.
+        "EDITORIAL_EXA_ENRICHMENT_ENABLED": "true",
         // Target public channel username — NON-SECRET configuration
         // (ADR-0009). R1.10.5 owner channel identity: @pixellores
         // (https://t.me/pixellores). Format-validated; unconsumed today.

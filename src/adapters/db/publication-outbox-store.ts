@@ -1233,14 +1233,17 @@ export interface PhotoLessBudgetWindow {
 /**
  * Order 3 (owner order 2026-12-06) — the photo-less budget window: the
  * last `limit` published posts inside the trailing `windowDaysMs`
- * window, and how many of them went out photo-less. A publication
- * counts as photo-less iff it has ZERO media_usages rows (a text send
- * records no usage rows — only photo/generated sends do — so
- * "published with 0 media usages" IS photo-less). Two bounded reads:
- * one for the ids (newest-first by published_at, id), one GROUP BY over
- * the usages of exactly those ids (the PK covers publication_id +
- * ordinal, so the lookup is index-backed). The window bound keeps
- * pre-policy photo-less posts from consuming slots.
+ * window, and how many of them went out photo-less. Phase 66 (order
+ * 3d): a publication counts as photo-less iff it has NO usage of a
+ * SOURCE photo — an AI-generated image does NOT count as a photo here.
+ * The old count (zero media_usages rows) let 7 AI images in a row
+ * through on Dec 7, because every regen records a usage. Two bounded
+ * reads: one for the ids (newest-first by published_at, id), one
+ * GROUP BY over the SOURCE-photo usages of exactly those ids (the PK
+ * covers publication_id + ordinal, so the lookup is index-backed; the
+ * asset rows are never deleted, only expired, so every usage joins).
+ * The window bound keeps pre-policy photo-less posts from consuming
+ * slots.
  */
 export async function readPhotoLessBudgetWindow(
   executor: DbExecutor,
@@ -1265,14 +1268,16 @@ export async function readPhotoLessBudgetWindow(
     readonly publication_id: string;
     readonly usage_count: number;
   }>({
-    sql: `SELECT publication_id, COUNT(*) AS usage_count FROM media_usages
-          WHERE publication_id IN (${placeholders}) GROUP BY publication_id`,
+    sql: `SELECT mu.publication_id, COUNT(*) AS usage_count FROM media_usages mu
+          JOIN media_assets ma ON ma.id = mu.media_asset_id
+          WHERE mu.publication_id IN (${placeholders}) AND ma.ai_model IS NULL
+          GROUP BY mu.publication_id`,
     params: ids,
   });
-  const withUsage = new Set(used.rows.map((row) => row.publication_id));
+  const withSourcePhoto = new Set(used.rows.map((row) => row.publication_id));
   return {
     total: ids.length,
-    photoLess: ids.filter((id) => !withUsage.has(id)).length,
+    photoLess: ids.filter((id) => !withSourcePhoto.has(id)).length,
   };
 }
 

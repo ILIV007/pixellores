@@ -204,7 +204,12 @@ import {
   EDITORIAL_CREATED_BY,
 } from '../../domain/editorial/mapper';
 import { buildEvidenceGuardReport } from '../../domain/editorial/evidence-guard';
-import { buildFactGuardReport } from '../../domain/editorial/fact-guard';
+import { buildFactGuardReport, type FactGuardReport } from '../../domain/editorial/fact-guard';
+import type {
+  ExaEnrichmentRecord,
+  ExternalCorroborationRecord,
+} from '../../domain/editorial/exa-records';
+import type { ExaEnrichmentService } from './exa-enrichment';
 import { disabledEventRelationReport } from '../../domain/editorial/event-relation-decision';
 import {
   buildEventRelationCandidatesReport,
@@ -343,6 +348,22 @@ export interface EditorialPrepareDraftHandlerOptions {
     readonly enabled: boolean;
   };
   /**
+   * Phase 66 (ADR-0096): the independent fail-closed gate for the Exa
+   * full-article enrichment + targeted fact-check search. Absent OR
+   * disabled ⇒ NO enrichment payload is computed or stored (the
+   * accepted document shape stays byte-identical) and NO Exa call is
+   * made. Enabled ⇒ thin excerpts are enriched from the full article
+   * BEFORE the AI call, and drafts whose fact guard reports missing
+   * number/date tokens get ONE Lite search whose lexical match rides
+   * as an observation. It NEVER implies EDITORIAL_ENABLED or
+   * AI_ENABLED, and it NEVER rewrites a claim's stored `unverified`
+   * status.
+   */
+  readonly enrichment?: {
+    readonly enabled: boolean;
+    readonly service: ExaEnrichmentService;
+  };
+  /**
    * Slice 6: the independent fail-closed gates for the near-dup check
    * (DESIGN §10.1) and the negative cache (DESIGN §9.4). Absent OR
    * disabled ⇒ the step never runs and the handler keeps its exact
@@ -397,6 +418,35 @@ export function classifyAiOutcome(outcome: AiOutcome): EditorialAiStep {
       }
       return { kind: 'retry' };
   }
+}
+
+/**
+ * Phase 66 (ADR-0096): the FIRST claim whose fact-guard report carries a
+ * `number_not_observed_in_evidence` finding with tokens — the single
+ * fact-check candidate. Null when no claim qualifies (the common case):
+ * no search runs at all. Pure; the claim text is the search query.
+ */
+export function firstUnwitnessedNumberClaim(
+  factGuard: FactGuardReport,
+  claims: readonly { readonly text: string }[],
+): { readonly claimText: string; readonly tokens: readonly string[] } | null {
+  for (const claim of factGuard.claims) {
+    const finding = claim.findings.find(
+      (entry) =>
+        entry.code === 'number_not_observed_in_evidence' &&
+        entry.tokens !== undefined &&
+        entry.tokens.length > 0,
+    );
+    if (finding === undefined || finding.tokens === undefined) {
+      continue;
+    }
+    const draftClaim = claims[claim.claimIndex];
+    if (draftClaim === undefined || draftClaim.text.trim().length === 0) {
+      continue;
+    }
+    return { claimText: draftClaim.text, tokens: finding.tokens };
+  }
+  return null;
 }
 
 /** One real AI invocation observed by the handler (for ai_runs honesty). */
@@ -574,7 +624,35 @@ export function createEditorialPrepareDraftHandler(
       await noteQualityRejection('editorial_input_invalid');
       return { kind: 'permanent', reasonCode: 'editorial_input_invalid' };
     }
-    const excerpt = buildTraceableExcerpt(item);
+    let excerpt = buildTraceableExcerpt(item);
+    // ---- 5a. Phase 66 (ADR-0096): thin-excerpt enrichment — ONLY
+    //          under the independent gate, ONLY for excerpts below the
+    //          substance bar, BEFORE the AI input is built, so the AI
+    //          call AND the evidence/fact guards all judge the SAME
+    //          enriched text. Any failure returns null and the draft
+    //          proceeds on the original excerpt exactly as before.
+    let enrichment: ExaEnrichmentRecord | undefined;
+    if (options.enrichment?.enabled === true && item.canonical_url !== null) {
+      try {
+        const enriched = await options.enrichment.service.enrichThinExcerpt({
+          canonicalUrl: item.canonical_url,
+          excerptText: excerpt.text,
+        });
+        if (enriched !== null) {
+          excerpt = { text: enriched.text, truncated: true };
+          enrichment = enriched.record;
+          logger?.debug('editorial.prepare_draft.excerpt_enriched', {
+            source: enriched.record.source,
+            chars: enriched.record.chars,
+          });
+        }
+      } catch (error) {
+        // Fail-soft: enrichment can never break a draft.
+        logger?.warn('editorial.prepare_draft.enrichment_failed', {
+          error: error instanceof Error ? error.name : 'UnknownError',
+        });
+      }
+    }
     const { snippet } = buildAiEvidenceInput(item.id, excerpt);
     const snippetBytes = new TextEncoder().encode(snippet.text).length;
     if (snippetBytes > AI_BOUNDS.maxInputUtf8Bytes || snippet.text.length === 0) {
@@ -1944,6 +2022,30 @@ export function createEditorialPrepareDraftHandler(
           unwitnessedClaims: factGuard.counts.unwitnessedClaims,
         });
       }
+      // ---- 7b'' Phase 66 (ADR-0096): targeted fact-check — ONLY under
+      //          the independent enrichment gate AND only when the fact
+      //          guard just reported missing number/date tokens: ONE
+      //          Lite search for the FIRST such claim, recorded as an
+      //          observation (lexical match only, never a truth verdict).
+      //          No unwitnessed numbers ⇒ no search, zero Exa calls.
+      let externalCorroboration: ExternalCorroborationRecord | undefined;
+      if (options.enrichment?.enabled === true && factGuard !== undefined) {
+        const missing = firstUnwitnessedNumberClaim(factGuard, outcome.draft.claims);
+        if (missing !== null) {
+          try {
+            externalCorroboration =
+              (await options.enrichment.service.factCheck({
+                query: missing.claimText,
+                missingTokens: missing.tokens,
+              })) ?? undefined;
+          } catch (error) {
+            // Fail-soft: a failed fact-check never breaks a draft.
+            logger?.warn('editorial.prepare_draft.fact_check_failed', {
+              error: error instanceof Error ? error.name : 'UnknownError',
+            });
+          }
+        }
+      }
       const claimId = await sourceReportClaimId(storyId, item.id);
       const evidenceId = await mentionsEvidenceId(claimId, item.id);
       const draftId = await draftIdForStory(storyId);
@@ -1976,6 +2078,11 @@ export function createEditorialPrepareDraftHandler(
           // Phase 6.3 (V4, post 5→6 gate): the versioned fact-guard report
           // ONLY under its independent gate — absent otherwise.
           factGuard,
+          // Phase 66 (ADR-0096): the Exa enrichment provenance + the
+          // targeted fact-check observation — ONLY under the independent
+          // enrichment gate, absent otherwise.
+          enrichment,
+          externalCorroboration,
           entityMentions: resolution.report,
           // R1.17: the bounded relation step's versioned ledger — rides in
           // the SAME fenced draft INSERT (the decision ledger of THIS input).

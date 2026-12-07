@@ -3,8 +3,6 @@ import {
   AI_IMAGE_BUDGET_KEY,
   AI_IMAGE_DAILY_ATTEMPT_CAP,
   AI_IMAGE_DAILY_NEURON_CAP,
-  AI_IMAGE_DISCLOSURE_LINE,
-  AI_IMAGE_DISCLOSURE_SEPARATOR,
   AI_IMAGE_FLUX_CONTENT_TYPE,
   AI_IMAGE_GENERATION_DEADLINE_MS,
   AI_IMAGE_MAX_BYTES,
@@ -57,11 +55,9 @@ describe('AI image policy', () => {
     expect(AI_IMAGE_DAILY_ATTEMPT_CAP * 58).toBeLessThan(AI_IMAGE_DAILY_NEURON_CAP);
   });
 
-  it('pins the deadline, byte bound, disclosure and versions', () => {
+  it('pins the deadline, byte bound and versions', () => {
     expect(AI_IMAGE_GENERATION_DEADLINE_MS).toBe(120_000);
     expect(AI_IMAGE_MAX_BYTES).toBe(10 * 1024 * 1024);
-    expect(AI_IMAGE_DISCLOSURE_LINE).toBe('تصویر: ساختهٔ هوش مصنوعی');
-    expect(AI_IMAGE_DISCLOSURE_SEPARATOR).toBe('\n\n');
     expect(AI_IMAGE_FLUX_CONTENT_TYPE).toBe('image/jpeg');
     expect(AI_IMAGE_POLICY_VERSION).toBe('ai-image-policy-v1');
     expect(AI_IMAGE_PROMPT_VERSION).toBe('pixel-image-prompt-v1');

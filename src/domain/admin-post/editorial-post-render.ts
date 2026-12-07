@@ -206,9 +206,18 @@ const PDI = '\u2069';
  * Latin/URL runs embedded in Persian text get bidi isolation (LRI/PDI) —
  * the inbound `persian-format` pattern, plus a leading `$` so a figure
  * like `$3.79B` isolates whole instead of leaving the `$` outside.
+ *
+ * Phase 66 — the run is a whole PHRASE, not a word: Latin segments
+ * joined by spaces ("GTA VI", "Attack on Titan 3", "Professor Layton
+ * and the New World of Steam") take ONE wrapping pair, so the phrase
+ * keeps its LTR order inside RTL text. Per-word isolation reversed
+ * multi-word names on display ("VI GTA"). The apostrophe joins a
+ * possessive ("Child's") but never ends a segment, so a closing quote
+ * stays outside the pair.
  */
-const LATIN_RUN =
-  /[$A-Za-z0-9@][A-Za-z0-9@:/?#._~%+&=;,$-]*[A-Za-z0-9@/?#._~%+&=;$-]|[$A-Za-z0-9@]/g;
+const LATIN_SEGMENT =
+  "[$A-Za-z0-9@][A-Za-z0-9@:/?#._~%+&=;,$'-]*[A-Za-z0-9@/?#._~%+&=;$-]|[$A-Za-z0-9@]";
+const LATIN_RUN = new RegExp(`(?:${LATIN_SEGMENT})(?: +(?:${LATIN_SEGMENT}))*`, 'g');
 const HAS_PERSIAN = /[\u0600-\u06FF]/;
 const HAS_LATIN = /[A-Za-z0-9$@]/;
 

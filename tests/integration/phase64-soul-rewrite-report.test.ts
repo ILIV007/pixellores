@@ -82,7 +82,7 @@ function rawDocumentJson(options: { rewriteStatus?: string } = {}): string {
     document['rewrite'] = {
       status: options.rewriteStatus,
       model: 'gemini-3.5-flash-lite',
-      promptVersion: 'pixel-news-rewrite-v3',
+      promptVersion: 'pixel-news-rewrite-v4',
       soulVersion: 'v1',
       attempts: 1,
     };
