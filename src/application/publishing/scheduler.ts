@@ -60,6 +60,7 @@ import type { Logger } from '../../observability/logger';
 import {
   claimPublication,
   countDuePublications,
+  countPublishedSince,
   findPublicationById,
   listDuePublications,
   listFailedPublications,
@@ -90,7 +91,11 @@ import {
   readDraftClaimDatePhrases,
 } from '../../domain/publishing/draft-freshness';
 import { recordQualityRejection } from '../../adapters/db/near-dup-store';
-import { checkPublishGate, recordPublication } from '../../adapters/db/publishing-settings-store';
+import {
+  checkPublishGate,
+  recordOwnerPublication,
+  recordPublication,
+} from '../../adapters/db/publishing-settings-store';
 import {
   POLICY_DEFER_REEVALUATE_MS,
   planReleaseAfterScheduleDecision,
@@ -105,7 +110,11 @@ import {
   type PhotoLessAction,
 } from '../../domain/publishing/photo-less-policy';
 import { planPublicationTime } from '../../domain/publishing/publication-schedule';
-import type { PublishPriority } from '../../domain/publishing/publishing-settings';
+import {
+  publishWindowStartMs,
+  resolvePacingSlot,
+  type PublishPriority,
+} from '../../domain/publishing/publishing-settings';
 import type { MixCategory } from '../../domain/publishing/anti-robot';
 import {
   renderEditorialPostCaption,
@@ -1076,6 +1085,17 @@ export function createPublicationScheduler(deps: {
    */
   async function recordPublicationCounted(row: PublicationRow, nowMs: number): Promise<void> {
     try {
+      // ADR-0097 §3 — closes the ADR-0084 honest gap (PR #51 counting
+      // asymmetry): owner/human rows (approval_mode 'approval') count
+      // in the separate owner bucket, never in the counted bucket.
+      // Before this, one owner send through the scheduler consumed a
+      // counted unit and could push `counted` over the cap, deferring
+      // autonomous rows until the reset. Autonomous rows keep the
+      // existing rule (P0 increments only the bypass counter).
+      if (row.approval_mode !== 'auto' && row.approval_mode !== 'safe_auto') {
+        await recordOwnerPublication(deps.executor, { nowMs });
+        return;
+      }
       const classified = classifyPriority(row.priority);
       await recordPublication(deps.executor, {
         isP0: classified.ok && classified.value.class === 'P0',
@@ -2042,8 +2062,10 @@ export function createPublicationScheduler(deps: {
           ? 'p1'
           : 'normal';
     let code: string | null = null;
+    let gateCap: number | null = null;
     try {
       const gate = await checkPublishGate(deps.executor, { priority, nowMs });
+      gateCap = gate.cap;
       if (!gate.decision.allowed) {
         code = gate.decision.reason;
         deps.logger.warn('publication.scheduler.cap_reached', {
@@ -2057,6 +2079,39 @@ export function createPublicationScheduler(deps: {
       deps.logger.warn('publication.scheduler.cap_check_failed', {
         publicationId: row.id,
       });
+    }
+    // ADR-0097 §6 — capped-day pacing: the gate allowed the send, but
+    // a FINITE cap is in force, so this post waits for its random slot
+    // in the posting window (never back-to-back until the quota is
+    // spent). P0 never waits (breaking news can't wait for a slot);
+    // unlimited AUTO has no slots (resolvePacingSlot answers due).
+    // The release below is the same 10-minute re-evaluate as a cap
+    // refusal — the row retries at its slot, never lost.
+    if (code === null && priority !== 'p0' && gateCap !== null && Number.isFinite(gateCap)) {
+      try {
+        const publishedInWindow = await countPublishedSince(deps.executor, {
+          sinceMs: publishWindowStartMs(nowMs),
+        });
+        const pacing = resolvePacingSlot({
+          cap: gateCap,
+          nowMs,
+          publishedInWindow,
+        });
+        if (!pacing.due) {
+          code = 'pacing_wait';
+          deps.logger.warn('publication.scheduler.pacing_wait', {
+            publicationId: row.id,
+            cap: gateCap,
+            publishedInWindow,
+            slotMs: pacing.slotMs,
+          });
+        }
+      } catch {
+        code = 'cap_check_failed';
+        deps.logger.warn('publication.scheduler.cap_check_failed', {
+          publicationId: row.id,
+        });
+      }
     }
     if (code === null) return null;
     const release = planReleaseAfterScheduleDecision({ dueAtMs: null, nowMs });

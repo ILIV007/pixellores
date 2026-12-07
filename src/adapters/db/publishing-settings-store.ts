@@ -36,7 +36,6 @@ import { randomToken } from '../../domain/admin-post/fingerprint';
 import {
   AUTO_CAP_FLOOR,
   DEFAULT_PUBLISH_MODE,
-  computeAutoCap,
   defaultDailyCapRecord,
   effectiveDailyCap,
   evaluatePublishGate,
@@ -46,7 +45,6 @@ import {
   nextAutoCapRecord,
   nextDailyCapRecord,
   nextTehranDate,
-  refreshAutoCapRecord,
   resolveEventState,
   tehranDateOf,
   type DailyCapRecord,
@@ -433,9 +431,11 @@ export type SetDailyCapOutcome =
   | { readonly kind: 'invalid' };
 
 /**
- * Change the daily cap (12–18). The change NEVER rewrites today: today's
- * effective cap stays the old one and the new cap applies from the next
- * Tehran day. The setting + its audit apply atomically.
+ * Change the daily cap (FREE-FORM, owner order 2026-12-07 ~11:51: any
+ * positive integer the admin types — no preset list, no clamp). The
+ * change NEVER rewrites today: today's effective cap stays the old
+ * one and the new cap applies from the next Tehran day. The setting
+ * + its audit apply atomically.
  */
 export async function setDailyCap(
   executor: DbExecutor,
@@ -489,10 +489,10 @@ export type SetAutoCapOutcome =
 /**
  * ADR-0092 §3 — switch the daily cap to AUTO (the owner-ordered
  * DEFAULT). The fixed `cap` is kept as the fallback / the value
- * restored when switching back to fixed. The autoCap for today is
- * computed by the caller from the fresh-news count (the panel passes
- * the floor and the cron refreshes it on the next tick). The setting
- * + its audit apply atomically.
+ * restored when switching back to fixed. ADR-0097 §5 (owner order
+ * 2026-12-07): AUTO is now NO LIMIT — the `autoCap` argument is
+ * vestigial (the panel passes the floor; it is stored but never
+ * enforced). The setting + its audit apply atomically.
  */
 export async function setAutoCap(
   executor: DbExecutor,
@@ -540,9 +540,10 @@ export async function setAutoCap(
  * distinct source items published in the last 48h that are NOT
  * rejected (the topic pre-filter already terminally rejected the
  * deal/entertainment rows, so the survivors are the news volume the
- * AUTO cap adapts to). A COUNT aggregate — one result row, never a
- * content read. The 48h window matches the freshness gate (the same
- * horizon the pipeline can publish from).
+ * old AUTO cap adapted to). ADR-0097 §5: AUTO is now unlimited, so
+ * nothing calls this anymore — kept (a COUNT aggregate, never a
+ * content read) for future stats use. The 48h window matches the
+ * freshness gate (the same horizon the pipeline can publish from).
  */
 export async function countFreshNewsItems(
   executor: DbExecutor,
@@ -557,12 +558,13 @@ export async function countFreshNewsItems(
 }
 
 /**
- * ADR-0092 §3 — the cron's once-per-day AUTO-cap refresh. When AUTO
- * is on and today's autoCap is not yet stored, compute it from the
- * fresh-news count and persist it (the setting + audit apply
- * atomically). A no-op when AUTO is off or today's autoCap is
- * already stored — the refresh is idempotent, so every tick may
- * call it. Returns the cap in force after the refresh.
+ * ADR-0092 §3 — the cron's once-per-day AUTO-cap refresh. ADR-0097
+ * §5 (owner order 2026-12-07): AUTO is now UNLIMITED, so there is
+ * no auto cap to refresh — this is a pure read that returns
+ * Infinity in AUTO mode (the draft allowance becomes unbounded,
+ * bounded by the AI budget + quality gates) and the fixed effective
+ * cap otherwise. No write, no audit, idempotent — every tick may
+ * call it.
  */
 export async function refreshAutoCap(
   executor: DbExecutor,
@@ -570,37 +572,10 @@ export async function refreshAutoCap(
 ): Promise<number> {
   const today = tehranDateOf(input.nowMs);
   const current = await readPublishingSettings(executor);
-  if (current.cap.auto !== true || current.cap.autoCapDate === today) {
-    return effectiveDailyCap(current.cap, today);
+  if (current.cap.auto === true) {
+    return Number.POSITIVE_INFINITY;
   }
-  const freshCount = await countFreshNewsItems(executor, { nowMs: input.nowMs });
-  const autoCap = computeAutoCap(freshCount);
-  const next = refreshAutoCapRecord(current.cap, autoCap, today);
-  const valueJson = JSON.stringify({
-    cap: next.cap,
-    previous_cap: next.previousCap,
-    changed_tehran_date: next.changedTehranDate,
-    auto: next.auto,
-    auto_cap: next.autoCap,
-    auto_cap_date: next.autoCapDate,
-  });
-  await executor.batch([
-    upsertSettingStatement(PUBLISHING_CAP_SETTINGS_KEY, valueJson, input.nowMs),
-    recordAudit({
-      actorType: 'system',
-      actorId: 'auto-cap-refresh',
-      action: PUBLISHING_AUDIT_ACTIONS.capChanged,
-      targetId: PUBLISHING_CAP_SETTINGS_KEY,
-      metadata: {
-        permission: PUBLISHING_SETTINGS_AUDIT_PERMISSION,
-        auto: true,
-        autoCap,
-        freshCount,
-      },
-      nowMs: input.nowMs,
-    }),
-  ]);
-  return autoCap;
+  return effectiveDailyCap(current.cap, today);
 }
 
 export type SetEventModeOutcome =

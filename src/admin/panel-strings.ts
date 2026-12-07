@@ -48,6 +48,8 @@ export interface AdminPanelUiStrings {
   readonly helpMenuLine: string;
   /** Denial text for an AUTHORIZED actor whose role may not change settings. */
   readonly permissionDenied: string;
+  /** ADR-0097 §5 — the cap number is an admin action (any bot admin except viewer). */
+  readonly capPermissionDenied: string;
   /** Usage/honest-invalid-argument text. */
   readonly invalidUsage: string;
   /** Shared navigation. */
@@ -123,6 +125,8 @@ export interface AdminPanelUiStrings {
   readonly capCurrentLabel: string;
   readonly capTodayLabel: string;
   readonly capPendingLabel: string;
+  /** ADR-0097 §5/§6 — how to type any cap number / clear back to AUTO. */
+  readonly capSetHint: string;
   /** Event screen (kept from v1 — no design copy; copy trimmed). */
   readonly eventTitle: string;
   readonly eventActiveLine: string;
@@ -395,13 +399,22 @@ export interface AdminPanelUiStrings {
   readonly callbackProviderToggled: string;
 }
 
+/**
+ * Render a daily-cap value: a finite cap as its number, unlimited
+ * AUTO (Infinity, ADR-0097 §5) as ∞ — never the literal "Infinity".
+ */
+export function formatDailyCap(cap: number): string {
+  return Number.isFinite(cap) ? String(cap) : '∞';
+}
+
 export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiStrings>> = {
   en: {
     helpMenuLine: '/menu — Admin dashboard',
     permissionDenied:
       'Access denied: only the owner and chief editor can change publishing settings.',
+    capPermissionDenied: 'Access denied: only bot admins can change the daily cap.',
     invalidUsage:
-      'Invalid argument. Usage: /menu — /menu mode — /menu cap — /menu event — /menu schedule — /menu drafts — /menu posts — /menu manual — /menu providers — /menu ai — /menu settings — /menu stats — /menu admins — /menu debug — /menu help.',
+      'Invalid argument. Usage: /menu — /menu mode — /menu cap — /menu cap <number|auto> — /menu event — /menu schedule — /menu drafts — /menu posts — /menu manual — /menu providers — /menu ai — /menu settings — /menu stats — /menu admins — /menu debug — /menu help.',
     backButton: '← Back',
     aiPresent: 'present',
     aiAbsent: 'absent',
@@ -418,14 +431,16 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     languageEnglishButton: '🇬🇧 English',
     languagePersianButton: '🇮🇷 فارسی',
     mainTitle: '👾 Pixel — Dashboard',
-    mainModeTodayLine: (mode, counted, cap) => `Mode: ${mode} · Today: ${counted} of ${cap}`,
+    mainModeTodayLine: (mode, counted, cap) =>
+      `Mode: ${mode} · Today: ${counted} of ${formatDailyCap(cap)}`,
     mainSoulAiLine: (soulVersion, geminiOn, workersAiOn) =>
       `Soul: ${soulVersion === null ? '—' : `v${soulVersion}`} · AI: Gemini ${geminiOn === null ? '—' : geminiOn ? 'ON' : 'OFF'} · Workers AI ${workersAiOn === null ? '—' : workersAiOn ? 'ON' : 'OFF'}`,
     mainWorkerLine: (version, schema) =>
       `Worker: ${version ?? '—'} · schema ${schema === null ? '—' : String(schema)} · healthy`,
     mainChannelEditLine: 'Channel Edit: always on — edits update the channel in place',
     mainEventLine: 'Event is ON — the cap is lifted.',
-    mainCapPendingLine: (cap, effectiveFrom) => `New cap from tomorrow: ${cap} (${effectiveFrom})`,
+    mainCapPendingLine: (cap, effectiveFrom) =>
+      `New cap from tomorrow: ${formatDailyCap(cap)} (${effectiveFrom})`,
     autoPostOnButton: '🟢 Auto-post: ON',
     autoPostOffButton: '🔴 Auto-post: OFF',
     publishingButton: '📅 Publishing',
@@ -459,6 +474,8 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     capCurrentLabel: 'Cap in force today:',
     capTodayLabel: 'Published today:',
     capPendingLabel: 'New cap from tomorrow:',
+    capSetHint:
+      'Any number: /menu cap 10 · No limit: /menu cap auto — while a cap is set, posts spread at random times across 07:00–02:00 Tehran.',
     eventTitle: 'Event mode',
     eventActiveLine: 'Event mode is ON — the daily cap is lifted.',
     eventInactiveLine: 'Event mode is off.',
@@ -477,10 +494,10 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     scheduleNextTickValue: '~5 min',
     schedulePauseButton: '⏸️ Pause posting',
     scheduleResumeButton: '▶️ Resume posting',
-    scheduleCapButton: (cap) => `📊 Daily cap: ${cap}`,
+    scheduleCapButton: (cap) => `📊 Daily cap: ${formatDailyCap(cap)}`,
     scheduleForceTickButton: '▶️ Force tick',
     scheduleClearQueueButton: '🗑️ Clear queue',
-    scheduleTodayLine: (counted, cap) => `Today: ${counted} of ${cap}`,
+    scheduleTodayLine: (counted, cap) => `Today: ${counted} of ${formatDailyCap(cap)}`,
     scheduleCountsLine: (published, queued, due, failed) =>
       `✅ ${published} · ⏳ ${queued} queued · ⚠️ ${due} due · ❌ ${failed}`,
     schedulePublishedLine: (time, headline) => `✅ ${time} — ${headline}`,
@@ -585,7 +602,7 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     settingsAiHeader: 'AI',
     settingsQualityHeader: 'Quality',
     settingsModeCapEventLine: (mode, cap, eventOn) =>
-      `Mode: ${mode} · Daily cap: ${cap} · Event: ${eventOn ? 'on' : 'off'}`,
+      `Mode: ${mode} · Daily cap: ${formatDailyCap(cap)} · Event: ${eventOn ? 'on' : 'off'}`,
     settingsLanguageLine: (languageName) => `UI language: ${languageName}`,
     settingsFormLine: 'Render form: #4',
     settingsAiLine: (rewriteOn, imageOn) =>
@@ -597,7 +614,7 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     statsAiHeader: 'AI today',
     statsWorkerHeader: 'Worker',
     statsTodayLine: (counted, cap, owner, queued, rejected) =>
-      `📤 ${counted} of ${cap} · 👤 ${owner} owner · 📅 ${queued} queued · 🚫 ${rejected} rejected`,
+      `📤 ${counted} of ${formatDailyCap(cap)} · 👤 ${owner} owner · 📅 ${queued} queued · 🚫 ${rejected} rejected`,
     statsLastPublishedLine: (relative) => `Last published: ${relative}`,
     statsLastPublishedNone: 'Last published: none yet',
     statsTotalsLine: (stories, drafts, claims, items) =>
@@ -625,7 +642,7 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     helpSendPost: 'Send a post: write it in this chat.',
     helpApproveDrafts: 'Approve drafts: /menu drafts.',
     helpChangeMode: 'Change mode/cap: /menu schedule.',
-    helpWindowLine: (cap) => `Window: 07:00–02:00 Tehran · Cap: ${cap}.`,
+    helpWindowLine: (cap) => `Window: 07:00–02:00 Tehran · Cap: ${formatDailyCap(cap)}.`,
     helpWebPanel: 'Web panel: Phase 3.',
     readyCancelButton: '❌ Cancel',
     readySendButton: '🚀 Send Now',
@@ -708,8 +725,9 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
   fa: {
     helpMenuLine: '/menu — داشبورد مدیریت',
     permissionDenied: 'دسترسی رد شد: فقط مالک و سردبیر ارشد می‌توانند تنظیمات انتشار را عوض کنند.',
+    capPermissionDenied: 'دسترسی رد شد: فقط مدیران ربات می‌توانند سقف روزانه را عوض کنند.',
     invalidUsage:
-      'پارامتر نامعتبر است. کاربرد: /menu — /menu mode — /menu cap — /menu event — /menu schedule — /menu drafts — /menu posts — /menu manual — /menu providers — /menu ai — /menu settings — /menu stats — /menu admins — /menu debug — /menu help.',
+      'پارامتر نامعتبر است. کاربرد: /menu — /menu mode — /menu cap — /menu cap <number|auto> — /menu event — /menu schedule — /menu drafts — /menu posts — /menu manual — /menu providers — /menu ai — /menu settings — /menu stats — /menu admins — /menu debug — /menu help.',
     backButton: '← بازگشت',
     aiPresent: 'موجود',
     aiAbsent: 'ناموجود',
@@ -726,14 +744,16 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     languageEnglishButton: '🇬🇧 انگلیسی',
     languagePersianButton: '🇮🇷 فارسی',
     mainTitle: '👾 پیکسل — داشبورد',
-    mainModeTodayLine: (mode, counted, cap) => `حالت: ${mode} · امروز: ${counted} از ${cap}`,
+    mainModeTodayLine: (mode, counted, cap) =>
+      `حالت: ${mode} · امروز: ${counted} از ${formatDailyCap(cap)}`,
     mainSoulAiLine: (soulVersion, geminiOn, workersAiOn) =>
       `سول: ${soulVersion === null ? '—' : `v${soulVersion}`} · هوش مصنوعی: جمینای ${geminiOn === null ? '—' : geminiOn ? 'روشن' : 'خاموش'} · Workers AI ${workersAiOn === null ? '—' : workersAiOn ? 'روشن' : 'خاموش'}`,
     mainWorkerLine: (version, schema) =>
       `ورکر: ${version ?? '—'} · اسکیما ${schema === null ? '—' : String(schema)} · سالم`,
     mainChannelEditLine: 'ادیت چنل: همیشه روشن — ادیت‌ها در جای خود روی چنل اعمال می‌شوند',
     mainEventLine: 'ایونت روشن است — سقف برداشته شده است.',
-    mainCapPendingLine: (cap, effectiveFrom) => `سقف جدید از فردا: ${cap} (${effectiveFrom})`,
+    mainCapPendingLine: (cap, effectiveFrom) =>
+      `سقف جدید از فردا: ${formatDailyCap(cap)} (${effectiveFrom})`,
     autoPostOnButton: '🟢 اتو پست: روشن',
     autoPostOffButton: '🔴 اتو پست: خاموش',
     publishingButton: '📅 انتشار',
@@ -767,6 +787,8 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     capCurrentLabel: 'سقف امروز:',
     capTodayLabel: 'منتشرشدهٔ امروز:',
     capPendingLabel: 'سقف جدید از فردا:',
+    capSetHint:
+      'هر عددی: /menu cap 10 · بدون محدودیت: /menu cap auto — وقتی سقف تعیین شده باشد، پست‌ها در زمان‌های تصادفی در بازهٔ ۰۷:۰۰ تا ۰۲:۰۰ تهران پخش می‌شوند.',
     eventTitle: 'حالت ایونت',
     eventActiveLine: 'حالت ایونت روشن است — سقف روزانه برداشته شده است.',
     eventInactiveLine: 'حالت ایونت خاموش است.',
@@ -784,10 +806,10 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     scheduleNextTickValue: 'حدود ۵ دقیقه',
     schedulePauseButton: '⏸️ توقف انتشار',
     scheduleResumeButton: '▶️ ازسرگیری انتشار',
-    scheduleCapButton: (cap) => `📊 سقف روزانه: ${cap}`,
+    scheduleCapButton: (cap) => `📊 سقف روزانه: ${formatDailyCap(cap)}`,
     scheduleForceTickButton: '▶️ فورس تیک',
     scheduleClearQueueButton: '🗑️ خالی‌کردن صف',
-    scheduleTodayLine: (counted, cap) => `امروز: ${counted} از ${cap}`,
+    scheduleTodayLine: (counted, cap) => `امروز: ${counted} از ${formatDailyCap(cap)}`,
     scheduleCountsLine: (published, queued, due, failed) =>
       `✅ ${published} · ⏳ ${queued} در صف · ⚠️ ${due} سررسید · ❌ ${failed}`,
     schedulePublishedLine: (time, headline) => `✅ ${time} — ${headline}`,
@@ -892,7 +914,7 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     settingsAiHeader: 'هوش مصنوعی',
     settingsQualityHeader: 'کیفیت',
     settingsModeCapEventLine: (mode, cap, eventOn) =>
-      `حالت: ${mode} · سقف روزانه: ${cap} · ایونت: ${eventOn ? 'روشن' : 'خاموش'}`,
+      `حالت: ${mode} · سقف روزانه: ${formatDailyCap(cap)} · ایونت: ${eventOn ? 'روشن' : 'خاموش'}`,
     settingsLanguageLine: (languageName) => `زبان رابط: ${languageName}`,
     settingsFormLine: 'فرم رندر: #۴',
     settingsAiLine: (rewriteOn, imageOn) =>
@@ -904,7 +926,7 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     statsAiHeader: 'هوش مصنوعی امروز',
     statsWorkerHeader: 'ورکر',
     statsTodayLine: (counted, cap, owner, queued, rejected) =>
-      `📤 ${counted} از ${cap} · 👤 ${owner} مالک · 📅 ${queued} در صف · 🚫 ${rejected} ردشده`,
+      `📤 ${counted} از ${formatDailyCap(cap)} · 👤 ${owner} مالک · 📅 ${queued} در صف · 🚫 ${rejected} ردشده`,
     statsLastPublishedLine: (relative) => `آخرین انتشار: ${relative}`,
     statsLastPublishedNone: 'آخرین انتشار: هنوز هیچ',
     statsTotalsLine: (stories, drafts, claims, items) =>
@@ -932,7 +954,7 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     helpSendPost: 'ارسال پست: در همین چت بنویسید.',
     helpApproveDrafts: 'تأیید درفت: /menu drafts.',
     helpChangeMode: 'تغییر حالت/سقف: /menu schedule.',
-    helpWindowLine: (cap) => `پنجره: ۰۷:۰۰ تا ۰۲:۰۰ تهران · سقف: ${cap}.`,
+    helpWindowLine: (cap) => `پنجره: ۰۷:۰۰ تا ۰۲:۰۰ تهران · سقف: ${formatDailyCap(cap)}.`,
     helpWebPanel: 'پنل وب: فاز ۳.',
     readyCancelButton: '❌ لغو',
     readySendButton: '🚀 ارسال فوری',

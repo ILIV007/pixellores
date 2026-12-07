@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { MIGRATIONS, applyMigrations } from '../helpers/migrations';
 import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
+import { recordGateEvaluation } from '../../src/adapters/db/editorial-store';
 import { bridgeReadyDrafts } from '../../src/application/publishing/auto-publish-bridge';
 import { buildFactGuardReport } from '../../src/domain/editorial/fact-guard';
 import { createLogger } from '../../src/observability/logger';
@@ -619,5 +620,40 @@ describe('bridge gate-failure retirement + orphaned eval reconciliation (ADR-008
     if (second.kind !== 'bridged') return;
     expect(second.scanned).toBe(0);
     expect((await readGateEvaluation('d-gate-orphan'))?.lastOutcome).toBe('refused');
+  });
+
+  it('ADR-0097 §5 (OD-024) — a deferral records distinctly and sinks the draft (consecutive_failures +1 per deferral)', async () => {
+    // Before this, a deferral wrote NOTHING: the draft kept its
+    // eligible row (failures 0) and head-blocked the scan. Now each
+    // deferral is a distinct `deferred` outcome that increments the
+    // count, so repeatedly-deferred drafts sink below unevaluated ones
+    // in the existing consecutive_failures scan order.
+    await seedReadyDraft({
+      storyId: 's-gate-deferred',
+      draftId: 'd-gate-deferred',
+      itemId: 'item-gate-deferred',
+      articleUrl: 'https://www.videogameschronicle.com/news/gate-deferred/',
+      publishedAtMs: NOW - 2 * 3_600_000,
+    });
+    await recordGateEvaluation(executor, {
+      draftId: 'd-gate-deferred',
+      outcome: 'deferred',
+      failureReason: 'category_share_cap',
+      nowMs: NOW,
+    });
+    expect(await readGateEvaluation('d-gate-deferred')).toEqual({
+      lastOutcome: 'deferred',
+      consecutiveFailures: 1,
+    });
+    await recordGateEvaluation(executor, {
+      draftId: 'd-gate-deferred',
+      outcome: 'deferred',
+      failureReason: 'guide_lane',
+      nowMs: NOW,
+    });
+    expect(await readGateEvaluation('d-gate-deferred')).toEqual({
+      lastOutcome: 'deferred',
+      consecutiveFailures: 2,
+    });
   });
 });

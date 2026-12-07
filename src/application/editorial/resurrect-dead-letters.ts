@@ -163,7 +163,10 @@ export interface ResurrectDeadLettersReport {
 export interface DailyDraftHeadroom {
   /** Drafts still allowed today in total (allowance − created − resurrected). */
   readonly allowanceRemaining: number;
-  /** Fresh-item drafts still allowed today (drain share − created today). */
+  /** Fresh-item drafts still allowed today (paced drain share − created
+   * today; ADR-0097 §1 — the share is released proportionally to the
+   * elapsed Tehran day, so the overnight burst cannot spend it all
+   * before the morning news arrives). */
   readonly drainAllowanceRemaining: number;
   /** Recovery drafts still allowed today (resurrection share − resurrected today). */
   readonly resurrectionAllowanceRemaining: number;
@@ -180,6 +183,11 @@ export async function computeDailyDraftHeadroom(input: {
    * The daily draft allowance (ADR-0092 §3: the AUTO cap's effective
    * cap + 4). Defaults to DAILY_DRAFT_ALLOWANCE (10) — the fixed-cap-6
    * value. The cron passes the live value; tests omit it.
+   * ADR-0097 §5 (owner order 2026-12-07): AUTO is now UNLIMITED, so
+   * the cron passes Infinity — both shares are unbounded and drafting
+   * follows the volume of QUALITY fresh news (the AI budget headroom
+   * below is the remaining bound). The pacing below is a no-op at
+   * Infinity (the whole share is released from the first tick).
    */
   readonly allowance?: number;
 }): Promise<DailyDraftHeadroom> {
@@ -197,7 +205,16 @@ export async function computeDailyDraftHeadroom(input: {
   const allowance = input.allowance ?? DAILY_DRAFT_ALLOWANCE;
   const shares = splitDraftAllowance(allowance);
   const allowanceRemaining = Math.max(0, allowance - createdToday - resurrectedToday);
-  const drainAllowanceRemaining = Math.max(0, shares.drainShare - createdToday);
+  // ADR-0097 §1 — the drain share is PACED across the Tehran day: the
+  // overnight burst used to spend the whole share in the first tick(s)
+  // (Dec 7: 8/8 by ~04:35), so news arriving later waited until
+  // midnight. The share is released proportionally to the elapsed day
+  // (ceil, so the first job is available ~30 min in); the resurrection
+  // share is NOT paced (recovery of <47h items must not wait).
+  const dayMs = 24 * 60 * 60 * 1000;
+  const dayFraction = Math.min(1, Math.max(0, (input.nowMs - dayStartMs) / dayMs));
+  const pacedDrainCap = Math.ceil(shares.drainShare * dayFraction);
+  const drainAllowanceRemaining = Math.max(0, pacedDrainCap - createdToday);
   const resurrectionAllowanceRemaining = Math.max(0, shares.resurrectionShare - resurrectedToday);
   const workersAiHeadroom = Math.max(
     0,

@@ -177,7 +177,7 @@ describe('the main dashboard (combined)', () => {
     const panel = buildPanel();
     const main = await panel.main({ telegramUserId: OWNER_ID, role: 'owner', uiLanguage: 'en' });
     expect(main.text).toContain('Mode: auto');
-    expect(main.text).toContain('Today: 0 of 15');
+    expect(main.text).toContain('Today: 0 of ∞');
     expect(main.text).toContain('Channel Edit:');
     expect(main.text).toContain('always on — edits update the channel in place');
     // Channel Edit has NO toggle button — it is a status line, not a setting.
@@ -304,7 +304,7 @@ describe('the Schedule screen and clear queue (design §4)', () => {
       screen: 'schedule',
     });
     expect(schedule.text).toContain('Posting: on (auto)');
-    expect(schedule.text).toContain('Daily cap: 15');
+    expect(schedule.text).toContain('Daily cap: ∞');
     expect(schedule.text).toContain('Window: 07:00–02:00 Tehran');
     expect(schedule.text).toContain('Next bridge tick: ~5 min');
     expect(schedule.buttons?.flat().some((b) => b.text.includes('Clear queue'))).toBe(true);
@@ -865,7 +865,7 @@ describe('AI & Soul / Settings / Stats / Admins / Debug / Help', () => {
     expect(settings.text).toContain('Fact-guard: strict (v1, digit folding)');
     expect(settings.text).toContain('UI language: English');
     // v2: no /language hint line — the language picker is a button now.
-    expect(settings.text).toContain('Mode: auto · Daily cap: 15 · Event: off');
+    expect(settings.text).toContain('Mode: auto · Daily cap: ∞ · Event: off');
   });
 
   it('the Stats screen counts today, totals, and AI calls from D1', async () => {
@@ -880,7 +880,7 @@ describe('AI & Soul / Settings / Stats / Admins / Debug / Help', () => {
       uiLanguage: 'en',
       screen: 'stats',
     });
-    expect(stats.text).toContain('📤 2 of 15');
+    expect(stats.text).toContain('📤 2 of ∞');
     expect(stats.text).toContain('Drafts 1');
     expect(stats.text).toContain('1.48.0 · testcommit · schema 12 · live');
     expect(stats.text).toContain('Last published: none yet');

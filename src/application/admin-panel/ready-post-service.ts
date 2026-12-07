@@ -42,7 +42,7 @@ import type {
 } from '../../adapters/telegram/bot-api-client';
 import { formatCallbackData } from '../../admin/callback-tokens';
 import { tehranTimeHHMM } from '../../shared/time/tehran-day';
-import type { AdminPanelUiStrings } from '../../admin/panel-strings';
+import { formatDailyCap, type AdminPanelUiStrings } from '../../admin/panel-strings';
 import { ADMIN_PANEL_TOKEN_ACTIONS } from './panel-tokens';
 
 export type ReadyPostMode = 'auto' | 'approval';
@@ -270,7 +270,7 @@ export function createReadyPostService(deps: {
         [s.publishedFormatLabel, format],
         [s.manualReportPublishedLabel, publishedAt],
         [s.publishedPhotoLabel, photoPresent ? s.publishedPhotoYes : s.publishedPhotoNo],
-        [s.publishedTodayLabel, `${counts.counted} / ${cap}`],
+        [s.publishedTodayLabel, `${counts.counted} / ${formatDailyCap(cap)}`],
         [s.publishedWhyLabel, publishedWhy(publication.id, publication.approval_mode, s)],
       ];
       const blocks: readonly TelegramRichBlock[] = [

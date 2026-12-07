@@ -178,6 +178,12 @@ beforeEach(async () => {
   await db.prepare('DELETE FROM publications').run();
   await db.prepare('DELETE FROM drafts').run();
   await db.prepare('DELETE FROM stories').run();
+  // ADR-0097 §5: the cap test seeds a fixed cap row — settings (and
+  // budgets) must not leak into the next test, or the photo-mandatory
+  // tests would see a finite cap and defer on pacing instead of
+  // reaching the send terminal.
+  await db.prepare('DELETE FROM settings').run();
+  await db.prepare('DELETE FROM budgets').run();
   clock = fixedClock(NOW_MORNING);
   draftVersionCounter = 0;
 });
@@ -1170,6 +1176,24 @@ describe('publishing-82 scheduler: publishOne (ADR-0085 §19.2 — the panel imm
 
   it('the daily cap still binds publishOne (auto rows): deferred_policy, no send', async () => {
     const { recordPublication } = await import('../../src/adapters/db/publishing-settings-store');
+    // ADR-0097 §5: the DEFAULT cap record is AUTO (unlimited) now, so
+    // a fixed cap must be seeded explicitly — `auto: false`, changed
+    // on a different Tehran day so it is effective today.
+    await executor.run({
+      sql: `INSERT INTO settings (key, value_json, schema_version, updated_by, updated_at)
+            VALUES ('publishing.daily_cap', ?, 1, NULL, ?)`,
+      params: [
+        JSON.stringify({
+          cap: 15,
+          previous_cap: 15,
+          changed_tehran_date: '2023-11-14',
+          auto: false,
+          auto_cap: 15,
+          auto_cap_date: '',
+        }),
+        clock.now(),
+      ],
+    });
     for (let i = 0; i < 15; i++) {
       await recordPublication(executor, { isP0: false, nowMs: clock.now() });
     }

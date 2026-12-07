@@ -330,9 +330,10 @@ describe('web panel engine actions (ADR-0089)', () => {
     expect(flat).toContain('Test headline');
     expect(flat).toContain('https://t.me/pixellores/99');
     expect(flat).toContain('Manual');
-    // The fake's partial cap row parses as the default cap record (15),
-    // not the bare 6 it carries.
-    expect(flat).toContain('0 / 15');
+    // The fake's partial cap row parses as the default cap record:
+    // AUTO is now unlimited, so the report shows ∞, not the bare 6
+    // the row carries.
+    expect(flat).toContain('0 / ∞');
   });
 
   it('Manual trigger answers no-items / no-drafts honestly', async () => {

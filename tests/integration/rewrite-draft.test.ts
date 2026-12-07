@@ -547,6 +547,11 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     const outcome = await harness.runHandler();
     expect(outcome.kind).toBe('retry');
     expect(outcome.retryAfterMs).toBe(msUntilNextTehranMidnight(NOW));
+    // ADR-0097 §4 — the reason code MUST be job_budget_parked: the
+    // engine honors a retryAfter floor past its 1h backoff cap ONLY for
+    // that code (ADR-0083). With the generic code the midnight deferral
+    // was clamped to 1h and the job re-ran hourly, burning attempts.
+    expect(outcome.reasonCode).toBe('job_budget_parked');
     // NO document write: the spent count does not move.
     const draft = await harness.readDraft();
     expect(draft?.documentJson).toBe(buildRawDraftJson());
@@ -572,6 +577,8 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     const outcome = await harness.runHandler();
     expect(outcome.kind).toBe('retry');
     expect(outcome.retryAfterMs).toBe(msUntilNextTehranMidnight(NOW));
+    // ADR-0097 §4 — same midnight-floor reason code as the quota path.
+    expect(outcome.reasonCode).toBe('job_budget_parked');
     // NO document write: the spent count does not move.
     const draft = await harness.readDraft();
     expect(draft?.documentJson).toBe(buildRawDraftJson());

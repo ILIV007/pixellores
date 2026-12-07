@@ -494,7 +494,9 @@ describe('Phase 64 — the human-approval Soul path (ADR-0094)', () => {
     expect(flat).toContain('IGN');
     expect(flat).toContain('Main post');
     expect(flat).toContain('Yes');
-    expect(flat).toContain('1 / 15');
+    // ADR-0097 §5: the default cap record is AUTO (unlimited), so the
+    // report shows ∞, not the old default 15.
+    expect(flat).toContain('1 / ∞');
     expect(flat).toContain('Human approval — approved by the owner');
     expect(flat).toContain('2026-02-02 07:41');
   });

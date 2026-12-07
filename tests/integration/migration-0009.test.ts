@@ -50,19 +50,19 @@ beforeEach(async () => {
   // 0010 + 0011 + 0012 + 0013 are pending; on later tests this is an idempotent no-op. Either way the
   // database ends at version 14.
   const upgrade = await applyMigrations(db);
-  expect(upgrade.finalVersion).toBe(15);
+  expect(upgrade.finalVersion).toBe(16);
 });
 
 describe('slice 6 — migration 0009: post-management + near-dup tables (schema 8 → 9)', () => {
   it('applies 0009 + 0010 + 0011 + 0012 + 0013 + 0014 as the only pending steps on a fresh schema-v8 database', async () => {
     const rerun = await applyMigrations(db);
     expect(rerun.applied).toEqual([]);
-    expect(rerun.finalVersion).toBe(15);
-    expect(await appliedSchemaVersion()).toBe(15);
+    expect(rerun.finalVersion).toBe(16);
+    expect(await appliedSchemaVersion()).toBe(16);
     const idRow = await executor.first<{ value: string }>({
       sql: `SELECT value FROM schema_metadata WHERE key = 'migration_id'`,
     });
-    expect(idRow?.value).toBe('0015_gate_outcome_eligible_short');
+    expect(idRow?.value).toBe('0016_gate_outcome_deferred');
   });
 
   it('admits one active pin per message and refuses a second active pin overall', async () => {

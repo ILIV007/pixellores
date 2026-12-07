@@ -275,6 +275,28 @@ describe('DLQ resurrection on real D1 (ADR-0088)', () => {
     expect(report.allowanceRemainingAfter).toBe(4);
   });
 
+  it('the drain share is paced across the Tehran day (ADR-0097 §1)', async () => {
+    // Dec 7 live: the overnight burst spent the whole drain share
+    // (8/8) by ~04:35, so the 06:28 + 07:21 news waited until
+    // midnight. The share is released proportionally to the elapsed
+    // day — the morning still has slots left. NOW is 23:16 Tehran
+    // (fraction ~0.97, full share 5); the early calls below use the
+    // same Tehran day with no live jobs created, so the paced cap is
+    // the whole remaining share.
+    const early = NOW - 21 * HOUR - 16 * 60 * 1000; // 02:00 Tehran
+    const earlyHeadroom = await computeDailyDraftHeadroom({ executor, nowMs: early });
+    // ceil(5 × 2/24) = 1 — one slot in the first two hours.
+    expect(earlyHeadroom.drainAllowanceRemaining).toBe(1);
+    const midday = NOW - 11 * HOUR - 16 * 60 * 1000; // 12:00 Tehran
+    const middayHeadroom = await computeDailyDraftHeadroom({ executor, nowMs: midday });
+    // ceil(5 × 12/24) = 3 — half the share by noon.
+    expect(middayHeadroom.drainAllowanceRemaining).toBe(3);
+    // The resurrection share is NOT paced: recovery of <47h items
+    // must not wait for the clock.
+    expect(earlyHeadroom.resurrectionAllowanceRemaining).toBe(5);
+    expect(middayHeadroom.resurrectionAllowanceRemaining).toBe(5);
+  });
+
   it('never resurrects a row whose item aged out between scan and write', async () => {
     // The fence re-checks freshness INSIDE the UPDATE: delete the item's
     // freshness by moving its published_at past the window, then run the

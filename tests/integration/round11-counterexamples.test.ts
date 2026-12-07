@@ -64,15 +64,16 @@ it('an unknown applied version is NOT healthy for the application expecting the 
   // ADR-0074: the shipped LINEAR chain now ends at schema 13 (0013).
   // ADR-0088: the shipped LINEAR chain now ends at schema 14 (0014).
   // ADR-0092: the shipped LINEAR chain now ends at schema 15 (0015).
-  expect((await checkSchemaHealth(db, 15)).ok).toBe(true);
-  await env.DB.prepare("UPDATE schema_metadata SET value='16' WHERE key='schema_version'").run();
-  expect(await checkSchemaHealth(db, 15)).toMatchObject({
+  // ADR-0097: the shipped LINEAR chain now ends at schema 16 (0016).
+  expect((await checkSchemaHealth(db, 16)).ok).toBe(true);
+  await env.DB.prepare("UPDATE schema_metadata SET value='17' WHERE key='schema_version'").run();
+  expect(await checkSchemaHealth(db, 16)).toMatchObject({
     ok: false,
     reason: 'schema_version_mismatch',
-    observedSchemaVersion: 16,
+    observedSchemaVersion: 17,
   });
   // Restore so later tests in this file observe the shipped version.
-  await env.DB.prepare("UPDATE schema_metadata SET value='15' WHERE key='schema_version'").run();
+  await env.DB.prepare("UPDATE schema_metadata SET value='16' WHERE key='schema_version'").run();
 });
 
 it('adding the partial unique index fails if legacy outstanding duplicates exist', async () => {

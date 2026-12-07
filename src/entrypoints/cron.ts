@@ -142,10 +142,13 @@ export async function handleScheduled(
 
   // ADR-0092 §3 — the AUTO cap refresh runs FIRST (idempotent, once
   // per Tehran day): the effective cap is current before the headroom
-  // derives the draft allowance from it (allowance = cap + 4, so an
-  // AUTO cap of 12 funds 16 draft attempts). A failed refresh fails
-  // closed (the stored cap stands; the headroom uses the last good
-  // value) and never blocks the tick.
+  // derives the draft allowance from it (allowance = cap + 4).
+  // ADR-0097 §5 (owner order 2026-12-07): AUTO is now UNLIMITED —
+  // `refreshAutoCap` returns Infinity, so the allowance is unbounded
+  // in auto mode and drafting follows the volume of QUALITY fresh
+  // news (bounded by the AI budget + the quality gates, not a count).
+  // A failed refresh fails closed (the stored cap stands; the headroom
+  // uses the last good value) and never blocks the tick.
   let effectiveCapForAllowance: number | undefined;
   try {
     effectiveCapForAllowance = await refreshAutoCap(executor, { nowMs: Date.now() });

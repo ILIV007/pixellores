@@ -138,11 +138,12 @@ if (typeof appVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(appVersion)) {
 // image generation), 0013 (draft_gate_evaluations progress) → 13
 // (ADR-0074 bridge livelock fix), 0014 (DLQ resurrection counters) → 14
 // (ADR-0088 DLQ resurrection), 0015 (gate outcome eligible_short) → 15
-// (ADR-0092 Phase 63 short news). The real applied runtime stays 3 until
+// (ADR-0092 Phase 63 short news), 0016 (gate outcome deferred) → 16
+// (OD-024 Phase 67 ADR-0097). The real applied runtime stays 3 until
 // the owner authorizes the remote migration.
 // ---------------------------------------------------------------------------
 
-const EXPECTED_SCHEMA_VERSION = '15';
+const EXPECTED_SCHEMA_VERSION = '16';
 
 expectEveryMatch(
   'src/shared/config/phase1a.ts',
