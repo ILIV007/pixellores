@@ -28,6 +28,9 @@ function row(overrides: Partial<FunnelInputRow> & { key: string }): FunnelInputR
     title: 'GTA VI trailer drops tomorrow',
     excerpt: null,
     publishedAtMs: 1_000,
+    // The stage 1–2 fixtures are ordinary IGN items, which carry a
+    // photo (34/36 live) — stage-3 tests set hasPhoto explicitly.
+    hasPhoto: true,
     ...overrides,
   };
 }
@@ -111,5 +114,204 @@ describe('intake funnel (ADR-0088)', () => {
     });
     expect(result.kept.map((r) => r.key)).toEqual(['a', 'b']);
     expect(result.entityLookupTruncated).toBe(false);
+  });
+});
+
+describe('intake funnel stage 3 — per-provider filter (Phase 66, order 6)', () => {
+  it('filters a lone thin, photo-less, single-outlet editorial item (the live Gematsu shape)', async () => {
+    const result = await applyIntakeFunnel({
+      executor: emptyCatalogExecutor(),
+      candidates: [
+        row({
+          key: 'gematsu-thin',
+          sourceId: 'gematsu',
+          trustTier: 86,
+          title: 'بازی تازه‌ای در ژاپن عرضه شد',
+          excerpt: 'خلاصهٔ کوتاه خبر.',
+          hasPhoto: false,
+        }),
+      ],
+    });
+    expect(result.kept).toEqual([]);
+    expect(result.filteredProvider).toBe(1);
+    expect(result.filteredProviderKeys).toEqual(['gematsu-thin']);
+  });
+
+  it('the oldest survivor of a three-outlet story passes via coverage from its held siblings', async () => {
+    // A vs B and A vs C score ~0.63 (hold band) — B and C are held at
+    // stage 2 as the newer items, but they still count as coverage for
+    // A at stage 3. B vs C score ~0.45 (distinct).
+    const result = await applyIntakeFunnel({
+      executor: emptyCatalogExecutor(),
+      candidates: [
+        row({
+          key: 'a',
+          sourceId: 'ign_games',
+          trustTier: 86,
+          title: 'GTA VI trailer drops tomorrow',
+          excerpt: null,
+          publishedAtMs: 1000,
+          hasPhoto: false,
+        }),
+        row({
+          key: 'b',
+          sourceId: 'vgc',
+          trustTier: 86,
+          title: 'GTA VI trailer drops tomorrow with new details',
+          excerpt: null,
+          publishedAtMs: 2000,
+          hasPhoto: false,
+        }),
+        row({
+          key: 'c',
+          sourceId: 'eurogamer',
+          trustTier: 86,
+          title: 'GTA VI trailer drops tomorrow, watch it here',
+          excerpt: null,
+          publishedAtMs: 3000,
+          hasPhoto: false,
+        }),
+      ],
+    });
+    expect(result.heldNearDup).toBe(2);
+    expect(result.filteredProvider).toBe(0);
+    expect(result.kept.map((r) => r.key)).toEqual(['a']);
+  });
+
+  it('an official source passes on trust alone, thin and photo-less', async () => {
+    const result = await applyIntakeFunnel({
+      executor: emptyCatalogExecutor(),
+      candidates: [
+        row({
+          key: 'psblog',
+          sourceId: 'playstation_blog',
+          trustTier: 96,
+          title: 'بازی تازه‌ای معرفی شد',
+          excerpt: 'خلاصهٔ کوتاه.',
+          hasPhoto: false,
+        }),
+      ],
+    });
+    expect(result.kept.map((r) => r.key)).toEqual(['psblog']);
+    expect(result.filteredProvider).toBe(0);
+  });
+
+  it('a photo item passes, and a substantive excerpt passes without a photo', async () => {
+    const result = await applyIntakeFunnel({
+      executor: emptyCatalogExecutor(),
+      candidates: [
+        row({
+          key: 'photo',
+          sourceId: 'gematsu',
+          trustTier: 86,
+          title: 'بازی تازه‌ای در ژاپن عرضه شد',
+          excerpt: 'خلاصهٔ کوتاه.',
+          hasPhoto: true,
+        }),
+        row({
+          key: 'long',
+          sourceId: 'gematsu',
+          trustTier: 86,
+          title: 'تریلر تازهٔ Elden Ring منتشر شد',
+          excerpt:
+            'متن بلند خبر که بیش از دویست کاراکتر طول دارد و جزئیات زیادی از گیم‌پلی و تاریخ انتشار و پلتفرم‌ها می‌گوید. '.repeat(
+              3,
+            ),
+          hasPhoto: false,
+        }),
+      ],
+    });
+    expect(result.kept.map((r) => r.key)).toEqual(['photo', 'long']);
+    expect(result.filteredProvider).toBe(0);
+  });
+
+  it("a source config of rule 'off' disables the filter for that source", async () => {
+    const result = await applyIntakeFunnel({
+      executor: emptyCatalogExecutor(),
+      candidates: [
+        row({
+          key: 'thin-off',
+          sourceId: 'gematsu',
+          trustTier: 86,
+          title: 'بازی تازه‌ای در ژاپن عرضه شد',
+          excerpt: 'خلاصهٔ کوتاه.',
+          hasPhoto: false,
+          configJson: JSON.stringify({ providerFilter: { rule: 'off' } }),
+        }),
+      ],
+    });
+    expect(result.kept.map((r) => r.key)).toEqual(['thin-off']);
+    expect(result.filteredProvider).toBe(0);
+  });
+
+  it('a requirePhoto config filters a covered thin item without a photo', async () => {
+    const result = await applyIntakeFunnel({
+      executor: emptyCatalogExecutor(),
+      candidates: [
+        row({
+          key: 'a',
+          sourceId: 'ign_games',
+          trustTier: 86,
+          title: 'GTA VI trailer drops tomorrow',
+          excerpt: null,
+          publishedAtMs: 1000,
+          hasPhoto: false,
+          configJson: JSON.stringify({ providerFilter: { requirePhoto: true } }),
+        }),
+        row({
+          key: 'b',
+          sourceId: 'vgc',
+          trustTier: 86,
+          title: 'GTA VI trailer drops tomorrow with new details',
+          excerpt: null,
+          publishedAtMs: 2000,
+          hasPhoto: false,
+        }),
+        row({
+          key: 'c',
+          sourceId: 'eurogamer',
+          trustTier: 86,
+          title: 'GTA VI trailer drops tomorrow, watch it here',
+          excerpt: null,
+          publishedAtMs: 3000,
+          hasPhoto: false,
+        }),
+      ],
+    });
+    // A has coverage 2 but no photo, and its source requires one.
+    expect(result.kept).toEqual([]);
+    expect(result.filteredProvider).toBe(1);
+    expect(result.filteredProviderKeys).toEqual(['a']);
+  });
+
+  it('same-source siblings do not count as coverage', async () => {
+    const result = await applyIntakeFunnel({
+      executor: emptyCatalogExecutor(),
+      candidates: [
+        row({
+          key: 'a',
+          sourceId: 'gematsu',
+          trustTier: 86,
+          title: 'GTA VI trailer drops tomorrow',
+          excerpt: null,
+          publishedAtMs: 1000,
+          hasPhoto: false,
+        }),
+        row({
+          key: 'b',
+          sourceId: 'gematsu',
+          trustTier: 86,
+          title: 'GTA VI trailer drops tomorrow with new details',
+          excerpt: null,
+          publishedAtMs: 2000,
+          hasPhoto: false,
+        }),
+      ],
+    });
+    // B is held at stage 2; A reaches stage 3 with coverage 0 (B is
+    // the same feed, not another outlet) and is filtered.
+    expect(result.heldNearDup).toBe(1);
+    expect(result.filteredProvider).toBe(1);
+    expect(result.kept).toEqual([]);
   });
 });

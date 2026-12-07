@@ -98,6 +98,10 @@ function candidate(overrides: Record<string, unknown>): Record<string, unknown> 
     body_excerpt: null,
     published_at_ms: NOW - 60 * 60 * 1000,
     resurrect_count: 0,
+    // The real scan returns these (Phase 66, order 6): the fixtures
+    // are ordinary photo'd items, so stage 3 passes them.
+    has_photo: 1,
+    config_json: '{}',
     ...overrides,
   };
 }

@@ -27,6 +27,18 @@ describe('inbound Persian format', () => {
     expect(normalizePersianText('  متن\n\n\n\nپاراگراف  ')).toBe('متن\n\nپاراگراف');
   });
 
+  it('Phase 66 — a multi-word Latin name takes ONE isolation pair, so it cannot flip', () => {
+    const LRI = '\u2066';
+    const PDI = '\u2069';
+    expect(normalizePersianText('بازی GTA VI منتشر شد')).toContain(`${LRI}GTA VI${PDI}`);
+    expect(normalizePersianText('بازی‌های تازه‌ای مثل Attack on Titan 3')).toContain(
+      `${LRI}Attack on Titan 3${PDI}`,
+    );
+    expect(normalizePersianText("تو مأموریت «Child's Play»")).toContain(
+      `«${LRI}Child's Play${PDI}»`,
+    );
+  });
+
   it('chunks a short post into one part with the footer', () => {
     const parts = formatInboundPost({ text: 'تریلر جدید منتشر شد.', media: 'none' });
     expect(parts).toHaveLength(1);

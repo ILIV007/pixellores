@@ -115,11 +115,5 @@ export const AI_IMAGE_GENERATION_DEADLINE_MS = 120_000;
 /** Telegram photo-upload bound (Bot API 10.3): 10 MB by upload. */
 export const AI_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
-/** The AI-generated disclosure line appended to the caption (plan §7). */
-export const AI_IMAGE_DISCLOSURE_LINE = 'تصویر: ساختهٔ هوش مصنوعی';
-
-/** The separator between the rendered post text and the disclosure. */
-export const AI_IMAGE_DISCLOSURE_SEPARATOR = '\n\n';
-
 /** Image content type the flux adapter returns (base64 JPEG bytes). */
 export const AI_IMAGE_FLUX_CONTENT_TYPE = 'image/jpeg';

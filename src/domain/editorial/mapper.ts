@@ -29,6 +29,7 @@ import type { CandidateAssessmentReport } from './candidate-assessment';
 import type { CandidateMatchingReport } from './candidate-matching';
 import type { CandidateAdjudicationReport } from './candidate-adjudication';
 import type { FactGuardReport } from './fact-guard';
+import type { ExaEnrichmentRecord, ExternalCorroborationRecord } from './exa-records';
 import type { EntityMentionsReport } from './entity-mentions';
 import type { EventRelationDecisionReport } from './event-relation-decision';
 import { hasCredibleAttribution } from './quote-credibility';
@@ -276,6 +277,16 @@ export function buildDraftDocument(input: {
    * fenced commit and NEVER rewrites a claim's stored `unverified`
    * status — a bounded lexical observation layer, not a truth engine. */
   readonly factGuard?: FactGuardReport;
+  /** Phase 66 (ADR-0096): the Exa enrichment provenance — OPTIONAL:
+   * computed ONLY under the independent
+   * EDITORIAL_EXA_ENRICHMENT_ENABLED gate AND only when a thin excerpt
+   * was actually enriched; absent = the key is not written. */
+  readonly enrichment?: ExaEnrichmentRecord;
+  /** Phase 66 (ADR-0096): the targeted /search corroboration — OPTIONAL:
+   * computed ONLY under the same gate AND only when the fact guard
+   * reported missing number/date tokens; absent = the key is not
+   * written. Observations only, never a truth verdict. */
+  readonly externalCorroboration?: ExternalCorroborationRecord;
 }): {
   readonly layout: typeof EDITORIAL_DRAFT_LAYOUT;
   readonly title: string;
@@ -330,6 +341,10 @@ export function buildDraftDocument(input: {
     readonly candidateAdjudication?: CandidateAdjudicationReport;
     /** Present ONLY when the fact-guard gate is ON (never an empty key). */
     readonly factGuard?: FactGuardReport;
+    /** Present ONLY when the enrichment gate is ON and a thin excerpt was enriched. */
+    readonly enrichment?: ExaEnrichmentRecord;
+    /** Present ONLY when the enrichment gate is ON and a fact-check search ran. */
+    readonly externalCorroboration?: ExternalCorroborationRecord;
     /**
      * The Soul v1 form choice (prompt v2; validated enums) — OPTIONAL
      * since ADR-0070: prompt-v3 raw drafts honestly carry NO soulForm
@@ -420,6 +435,10 @@ export function buildDraftDocument(input: {
         ? { candidateAdjudication: input.candidateAdjudication }
         : {}),
       ...(input.factGuard !== undefined ? { factGuard: input.factGuard } : {}),
+      ...(input.enrichment !== undefined ? { enrichment: input.enrichment } : {}),
+      ...(input.externalCorroboration !== undefined
+        ? { externalCorroboration: input.externalCorroboration }
+        : {}),
       // ADR-0070: prompt-v3 raw drafts carry NO Soul form — the fields
       // are written ONLY when the semantic draft actually has both (a
       // v2-shaped input). Absent is the honest raw shape.
@@ -460,7 +479,7 @@ export interface EditorialDraftRewriteBlock {
   readonly status: 'rewritten' | 'failed' | 'pending';
   /** Provider that authored the final text ('gemini' — never Workers AI). */
   readonly model: string;
-  /** Rewrite prompt version (pixel-news-rewrite-v3, Phase 65). */
+  /** Rewrite prompt version (pixel-news-rewrite-v4, Phase 66). */
   readonly promptVersion: string;
   /** Soul version the rewrite prompt encodes (v1). */
   readonly soulVersion: string;
@@ -663,6 +682,29 @@ export function readRewriteStatus(documentJson: string): string | null {
   } catch {
     // An unparsable document can never prove a rewrite landed — defer
     // it (the gate below would refuse it anyway); never crash the pass.
+    return null;
+  }
+}
+
+/**
+ * Phase 66 (order 3e) — the draft's Soul category emoji, for the
+ * category-based auto-publish priority. Same defensive shape as
+ * `readRewriteStatus`: an unparsable document or a missing/foreign
+ * soulForm yields null (the priority mapping fails open to P1).
+ */
+export function readCategoryEmoji(documentJson: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(documentJson);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    const soulForm = (parsed as Record<string, unknown>)['soulForm'];
+    if (soulForm === null || typeof soulForm !== 'object' || Array.isArray(soulForm)) {
+      return null;
+    }
+    const categoryEmoji = (soulForm as Record<string, unknown>)['categoryEmoji'];
+    return typeof categoryEmoji === 'string' ? categoryEmoji : null;
+  } catch {
     return null;
   }
 }

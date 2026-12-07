@@ -1,6 +1,7 @@
 /**
- * The shared deterministic intake funnel (ADR-0088 §2): stages 1–2 of
- * the funnel — topic filter, then within-set near-dup — over ALREADY
+ * The shared deterministic intake funnel (ADR-0088 §2, extended Phase
+ * 66 order 6): stages 1–3 of the funnel — topic filter, then
+ * within-set near-dup, then the per-provider filter — over ALREADY
  * STORED fields only. Used by BOTH entry points (the DLQ resurrection
  * pass and the fresh-item drain) so an item is judged the same way
  * whichever way it enters the pipeline.
@@ -11,7 +12,9 @@
  * row stays exactly where it was (the caller decides the terminal
  * disposition — the drain terminally rejects deal/entertainment items,
  * the resurrection leaves them `queued` to age out). A held/deduped row
- * is skipped THIS pass only — never rejected, never drafted.
+ * is skipped THIS pass only — never rejected, never drafted. A
+ * provider-filtered row is HELD the same way (coverage can arrive
+ * later as other outlets publish).
  */
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import { findEntityMentionMatches } from '../../adapters/db/editorial-store';
@@ -19,6 +22,10 @@ import { classifyTopicText } from '../../domain/publishing/topic-filter';
 import { classifyNearDupScore, scoreNearDup } from '../../domain/editorial/near-dup';
 import { buildEntityMentionPhrases } from '../../domain/editorial/entity-mentions';
 import { compareSelectionRank } from '../../domain/editorial/selection';
+import {
+  evaluateProviderFilter,
+  parseProviderFilterConfig,
+} from '../../domain/publishing/provider-filter';
 
 /**
  * Entity-phrase union cap for one funnel run (ADR-0088 §2 stage 2):
@@ -40,10 +47,17 @@ export interface FunnelInputRow {
   readonly excerpt: string | null;
   /** Publication instant, epoch ms (older = closer to expiry). */
   readonly publishedAtMs: number;
+  /**
+   * A source photo exists for the item (og:image / media_assets).
+   * Optional — absent reads as false (no photo known).
+   */
+  readonly hasPhoto?: boolean;
+  /** The source's raw config_json (the providerFilter lives under it). */
+  readonly configJson?: string | null;
 }
 
 export interface IntakeFunnelResult {
-  /** Rows that survived stages 1–2 (original order preserved). */
+  /** Rows that survived stages 1–3 (original order preserved). */
   readonly kept: readonly FunnelInputRow[];
   readonly droppedDeal: number;
   readonly droppedEntertainment: number;
@@ -53,6 +67,10 @@ export interface IntakeFunnelResult {
   /** Within-set near-dup: loser dropped / newer held this pass. */
   readonly dedupedNearDup: number;
   readonly heldNearDup: number;
+  /** Stage 3 — per-provider filter: held this pass (never rejected). */
+  readonly filteredProvider: number;
+  /** Keys of the stage-3 holds. */
+  readonly filteredProviderKeys: readonly string[];
   /** The entity lookup hit the phrase cap (dedup ran title-only). */
   readonly entityLookupTruncated: boolean;
 }
@@ -69,6 +87,8 @@ export async function applyIntakeFunnel(input: {
     droppedEntertainmentKeys: string[];
     dedupedNearDup: number;
     heldNearDup: number;
+    filteredProvider: number;
+    filteredProviderKeys: string[];
     entityLookupTruncated: boolean;
   } = {
     kept: [],
@@ -78,6 +98,8 @@ export async function applyIntakeFunnel(input: {
     droppedEntertainmentKeys: [],
     dedupedNearDup: 0,
     heldNearDup: 0,
+    filteredProvider: 0,
+    filteredProviderKeys: [],
     entityLookupTruncated: false,
   };
 
@@ -173,5 +195,59 @@ export async function applyIntakeFunnel(input: {
     }
   }
   result.kept = stage1.filter((row) => !dropped.has(row.key));
+
+  // ---- Stage 3 — per-provider filter (Phase 66, order 6). Coverage is
+  // the count of DISTINCT other sources carrying the same story: for
+  // every ranked pair whose near-dup disposition is merge or hold
+  // (the pipeline's own "same story" judgment), each side gains the
+  // other's source. A merged/deduped sibling still counts — the story
+  // IS covered by another outlet. The pass is separate from the drop
+  // loop above on purpose: drop state never hides coverage evidence.
+  // Filtered rows are HELD this pass only (the caller leaves them
+  // `new`/`queued`): coverage can arrive later as other outlets
+  // publish, and the 47h freshness gate ages them out meanwhile.
+  const coverageByKey = new Map<string, Set<string>>();
+  for (let i = 0; i < ranked.length; i++) {
+    for (let j = i + 1; j < ranked.length; j++) {
+      const a = ranked[i]!;
+      const b = ranked[j]!;
+      const score = scoreNearDup({
+        incomingTitle: a.row.title,
+        incomingEntityIds: a.entityIds,
+        candidateTitle: b.row.title,
+        candidateEntityIds: b.entityIds,
+      });
+      if (classifyNearDupScore(score) === 'distinct') {
+        continue;
+      }
+      // Only OTHER outlets count as coverage — a same-source sibling
+      // is the same feed repeating itself, not popularity.
+      if (b.row.sourceId !== a.row.sourceId) {
+        const aSources = coverageByKey.get(a.row.key) ?? new Set<string>();
+        aSources.add(b.row.sourceId);
+        coverageByKey.set(a.row.key, aSources);
+        const bSources = coverageByKey.get(b.row.key) ?? new Set<string>();
+        bSources.add(a.row.sourceId);
+        coverageByKey.set(b.row.key, bSources);
+      }
+    }
+  }
+  const stage3: FunnelInputRow[] = [];
+  for (const row of result.kept) {
+    const verdict = evaluateProviderFilter({
+      trustTier: row.trustTier,
+      hasPhoto: row.hasPhoto ?? false,
+      coverageSources: coverageByKey.get(row.key)?.size ?? 0,
+      evidenceChars: row.title.length + (row.excerpt ?? '').length,
+      config: parseProviderFilterConfig(row.configJson),
+    });
+    if (!verdict.pass) {
+      result.filteredProvider += 1;
+      result.filteredProviderKeys.push(row.key);
+      continue;
+    }
+    stage3.push(row);
+  }
+  result.kept = stage3;
   return result;
 }

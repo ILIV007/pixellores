@@ -152,14 +152,8 @@ import {
 } from '../../domain/publishing/guide-lane';
 import type { PublishMode } from '../../domain/publishing/publishing-settings';
 import type { Logger } from '../../observability/logger';
-import { readRewriteStatus } from '../../domain/editorial/mapper';
-
-/**
- * The publication priority of an AUTO-approved draft — P1 (75–89), the
- * documented "publish within 30–90 minutes" class (ADR-0079 §3.6).
- * See the module header.
- */
-export const AUTO_PUBLISH_PRIORITY_SCORE = 80;
+import { readCategoryEmoji, readRewriteStatus } from '../../domain/editorial/mapper';
+import { autoPriorityScoreForCategory } from '../../domain/publishing/auto-priority';
 
 /** The recent published history the cap reads (bounded, newest-first). */
 export const AUTO_PUBLISH_HISTORY_LIMIT = 512;
@@ -745,8 +739,15 @@ export async function bridgeReadyDrafts(input: {
         continue;
       }
     }
+    // Phase 66 order 3e — the score follows the draft's own category
+    // emoji: only 🚨 stays P1 (75–89, publish within 30–90 minutes,
+    // ADR-0079 §3.6) and publishes through the night; routine news is
+    // P2 and the quiet gate holds it until morning. Guides keep their
+    // own score. Unknown/missing emoji fails open to P1.
     const priorityScore =
-      lane === 'guide' ? GUIDE_PUBLISH_PRIORITY_SCORE : AUTO_PUBLISH_PRIORITY_SCORE;
+      lane === 'guide'
+        ? GUIDE_PUBLISH_PRIORITY_SCORE
+        : autoPriorityScoreForCategory(readCategoryEmoji(draft.document_json));
     const approval = await approveDraftForAutoPublication(input.executor, {
       draftId: draft.id,
       gateVerdict: verdict,

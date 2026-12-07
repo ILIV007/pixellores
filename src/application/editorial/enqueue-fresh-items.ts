@@ -69,6 +69,8 @@ export interface EnqueueFreshSourceItemsReport {
   readonly filteredEntertainment: number;
   /** ADR-0088 §2: near-dup-held/deduped items — left `new`, skipped this pass. */
   readonly heldNearDup: number;
+  /** Phase 66 order 6: provider-filtered items — left `new`, skipped this pass. */
+  readonly filteredProvider: number;
   /** Items whose deterministic job key conflicted (never expected). */
   readonly conflicts: number;
 }
@@ -83,9 +85,9 @@ export async function enqueueFreshSourceItems(input: {
   const fresh = await listFreshSourceItems(input.executor, {
     limit: FRESH_ITEMS_DRAIN_OVERSCAN,
   });
-  // Stages 1–2 — the shared deterministic intake funnel. Stage-1 drops
+  // Stages 1–3 — the shared deterministic intake funnel. Stage-1 drops
   // (deal + entertainment) are terminally rejected below (zero AI);
-  // held/deduped rows stay `new` for a later pass (or age out).
+  // held/deduped/provider-filtered rows stay `new` for a later pass (or age out).
   // Undated items rank LAST (publishedAtMs = MAX_SAFE_INTEGER): an
   // undated item cannot prove freshness, so it never takes an
   // oldest-first slot (the bridge freshness gate refuses it later anyway).
@@ -98,6 +100,8 @@ export async function enqueueFreshSourceItems(input: {
       title: item.title,
       excerpt: item.body_excerpt,
       publishedAtMs: item.published_at_ms ?? Number.MAX_SAFE_INTEGER,
+      hasPhoto: item.has_photo === 1,
+      configJson: item.config_json,
     })),
   });
   let enqueued = 0;
@@ -178,6 +182,7 @@ export async function enqueueFreshSourceItems(input: {
     filteredOffTopic,
     filteredEntertainment,
     heldNearDup: funnel.heldNearDup + funnel.dedupedNearDup,
+    filteredProvider: funnel.filteredProvider,
     conflicts,
   };
 }

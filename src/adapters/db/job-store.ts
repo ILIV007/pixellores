@@ -629,6 +629,10 @@ export interface ResurrectableDeadLetterRow {
   readonly body_excerpt: string | null;
   readonly published_at_ms: number;
   readonly resurrect_count: number;
+  /** Phase 66 order 6 — the provider filter's photo signal (see FreshSourceItemRow). */
+  readonly has_photo: number;
+  /** Phase 66 order 6 — the source's raw config_json. */
+  readonly config_json: string | null;
 }
 
 /**
@@ -664,7 +668,14 @@ export async function scanResurrectableDeadLetters(
                  s.trust_tier AS trust_tier, si.title AS title,
                  si.body_excerpt AS body_excerpt,
                  si.published_at AS published_at_ms,
-                 j.resurrect_count AS resurrect_count
+                 j.resurrect_count AS resurrect_count,
+                 CASE WHEN EXISTS (
+                   SELECT 1 FROM media_assets ma
+                    WHERE ma.source_item_id = si.id
+                      AND ma.status IN ('validated', 'selected', 'uploaded')
+                      AND ma.rights_status <> 'blocked'
+                 ) THEN 1 ELSE 0 END AS has_photo,
+                 s.config_json AS config_json
             FROM jobs j
             JOIN source_items si ON si.id = j.aggregate_id
             JOIN sources s ON s.id = si.source_id

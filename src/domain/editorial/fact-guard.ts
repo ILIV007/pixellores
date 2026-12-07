@@ -240,7 +240,7 @@ const NUMBER_TOKEN = /[\d۰-۹٠-٩]+(?:[.,٬٫][\d۰-۹٠-٩]+)*/gu;
  * The claim's ORIGINAL token is what a finding reports — folding never
  * rewrites stored text, it only decides whether the number is observed.
  */
-function foldDigitsForNumberMatch(text: string): string {
+export function foldDigitsForNumberMatch(text: string): string {
   return text.replace(/[\u0660-\u0669\u06F0-\u06F9\u066B\u066C]/g, (ch) => {
     const code = ch.codePointAt(0)!;
     if (code >= 0x0660 && code <= 0x0669) {

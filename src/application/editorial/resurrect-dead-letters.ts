@@ -127,6 +127,8 @@ export interface ResurrectDeadLettersReport {
   /** Within-set near-dup: loser dropped from selection / newer held. */
   readonly dedupedNearDup: number;
   readonly heldNearDup: number;
+  /** Stage 3 — per-provider filter holds (Phase 66, order 6). */
+  readonly filteredProvider: number;
   /** The entity lookup hit the phrase cap (dedup ran title-only). */
   readonly entityLookupTruncated: boolean;
   /** Survivors the top-selection picked. */
@@ -224,6 +226,7 @@ export async function resurrectDeadLetters(input: {
     droppedEntertainment: number;
     dedupedNearDup: number;
     heldNearDup: number;
+    filteredProvider: number;
     entityLookupTruncated: boolean;
     selected: number;
     resurrected: number;
@@ -237,6 +240,7 @@ export async function resurrectDeadLetters(input: {
     droppedEntertainment: 0,
     dedupedNearDup: 0,
     heldNearDup: 0,
+    filteredProvider: 0,
     entityLookupTruncated: false,
     selected: 0,
     resurrected: 0,
@@ -280,9 +284,10 @@ export async function resurrectDeadLetters(input: {
     return report;
   }
 
-  // ---- Stages 1–2 — the shared deterministic intake funnel (topic
-  // filter, then within-set near-dup). Drops stay `queued` and age out;
-  // held/deduped rows are skipped this pass only, never rejected.
+  // ---- Stages 1–3 — the shared deterministic intake funnel (topic
+  // filter, then within-set near-dup, then the per-provider filter).
+  // Drops stay `queued` and age out; held/deduped/filtered rows are
+  // skipped this pass only, never rejected.
   const funnel = await applyIntakeFunnel({
     executor: input.executor,
     candidates: rows.map((row) => ({
@@ -292,12 +297,15 @@ export async function resurrectDeadLetters(input: {
       title: row.title,
       excerpt: row.body_excerpt,
       publishedAtMs: row.published_at_ms,
+      hasPhoto: row.has_photo === 1,
+      configJson: row.config_json,
     })),
   });
   report.droppedDeal = funnel.droppedDeal;
   report.droppedEntertainment = funnel.droppedEntertainment;
   report.dedupedNearDup = funnel.dedupedNearDup;
   report.heldNearDup = funnel.heldNearDup;
+  report.filteredProvider = funnel.filteredProvider;
   report.entityLookupTruncated = funnel.entityLookupTruncated;
   if (funnel.kept.length === 0) {
     return report;

@@ -79,6 +79,8 @@ interface FakeRow {
   status: MediaAssetStatusV1;
   r2Key?: string;
   expiresAt?: number;
+  sourceItemId?: string;
+  aiModel?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -147,11 +149,29 @@ function makePorts(
           sha256: record.sha256Hex,
           rightsStatus: 'official',
           status: 'validated',
+          sourceItemId: record.sourceItemId,
+          aiModel: record.aiModel,
           createdAt: record.createdAt,
           updatedAt: record.updatedAt,
         };
         rows.push(row);
         return { ok: true };
+      },
+      // Phase 66 order 3d — the reuse lookup, mirroring the store:
+      // the newest 'uploaded' generated row for the item.
+      findGeneratedAssetBySourceItem: async (sourceItemId) => {
+        const candidates = rows.filter(
+          (r) =>
+            r.sourceItemId === sourceItemId &&
+            r.aiModel !== undefined &&
+            r.status === 'uploaded' &&
+            r.telegramFileId !== undefined,
+        );
+        candidates.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
+        const found = candidates[0];
+        return found === undefined || found.telegramFileId === undefined
+          ? null
+          : { id: found.id, telegramFileId: found.telegramFileId };
       },
       markFailed: async (id, at) => {
         const row = rows.find((r) => r.id === id);
