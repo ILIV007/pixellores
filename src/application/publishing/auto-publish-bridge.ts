@@ -433,6 +433,20 @@ export async function bridgeReadyDrafts(input: {
       continue;
     }
     const primaryReference = references[0];
+    if (
+      primaryReference?.approval_policy === 'signal_only' ||
+      primaryReference?.approval_policy === 'never_publish'
+    ) {
+      await input.executor
+        .run({
+          sql: `UPDATE drafts SET status='rejected' WHERE id=? AND status='ready'`,
+          params: [draft.id],
+        })
+        .catch(() => undefined);
+      rejected += 1;
+      input.logger?.warn('publishing.bridge.signal_only_refused', { draftId: draft.id });
+      continue;
+    }
     if (primaryReference !== undefined) {
       const freshness = isDraftStale({
         sourcePublishedAtMs: primaryReference.published_at_ms,
@@ -752,7 +766,7 @@ export async function bridgeReadyDrafts(input: {
     // emoji: only 🚨 stays P1 (75–89, publish within 30–90 minutes,
     // ADR-0079 §3.6) and publishes through the night; routine news is
     // P2 and the quiet gate holds it until morning. Guides keep their
-    // own score. Unknown/missing emoji fails open to P1.
+    // own score. Unknown/missing emoji is P2 (ADR-0098).
     const priorityScore =
       lane === 'guide'
         ? GUIDE_PUBLISH_PRIORITY_SCORE

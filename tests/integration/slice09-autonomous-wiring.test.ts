@@ -358,6 +358,7 @@ describe('slice 9 — the wired autonomous chain', () => {
     const first = await enqueueFreshSourceItems({
       executor: chain.executor,
       engine: chain.engine,
+      nowMs: NOW,
       logger,
     });
     expect(first).toEqual({
@@ -388,6 +389,7 @@ describe('slice 9 — the wired autonomous chain', () => {
     const second = await enqueueFreshSourceItems({
       executor: chain.executor,
       engine: chain.engine,
+      nowMs: NOW,
       logger,
     });
     expect(second.scanned).toBe(1);
@@ -435,6 +437,7 @@ describe('slice 9 — the wired autonomous chain', () => {
     const report = await enqueueFreshSourceItems({
       executor: chain.executor,
       engine: chain.engine,
+      nowMs: NOW,
       logger,
     });
     expect(report).toEqual({
@@ -474,6 +477,7 @@ describe('slice 9 — the wired autonomous chain', () => {
     const second = await enqueueFreshSourceItems({
       executor: chain.executor,
       engine: chain.engine,
+      nowMs: NOW,
       logger,
     });
     expect(second.scanned).toBe(1);
@@ -490,6 +494,7 @@ describe('slice 9 — the wired autonomous chain', () => {
     const drained = await enqueueFreshSourceItems({
       executor: chain.executor,
       engine: chain.engine,
+      nowMs: NOW,
       logger,
     });
     expect(drained.enqueued).toBe(2);
@@ -551,7 +556,7 @@ describe('slice 9 — the wired autonomous chain', () => {
     expect(publications.rows).toHaveLength(2);
     for (const row of publications.rows) {
       expect(row.status).toBe('pending');
-      expect(row.priority).toBe(80);
+      expect(row.priority).toBe(60); // ADR-0098 unknown emoji = P2
       expect(row.approval_mode).toBe('auto');
       expect(row.soul_version).toBe(1);
     }
@@ -587,14 +592,10 @@ describe('slice 9 — the wired autonomous chain', () => {
       logger,
       scanLimit: 10,
     });
-    // P1 latency (30–90 min, ADR-0079 §3.6) defers the first scan;
-    // nothing sends yet.
+    // ADR-0098 P2: first sends, second waits anti-robot gap.
     const first = await scheduler.scanDuePublications();
-    expect(first.details.map((detail) => detail.outcome)).toEqual([
-      'deferred_time',
-      'deferred_time',
-    ]);
-    expect(transport.calls).toHaveLength(0);
+    expect(first.details.map((detail) => detail.outcome)).toEqual(['sent', 'deferred_time']);
+    expect(transport.calls).toHaveLength(1);
     // Advance past the latency (30–90 min) + the 30-minute P1 gap,
     // scanning until both are published (bounded rounds — the second
     // send waits for the gap; worst case 90 + 30 = 120 min, so the
@@ -637,6 +638,7 @@ describe('slice 9 — the wired autonomous chain', () => {
     await enqueueFreshSourceItems({
       executor: chain.executor,
       engine: chain.engine,
+      nowMs: NOW,
       logger,
     });
     await chain.drainJobs();
@@ -678,6 +680,7 @@ describe('slice 9 — the wired autonomous chain', () => {
     await enqueueFreshSourceItems({
       executor: chain.executor,
       engine: chain.engine,
+      nowMs: NOW,
       logger,
     });
     await chain.drainJobs();
@@ -730,6 +733,7 @@ describe('slice 9 — the wired autonomous chain', () => {
     await enqueueFreshSourceItems({
       executor: chain.executor,
       engine: chain.engine,
+      nowMs: NOW,
       logger,
     });
     await chain.drainJobs();

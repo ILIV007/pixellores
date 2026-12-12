@@ -499,14 +499,14 @@ describe('dispatch-side pause — SQL exclusion and fairness', () => {
       id: 'stranded-paused',
       status: 'queued',
       attempts: 1,
-      updatedAt: NOW - 61_000,
+      updatedAt: NOW - 901_000,
     });
     const beatId = await seedJob(h.executor, {
       id: 'stranded-heartbeat',
       type: 'jobs.maintenance_heartbeat',
       payload: '{}',
       status: 'queued',
-      updatedAt: NOW - 61_000,
+      updatedAt: NOW - 901_000,
     });
 
     const summary = await h.engine.dispatchDueJobs();
@@ -516,7 +516,7 @@ describe('dispatch-side pause — SQL exclusion and fairness', () => {
     expect(h.sentEnvelopes.map((e) => e.jobId)).toEqual([beatId]);
     const pausedRow = await readJobRow(h.executor, pausedId);
     expect(pausedRow.status).toBe('queued');
-    expect(pausedRow.updated_at).toBe(NOW - 61_000); // untouched
+    expect(pausedRow.updated_at).toBe(NOW - 901_000); // untouched
 
     // Once the gate is ON the SAME stranded row re-dispatches past grace.
     const on = createPolicyHarness({ ingestionGateOn: true });
@@ -675,7 +675,7 @@ describe('policy-aware expired-claim recovery (B2)', () => {
     expect(on.sentEnvelopes).toHaveLength(0);
 
     // ...then dispatches past the grace and completes with ONE final claim.
-    on.clock.advance(61_000);
+    on.clock.advance(901_000);
     const dispatchPass = await on.engine.dispatchDueJobs();
     expect(dispatchPass.dispatched).toBe(1);
     expect(on.sentEnvelopes).toHaveLength(1);

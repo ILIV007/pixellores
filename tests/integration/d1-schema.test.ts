@@ -136,6 +136,15 @@ const EXPECTED_INDEXES: readonly string[] = [
   'idx_story_merges_disposition',
   'idx_quality_rejections_expiry',
   'idx_channel_post_deletes_message',
+  'idx_media_source_item_status',
+  'idx_media_canonical_url',
+  'idx_jobs_type_created_status',
+  'idx_jobs_type_resurrected',
+  'idx_publications_status_published',
+  'idx_publications_draft',
+  'idx_source_items_drain',
+  'idx_stories_evidence_seen',
+  'idx_gate_evaluations_outcome',
 ];
 
 async function namedTables(): Promise<string[]> {
@@ -176,8 +185,8 @@ describe('migration application', () => {
       .prepare(`SELECT key, value FROM schema_metadata ORDER BY key`)
       .all<{ key: string; value: string }>();
     const byKey = new Map(metadata.results.map((row) => [row.key, row.value]));
-    expect(byKey.get('schema_version')).toBe('16');
-    expect(byKey.get('migration_id')).toBe('0016_gate_outcome_deferred');
+    expect(byKey.get('schema_version')).toBe('17');
+    expect(byKey.get('migration_id')).toBe('0017_resource_indexes');
     expect(byKey.get('applied_at')).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
 
@@ -209,9 +218,9 @@ describe('schema contracts', () => {
     expect(tables).toEqual([...EXPECTED_TABLES].sort());
   });
 
-  it('creates exactly the 57 expected indexes (29 approved + lifecycle + DLQ + ownership + 5 admin-post + 1 editorial provenance + 4 inbound + 6 live-watchlist + 7 post-management/near-dup + 1 bridge gate progress + 1 DLQ resurrection)', async () => {
+  it('creates exactly the 66 expected indexes (29 approved + lifecycle + DLQ + ownership + 5 admin-post + 1 editorial provenance + 4 inbound + 6 live-watchlist + 7 post-management/near-dup + 1 bridge gate progress + 1 DLQ resurrection)', async () => {
     const indexes = await namedIndexes();
-    expect(indexes).toHaveLength(57);
+    expect(indexes).toHaveLength(66);
     expect(indexes).toEqual([...EXPECTED_INDEXES].sort());
   });
 

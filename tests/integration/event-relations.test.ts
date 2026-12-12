@@ -1825,7 +1825,7 @@ async function enqueueAndRunResolved(
 /** The shared 'ai' budget bucket's total authorized requests (null if none). */
 async function budgetAiRequests(executor: DbExecutor): Promise<number | null> {
   const row = await executor.first<{ n: number | null }>({
-    sql: `SELECT SUM(requests) AS n FROM budgets WHERE scope = 'ai'`,
+    sql: `SELECT SUM(requests) AS n FROM budgets WHERE scope = 'ai' AND budget_key NOT LIKE '%-neurons'`,
     params: [],
   });
   return row?.n ?? null;

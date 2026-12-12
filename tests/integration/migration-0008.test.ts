@@ -48,19 +48,19 @@ beforeEach(async () => {
   // 0009 + 0010 + 0011 + 0012 + 0013 are pending; on later tests this is an idempotent no-op. Either way the
   // database ends at version 14.
   const upgrade = await applyMigrations(db);
-  expect(upgrade.finalVersion).toBe(16);
+  expect(upgrade.finalVersion).toBe(17);
 });
 
 describe('slice 5 — migration 0008: live-watchlist tables (schema 7 → 8)', () => {
   it('applies 0008 + 0009 + 0010 + 0011 + 0012 + 0013 + 0014 as the only pending steps on a fresh schema-v7 database', async () => {
     const rerun = await applyMigrations(db);
     expect(rerun.applied).toEqual([]);
-    expect(rerun.finalVersion).toBe(16);
-    expect(await appliedSchemaVersion()).toBe(16);
+    expect(rerun.finalVersion).toBe(17);
+    expect(await appliedSchemaVersion()).toBe(17);
     const idRow = await executor.first<{ value: string }>({
       sql: `SELECT value FROM schema_metadata WHERE key = 'migration_id'`,
     });
-    expect(idRow?.value).toBe('0016_gate_outcome_deferred');
+    expect(idRow?.value).toBe('0017_resource_indexes');
   });
 
   it('admits one entry per kind+key and rejects a duplicate', async () => {

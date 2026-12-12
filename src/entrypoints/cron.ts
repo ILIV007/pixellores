@@ -237,6 +237,7 @@ export async function handleScheduled(
           executor,
           engine: resolution.engine,
           limit: drainLimit,
+          nowMs: Date.now(),
           logger,
         });
         logger.info('cron.editorial_drained', {

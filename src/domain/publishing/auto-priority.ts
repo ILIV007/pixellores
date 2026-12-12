@@ -9,8 +9,8 @@
  * gate (01:00–08:30 Tehran) holds until morning, spaced by the
  * anti-robot gap. A rumor (🔴) or a record (🏆) gains nothing from a
  * 3am post — it still lands first thing in the morning, fresh.
- * Unknown/missing emoji FAILS OPEN to P1: a draft must never be
- * delayed by a missing label.
+ * ADR-0098: unknown/missing emoji is P2 — a missing label must not
+ * earn breaking-news latency (the 06:20 out-of-window post class).
  */
 export const AUTO_PUBLISH_PRIORITY_P1 = 80;
 export const AUTO_PUBLISH_PRIORITY_P2 = 60;
@@ -26,7 +26,6 @@ export function autoPriorityScoreForCategory(categoryEmoji: string | null | unde
     case '🔵':
       return AUTO_PUBLISH_PRIORITY_P2;
     default:
-      // Fail-open: an unknown/missing emoji never delays a post.
-      return AUTO_PUBLISH_PRIORITY_P1;
+      return AUTO_PUBLISH_PRIORITY_P2;
   }
 }

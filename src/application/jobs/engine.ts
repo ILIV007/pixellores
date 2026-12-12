@@ -131,7 +131,7 @@ export const DEFAULT_ENGINE_BOUNDS: JobsEngineBounds = {
   dispatchBatch: 25,
   dlqReconcileBatch: 25,
   reclaimBatch: 25,
-  dispatchGraceMs: 60 * 1000,
+  dispatchGraceMs: 15 * 60 * 1000, // ADR-0098: >> */5 cron, no duplicate queueing of in-flight work
   backoff: { baseMs: DEFAULT_BACKOFF_BASE_MS, capMs: DEFAULT_BACKOFF_CAP_MS },
   retryHintMaxSeconds: 3_600,
 };

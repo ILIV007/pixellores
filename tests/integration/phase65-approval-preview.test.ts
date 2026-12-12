@@ -405,7 +405,7 @@ describe('Phase 66 order 3e — category-based auto priority (the overnight floo
     expect(publication?.run_after).toBeGreaterThanOrEqual(NIGHT + 4 * 3_600_000);
   });
 
-  it('a genuinely breaking 🚨 draft still enqueues at P1 (80) and goes out through the night', async () => {
+  it('a genuinely breaking 🚨 draft still enqueues at P1 (80) but ADR-0098 window holds it to morning', async () => {
     await seedReadyDraft({
       storyId: 's-p66-p1',
       draftId: 'd-p66-p1',
@@ -438,6 +438,6 @@ describe('Phase 66 order 3e — category-based auto priority (the overnight floo
     // proved live at 05:00 on Dec 7.
     expect(publication?.status).toBe('pending');
     expect(publication?.run_after).toBeGreaterThan(NIGHT);
-    expect(publication?.run_after).toBeLessThanOrEqual(NIGHT + 90 * 60_000);
+    expect(publication?.run_after).toBeGreaterThanOrEqual(NIGHT + 4 * 3_600_000);
   });
 });

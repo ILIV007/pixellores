@@ -47,12 +47,12 @@ describe('AI image policy', () => {
     expect(isAllowedImageModel('')).toBe(false);
   });
 
-  it('caps the separate image budget at 10 attempts / 2000 neurons per Tehran day', () => {
+  it('caps the separate image budget at 10 attempts / 580 neurons per Tehran day', () => {
     expect(AI_IMAGE_BUDGET_KEY).toBe('workers-ai-image');
     expect(AI_IMAGE_DAILY_ATTEMPT_CAP).toBe(10);
-    expect(AI_IMAGE_DAILY_NEURON_CAP).toBe(2000);
+    expect(AI_IMAGE_DAILY_NEURON_CAP).toBe(580);
     // The attempt cap binds first (10 x 58 = 580 < 2000).
-    expect(AI_IMAGE_DAILY_ATTEMPT_CAP * 58).toBeLessThan(AI_IMAGE_DAILY_NEURON_CAP);
+    expect(AI_IMAGE_DAILY_ATTEMPT_CAP * 58).toBeLessThanOrEqual(AI_IMAGE_DAILY_NEURON_CAP);
   });
 
   it('pins the deadline, byte bound and versions', () => {

@@ -54,7 +54,7 @@ const TITLE_PATTERNS: readonly TopicPattern[] = [
   {
     key: 'non_gaming_product',
     test: (title) =>
-      /\b(toaster|toaster oven|blender|microwave|vacuum( cleaner)?|air fryer|coffee maker|kettle|hair dryer|dishwasher|washing machine|refrigerator|fridge)\b/i.test(
+      /\b(toaster|toaster oven|blender|microwave|vacuum( cleaner)?|air fryer|coffee maker|kettle|hair dryer|dishwasher|washing machine|refrigerator|fridge|e[- ]?bike|electric bike|electric scooter)\b/i.test(
         title,
       ),
   },
@@ -87,11 +87,41 @@ export type TopicClassification =
  * reported pattern key is deterministic for the same input. The FIRST
  * match wins — one key is enough to name the refusal.
  */
+export function categoriesFromRawJson(rawJson: string | null | undefined): string[] {
+  if (!rawJson || rawJson.length > 16384) return [];
+  try {
+    const c = (JSON.parse(rawJson) as Record<string, unknown>)['categories'];
+    return Array.isArray(c) ? c.filter((x): x is string => typeof x === 'string').slice(0, 12) : [];
+  } catch {
+    return [];
+  }
+}
 export function classifyTopicText(input: {
   readonly title: string;
   readonly excerpt?: string;
   readonly claimTexts?: readonly string[];
+  readonly canonicalUrl?: string | null;
+  readonly categories?: readonly string[];
 }): TopicClassification {
+  // Phase 68: URL slug + feed categories — post 54's deal wording lived only in URL.
+  const slug = (() => {
+    try {
+      return decodeURIComponent(new URL(input.canonicalUrl ?? '').pathname);
+    } catch {
+      return '';
+    }
+  })().replace(/[-_/]+/g, ' ');
+  const cats = (input.categories ?? []).map((c) => c.toLowerCase().trim());
+  if (cats.some((c) => /^(deals?|commerce|shopping|discounts?|affiliate)$/.test(c)))
+    return { kind: 'off_topic_discount', matched: 'category_deal' };
+  if (
+    cats.some((c) => /^(movies?|tv|television|film|entertainment)$/.test(c)) &&
+    !cats.some((c) => /game|gaming|esports/.test(c))
+  )
+    return { kind: 'off_topic_entertainment', matched: 'category_entertainment' };
+  for (const pattern of [...TITLE_PATTERNS, ...DEAL_PATTERNS])
+    if (slug && pattern.test(slug))
+      return { kind: 'off_topic_discount', matched: `url_${pattern.key}` };
   const title = input.title;
   for (const pattern of TITLE_PATTERNS) {
     if (pattern.test(title)) {

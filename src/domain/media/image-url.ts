@@ -32,6 +32,34 @@ export function isHttpImageUrl(value: unknown): value is string {
   return true;
 }
 
+const IMAGE_SIZE_PARAMS = new Set(['width', 'w', 'height', 'h', 'quality', 'q']);
+/** Dedup key: same image at another size/quality is same photo (Phase 68). Only numeric size/quality params drop; content-identifying params stay. */
+export function normalizedImageUrlKey(url: string): string {
+  try {
+    const u = new URL(url);
+    for (const [k, v] of [...u.searchParams.entries()])
+      if (IMAGE_SIZE_PARAMS.has(k.toLowerCase()) && /^\d+(?:\.\d+)?$/.test(v))
+        u.searchParams.delete(k);
+    u.searchParams.sort();
+    u.hash = '';
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+export function dedupeImageUrls(urls: readonly string[], max = 4): string[] {
+  const seen = new Set<string>(),
+    out: string[] = [];
+  for (const url of urls) {
+    if (out.length >= max) break;
+    const k = normalizedImageUrlKey(url);
+    if (!isHttpImageUrl(url) || seen.has(k)) continue;
+    seen.add(k);
+    out.push(url);
+  }
+  return out;
+}
+
 /**
  * Extract the stored image URL from a source item's `raw_json` (a JSON
  * string or an already-parsed object). Anything unparseable, missing,
@@ -80,13 +108,7 @@ export function extractImageUrlsFromRawJson(rawJson: unknown): readonly string[]
   const record = parsed as Record<string, unknown>;
   const stored = record['imageUrls'];
   if (Array.isArray(stored)) {
-    const seen = new Set<string>();
-    const urls: string[] = [];
-    for (const value of stored) {
-      if (!isHttpImageUrl(value) || seen.has(value)) continue;
-      seen.add(value);
-      urls.push(value);
-    }
+    const urls = dedupeImageUrls(stored.filter(isHttpImageUrl), Number.MAX_SAFE_INTEGER);
     if (urls.length > 0) return urls;
   }
   const single = extractImageUrlFromRawJson(parsed);

@@ -30,6 +30,7 @@ import { readAiBudget } from '../../adapters/db/ai-budget-store';
 import { applyIntakeFunnel } from './intake-funnel';
 import { selectTopCandidates } from '../../domain/editorial/selection';
 import { FRESHNESS_MAX_AGE_MS } from '../../domain/publishing/draft-freshness';
+import { categoriesFromRawJson } from '../../domain/publishing/topic-filter';
 import {
   AI_BUDGET_PRESSURE_RESERVE_UNITS,
   AI_DAILY_REQUEST_ATTEMPT_CAPS,
@@ -192,9 +193,17 @@ export async function computeDailyDraftHeadroom(input: {
   readonly allowance?: number;
 }): Promise<DailyDraftHeadroom> {
   const dayStartMs = tehranDayStartMs(input.nowMs);
+  const allowance = input.allowance ?? DAILY_DRAFT_ALLOWANCE;
+  // ADR-0098: unlimited AUTO never needs the allowance counts — they were
+  // two full jobs scans every */5 tick. Finite caps still count (indexed).
+  const unlimited = !Number.isFinite(allowance);
   const [createdToday, resurrectedToday, workersAiUsed, published] = await Promise.all([
-    countPrepareDraftJobsCreatedToday(input.executor, { sinceMs: dayStartMs }),
-    countResurrectedJobsToday(input.executor, { sinceMs: dayStartMs }),
+    unlimited
+      ? Promise.resolve(0)
+      : countPrepareDraftJobsCreatedToday(input.executor, { sinceMs: dayStartMs }),
+    unlimited
+      ? Promise.resolve(0)
+      : countResurrectedJobsToday(input.executor, { sinceMs: dayStartMs }),
     readAiBudget(input.executor, { provider: 'workers-ai', nowMs: input.nowMs }),
     listTodayPublished(input.executor, {
       fromMs: dayStartMs,
@@ -202,7 +211,6 @@ export async function computeDailyDraftHeadroom(input: {
       limit: 16,
     }),
   ]);
-  const allowance = input.allowance ?? DAILY_DRAFT_ALLOWANCE;
   const shares = splitDraftAllowance(allowance);
   const allowanceRemaining = Math.max(0, allowance - createdToday - resurrectedToday);
   // ADR-0097 §1 — the drain share is PACED across the Tehran day: the
@@ -213,7 +221,8 @@ export async function computeDailyDraftHeadroom(input: {
   // share is NOT paced (recovery of <47h items must not wait).
   const dayMs = 24 * 60 * 60 * 1000;
   const dayFraction = Math.min(1, Math.max(0, (input.nowMs - dayStartMs) / dayMs));
-  const pacedDrainCap = Math.ceil(shares.drainShare * dayFraction);
+  // Infinity * 0 (midnight tick) is NaN — unlimited is never paced.
+  const pacedDrainCap = unlimited ? Infinity : Math.ceil(shares.drainShare * dayFraction);
   const drainAllowanceRemaining = Math.max(0, pacedDrainCap - createdToday);
   const resurrectionAllowanceRemaining = Math.max(0, shares.resurrectionShare - resurrectedToday);
   const workersAiHeadroom = Math.max(
@@ -316,6 +325,8 @@ export async function resurrectDeadLetters(input: {
       publishedAtMs: row.published_at_ms,
       hasPhoto: row.has_photo === 1,
       configJson: row.config_json,
+      canonicalUrl: row.canonical_url,
+      categories: categoriesFromRawJson(row.raw_json),
     })),
   });
   report.droppedDeal = funnel.droppedDeal;

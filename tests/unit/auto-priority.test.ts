@@ -25,10 +25,10 @@ describe('category-based auto-publish priority (Phase 66, order 3e)', () => {
     expect(AUTO_PUBLISH_PRIORITY_P2).toBe(60);
   });
 
-  it('fails open to P1 for a missing or unknown emoji', () => {
-    expect(autoPriorityScoreForCategory(undefined)).toBe(AUTO_PUBLISH_PRIORITY_P1);
-    expect(autoPriorityScoreForCategory(null)).toBe(AUTO_PUBLISH_PRIORITY_P1);
-    expect(autoPriorityScoreForCategory('📰' as never)).toBe(AUTO_PUBLISH_PRIORITY_P1);
+  it('unknown/missing emoji is P2 (ADR-0098)', () => {
+    expect(autoPriorityScoreForCategory(undefined)).toBe(AUTO_PUBLISH_PRIORITY_P2);
+    expect(autoPriorityScoreForCategory(null)).toBe(AUTO_PUBLISH_PRIORITY_P2);
+    expect(autoPriorityScoreForCategory('📰' as never)).toBe(AUTO_PUBLISH_PRIORITY_P2);
   });
 
   it('reads the emoji from the draft document soulForm', () => {

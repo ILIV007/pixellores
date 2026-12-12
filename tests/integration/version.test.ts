@@ -36,9 +36,9 @@ describe('GET /version via SELF', () => {
       'environment',
       'schemaVersion',
     ]);
-    expect(body['applicationVersion']).toBe('1.63.0');
+    expect(body['applicationVersion']).toBe('1.64.0');
     expect(body['commit']).toBe('local-dev');
-    expect(body['schemaVersion']).toBe(16);
+    expect(body['schemaVersion']).toBe(17);
     expect(body['environment']).toBe('development');
   });
 
@@ -137,8 +137,8 @@ describe('GET /health/ready — Phase 1A schema health (DB binding present)', ()
     // its CREATE/ALTER statements.
     await env.DB.prepare(
       `INSERT INTO schema_metadata (key, value, updated_at_ms) VALUES
-         ('schema_version', '16', 1),
-         ('migration_id', '0016_gate_outcome_deferred', 1),
+         ('schema_version', '17', 1),
+         ('migration_id', '0017_resource_indexes', 1),
          ('applied_at', '1970-01-01T00:00:00.000Z', 1)`,
     ).run();
   });
@@ -159,7 +159,7 @@ describe('GET /health/ready — Phase 1A schema health (DB binding present)', ()
     // treat migrations as pending again (shared file storage). ADR-0097:
     // the applied LINEAR chain lands at version 16 (0016 -> 16).
     await env.DB.prepare(
-      `UPDATE schema_metadata SET value = '16' WHERE key = 'schema_version'`,
+      `UPDATE schema_metadata SET value = '17' WHERE key = 'schema_version'`,
     ).run();
   });
 });

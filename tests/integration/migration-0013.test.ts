@@ -48,19 +48,19 @@ beforeEach(async () => {
   // pending; on later tests this is an idempotent no-op. Either way the
   // database ends at version 14.
   const upgrade = await applyMigrations(db);
-  expect(upgrade.finalVersion).toBe(16);
+  expect(upgrade.finalVersion).toBe(17);
 });
 
 describe('ADR-0074 — migration 0013: bridge gate-evaluation progress (schema 12 → 13)', () => {
   it('applies exactly 0013 + 0014 as the only pending steps on a fresh schema-v12 database', async () => {
     const rerun = await applyMigrations(db);
     expect(rerun.applied).toEqual([]);
-    expect(rerun.finalVersion).toBe(16);
-    expect(await appliedSchemaVersion()).toBe(16);
+    expect(rerun.finalVersion).toBe(17);
+    expect(await appliedSchemaVersion()).toBe(17);
     const idRow = await executor.first<{ value: string }>({
       sql: `SELECT value FROM schema_metadata WHERE key = 'migration_id'`,
     });
-    expect(idRow?.value).toBe('0016_gate_outcome_deferred');
+    expect(idRow?.value).toBe('0017_resource_indexes');
   });
 
   it('creates draft_gate_evaluations with its CHECK constraints enforced', async () => {

@@ -156,8 +156,9 @@ describe('applyMigrations — failure atomicity (proof 6)', () => {
       '0014_dlq_resurrection',
       '0015_gate_outcome_eligible_short',
       '0016_gate_outcome_deferred',
+      '0017_resource_indexes',
     ]);
-    expect(await appliedSchemaVersion()).toBe(16);
-    expect(await appliedMigrationId()).toBe('0016_gate_outcome_deferred');
+    expect(await appliedSchemaVersion()).toBe(17);
+    expect(await appliedMigrationId()).toBe('0017_resource_indexes');
   });
 });

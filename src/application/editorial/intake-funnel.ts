@@ -54,6 +54,8 @@ export interface FunnelInputRow {
   readonly hasPhoto?: boolean;
   /** The source's raw config_json (the providerFilter lives under it). */
   readonly configJson?: string | null;
+  readonly canonicalUrl?: string | null;
+  readonly categories?: readonly string[];
 }
 
 export interface IntakeFunnelResult {
@@ -110,6 +112,8 @@ export async function applyIntakeFunnel(input: {
     const topic = classifyTopicText({
       title: row.title,
       excerpt: row.excerpt ?? undefined,
+      canonicalUrl: row.canonicalUrl,
+      categories: row.categories,
     });
     if (topic.kind === 'off_topic_discount') {
       result.droppedDeal += 1;

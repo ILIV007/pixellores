@@ -69,18 +69,19 @@ export function selectTopCandidates<T extends SelectionCandidate>(input: {
   }
   const perSourceCap = Math.max(1, Math.floor(input.perSourceCap ?? SELECTION_PER_SOURCE_CAP));
   const ranked = [...input.candidates].sort(compareSelectionRank);
-  const perSource = new Map<string, number>();
+  // ADR-0098 round-robin: one per source (in rank order) before any
+  // source's second, etc. — rank/quality order is preserved inside each
+  // round and the per-source cap still bounds a flood.
   const selected: T[] = [];
-  for (const candidate of ranked) {
-    if (selected.length >= limit) {
-      break;
+  for (let round = 0; round < perSourceCap && selected.length < limit; round += 1) {
+    const seen = new Map<string, number>();
+    for (const candidate of ranked) {
+      const index = seen.get(candidate.sourceId) ?? 0;
+      seen.set(candidate.sourceId, index + 1);
+      if (index !== round) continue;
+      if (selected.length >= limit) break;
+      selected.push(candidate);
     }
-    const taken = perSource.get(candidate.sourceId) ?? 0;
-    if (taken >= perSourceCap) {
-      continue;
-    }
-    perSource.set(candidate.sourceId, taken + 1);
-    selected.push(candidate);
   }
   return selected;
 }
