@@ -72,6 +72,39 @@ existing small write volume. Verify with CF analytics the day after ship;
 if D1 reads exceed 2.5M, the next lever is cron statement reduction, not
 a post cap.
 
+## Quiet hours (owner order 2026-12-12: background fully off, resources ~0)
+
+Before: the owner window gated only SENDING. The `*/5` cron still fired
+60 ticks/night (02:00–06:55 Tehran), each running the whole chain
+(~32 indexed idle statements, <=200 rows, plus due-source scheduling
+<=10, dispatch <=25, DLQ resurrection, drain <=10, bridge <=5, scan
+<=10), and the queue consumer fetched feeds and ran Workers AI/Exa/
+Gemini drafting all night. Live old code was the same shape with the
+unindexed scans and P1 allowed to send.
+
+After: Cloudflare crons are UTC and Tehran is fixed UTC+03:30, so
+wrangler declares `*/5` only inside [07:00, 02:00) Tehran as three
+expressions (03:30–22:25 UTC; 3 of the Free plan's 5 account triggers,
+dedicated account) — 228 ticks/day, ZERO cron invocations 02:00–07:00.
+Defense in code: a quiet scheduled tick early-returns before engine
+resolution (zero D1/KV/fetch/AI/queue), and the queue consumer checks
+the clock per message and acks quiet deliveries with zero D1 — like the
+ADR-0040 policy pause, only the queue reference drops; the durable row
+is untouched (retry would burn the platform budget and could DLQ it).
+Residual night consumption is only the delivery invocation of messages
+already queued/retried before 02:00, each acked immediately, plus the
+bounded tail of a pass that started at 01:55. On-demand HTTP (webhook,
+panel, Force tick, Send Now, manual trigger, AI-admin) is NOT gated —
+it consumes only when the owner acts; a queued rewrite job created
+manually at night waits for 07:00 dispatch, and no background discovery
+means a P0 cannot publish itself overnight (manual/Force tick still
+can). Resume: 07:00 cron re-dispatches pending/retry_wait and
+stranded-queued (15m grace) <=25/tick, reclaims expired leases, due
+sources <=10 with current-time holds (no catch-up poll burst), drain
+<=10 round-robin, and the existing first-post jitter + backlog pacing
+prevent a morning dump. Freshness is 48h, so 5 quiet hours lose nothing
+that was fresh at 02:00 except items already >43h old.
+
 ## Risks
 
 - Neuron estimate is conservative (full output bound +20%): actual use

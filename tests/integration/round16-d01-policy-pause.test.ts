@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
 import worker from '../../src/entrypoints/worker';
@@ -71,6 +71,8 @@ import type { WorkerEnv } from '../../src/shared/types/env';
  */
 
 const NOW = 1_770_000_000_000;
+
+afterEach(() => vi.restoreAllMocks());
 
 const VALID_FEED = `<?xml version="1.0"?>
 <rss version="2.0"><channel><title>PS Blog</title>
@@ -300,6 +302,8 @@ function entrypointEnv(
 }
 
 beforeEach(async () => {
+  // ADR-0098: entrypoints are quiet-hours gated — pin noon Tehran.
+  vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 12, 8, 30));
   await applyMigrations(env.DB);
   for (const table of ['source_items', 'source_state', 'sources', 'jobs']) {
     await env.DB.prepare(`DELETE FROM ${table}`).run();
@@ -844,7 +848,7 @@ describe('entrypoints — production cron/queue wiring (gate OFF)', () => {
     });
 
     await worker.scheduled(
-      createTestScheduledController('*/5 * * * *', NOW),
+      createTestScheduledController('*/5 * * * *', NOW + 3 * 3_600_000),
       entrypointEnv(jobs.queue, dlq.queue),
       createTestExecutionContext(),
     );

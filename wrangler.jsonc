@@ -176,13 +176,15 @@
 
   // ---------------------------------------------------------------------------
   // Phase 3 — cron schedule for bounded due-work dispatch (ADR-0036;
-  // blueprint §2 "Cron */5"). The scheduled handler performs NO work while
-  // JOBS_ENABLED is "false" (structured no-op), so this trigger is safe to
-  // declare before queue activation. Cron triggers are top-level (not
-  // environment-overridable).
+  // blueprint §2 "Cron */5"). ADR-0098 quiet hours: Cloudflare crons are
+  // UTC and Tehran is fixed UTC+03:30 (no DST), so these three expressions
+  // are */5 ONLY inside [07:00, 02:00) Tehran (03:30–22:25 UTC) — no cron
+  // invocation exists 02:00–07:00 Tehran. 3 of the Free plan's 5 account
+  // cron triggers; this account holds only this Worker. The scheduled
+  // handler also early-returns in quiet hours (defense if this drifts).
   // ---------------------------------------------------------------------------
   "triggers": {
-    "crons": ["*/5 * * * *"],
+    "crons": ["30,35,40,45,50,55 3 * * *", "*/5 4-21 * * *", "0,5,10,15,20,25 22 * * *"],
   },
 
   // ---------------------------------------------------------------------------
