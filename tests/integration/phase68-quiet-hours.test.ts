@@ -53,6 +53,7 @@ describe('quiet hours 02:00-07:00 Tehran', () => {
       [at(7), false],
     ] as const) {
       const { workerEnv, prepare, send } = countingEnv();
+      vi.spyOn(Date, 'now').mockReturnValue(time);
       await worker.scheduled(
         createTestScheduledController('*/5 * * * *', time),
         workerEnv,

@@ -66,7 +66,7 @@ export async function handleScheduled(
   // ADR-0098 quiet hours: wrangler declares no cron 02:00–07:00 Tehran;
   // if the schedule ever drifts, a quiet tick still does ZERO downstream
   // work (no D1/KV/fetch/AI/queue). Manual HTTP paths are not gated here.
-  if (!isInPublishWindow(controller.scheduledTime)) return;
+  if (!isInPublishWindow(controller.scheduledTime) || !isInPublishWindow(Date.now())) return;
   logger.info('cron.triggered', {
     cron: controller.cron,
     scheduledTime: new Date(controller.scheduledTime).toISOString(),
