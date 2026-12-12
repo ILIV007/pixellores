@@ -195,7 +195,7 @@ describe('publishing-98 scheduler cap binding (ADR-0084)', () => {
     // (the forged counted bucket has no publications rows, so the
     // pacing index is 0). Advance past it so the send is due.
     const firstSlot = dailyPublishSlots(CAP, publishWindowStartMs(clock.now()))[0]!;
-    clock.advance(firstSlot - clock.now() + 60_000);
+    clock.advance(Math.max(0, firstSlot - clock.now() + 60_000));
     const transport = makeTransport();
     const scheduler = buildScheduler(transport);
     const report = await scheduler.scanDuePublications();
@@ -209,6 +209,8 @@ describe('publishing-98 scheduler cap binding (ADR-0084)', () => {
 
   it('ADR-0097 §6 — before its slot, an autonomous row defers with pacing_wait (no send)', async () => {
     await seedCap(CAP);
+    const firstSlot = dailyPublishSlots(CAP, publishWindowStartMs(clock.now()))[0]!;
+    clock.setTo(firstSlot - 7 * 60_000);
     await insertStory('s-pacing');
     await insertDraft('d-pacing', 's-pacing');
     await enqueuePublication(executor, {
@@ -234,7 +236,7 @@ describe('publishing-98 scheduler cap binding (ADR-0084)', () => {
     const row = await findPublicationById(executor, 'pub-pacing');
     expect(row?.status).toBe('pending');
     expect(row?.attempts).toBe(0);
-    expect(row?.run_after).toBe(NOW_MORNING + REEVALUATE_MS);
+    expect(row?.run_after).toBe(clock.now() + REEVALUATE_MS);
   });
 
   it('owner row sends AT the cap — the check never applies to approval mode', async () => {

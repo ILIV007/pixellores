@@ -50,7 +50,7 @@ import type {
 } from '../../domain/editorial/exa-records';
 
 /** Below this excerpt length a draft is "thin" (matches the provider-filter evidence floor). */
-export const EXA_ENRICHMENT_THIN_CHARS = 200;
+export const EXA_ENRICHMENT_THIN_CHARS = 800; // Phase 68: enrich even when uncertain, before AI/substance gate; KV-cached
 
 /** Wall budget for one /contents call (Exa live-crawl default is 10s). */
 export const EXA_CONTENTS_DEADLINE_MS = 15_000;

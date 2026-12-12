@@ -14,6 +14,7 @@ import migration0013 from '../../migrations/0013_bridge_gate_progress.sql?raw';
 import migration0014 from '../../migrations/0014_dlq_resurrection.sql?raw';
 import migration0015 from '../../migrations/0015_gate_outcome_eligible_short.sql?raw';
 import migration0016 from '../../migrations/0016_gate_outcome_deferred.sql?raw';
+import migration0017 from '../../migrations/0017_resource_indexes.sql?raw';
 import migration0002Synthetic from '../fixtures/migration-0002-synthetic.sql?raw';
 
 /**
@@ -111,7 +112,7 @@ export interface MigrationDescriptor {
  *      alongside the v15 set, via the same table-recreation precedent)
  * The order here is exactly the order real Wrangler applies the files
  * (lexical filename order, one atomic batch per file), so a database that
- * walked the whole chain reports schema 16 with ALL capabilities present.
+ * walked the whole chain reports schema 17 with ALL capabilities present.
  * All candidates remain LOCAL-ONLY until the owner separately authorizes
  * remote application.
  *
@@ -136,6 +137,7 @@ export const MIGRATIONS: readonly MigrationDescriptor[] = [
   { id: '0014_dlq_resurrection', version: 14, sql: migration0014 },
   { id: '0015_gate_outcome_eligible_short', version: 15, sql: migration0015 },
   { id: '0016_gate_outcome_deferred', version: 16, sql: migration0016 },
+  { id: '0017_resource_indexes', version: 17, sql: migration0017 },
 ];
 
 /**

@@ -364,6 +364,41 @@ export const AI_DAILY_REQUEST_ATTEMPT_CAPS: Readonly<Record<AiProvider, number>>
 export const AI_BUDGET_PRESSURE_WARNING_REQUESTS = 96;
 export const AI_BUDGET_PRESSURE_RESERVE_UNITS = 6;
 
+/**
+ * ADR-0098 Workers AI neuron ceiling. Dec 10 2026 used 8,674/10,000
+ * neurons (86.7%): attempt caps alone cannot bound neurons, and FAILED
+ * attempts are refunded as attempts while Cloudflare still bills them.
+ * Text is pre-charged an estimated, NON-refundable neuron cost against
+ * 4,400/day per account; images max 10 x 58 = 580, so the account total
+ * stays <= 4,980 (< 50% of free). Tradeoff: volume defers to tomorrow
+ * once the ceiling is hit — per-post quality, models and token bounds
+ * are unchanged, and AUTO still has no post cap.
+ */
+export const WORKERS_AI_TEXT_DAILY_NEURON_CAP = 4_400;
+
+/** Official CF rates (developers.cloudflare.com/workers-ai/platform/pricing,
+ * read 2026-12-12): neurons per M input/output tokens. */
+const WORKERS_AI_NEURON_RATES: Readonly<Record<string, readonly [number, number]>> = {
+  '@cf/meta/llama-3.1-8b-instruct': [25_608, 75_147],
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast': [26_668, 204_805],
+};
+
+/** Conservative estimate: chars/3 input tokens, FULL output bound, +20%.
+ * Unknown Workers AI models charge the priciest known rate. */
+export function estimateWorkersAiNeurons(input: {
+  readonly modelId: string;
+  readonly inputChars: number;
+  readonly maxOutputTokens: number;
+}): number {
+  const [inRate, outRate] =
+    WORKERS_AI_NEURON_RATES[input.modelId] ??
+    WORKERS_AI_NEURON_RATES['@cf/meta/llama-3.3-70b-instruct-fp8-fast']!;
+  const neurons =
+    ((Math.ceil(input.inputChars / 3) * inRate + input.maxOutputTokens * outRate) / 1_000_000) *
+    1.2;
+  return Math.max(1, Math.ceil(neurons));
+}
+
 /** All allowlist entries for one provider, in ladder order. */
 export function listModelsForProvider(provider: AiProvider): readonly AiModelRecord[] {
   return AI_MODEL_ALLOWLIST_V2.filter((model) => model.provider === provider);

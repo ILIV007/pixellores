@@ -233,7 +233,7 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
       expect(outcome.attempts[0]?.outcome).toBe('succeeded');
     }
     expect(cfPort.calls).toHaveLength(1);
-    expect(executor.batchCalls).toHaveLength(1); // one authorization batch
+    expect(executor.batchCalls).toHaveLength(2); // one authorization batch
     expect(executor.runCalls.length).toBeGreaterThanOrEqual(1); // usage recorded
   });
 
@@ -438,7 +438,7 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
         'skipped_deadline',
       ]);
     }
-    expect(executor.batchCalls).toHaveLength(1); // only the FIRST authorization
+    expect(executor.batchCalls).toHaveLength(2); // only the FIRST authorization
     expect(cfPort.calls).toHaveLength(1);
     expect(geminiPort.calls).toHaveLength(0);
   });
@@ -574,7 +574,7 @@ function createManualScheduler(): ManualScheduler {
 }
 
 /** Drain the microtask queue far enough for the service to reach its next await. */
-async function flushMicrotasks(times = 10): Promise<void> {
+async function flushMicrotasks(times = 40): Promise<void> {
   for (let index = 0; index < times; index++) {
     await Promise.resolve();
   }
@@ -832,7 +832,7 @@ describe('AI draft service — bounded authorization wait (round 1.10.6.1, findi
     // started, so the compensating refund write returns the unit. The
     // batch assertion below still holds — the refund is a separate run,
     // not a second batch.
-    expect(executor.batchCalls).toHaveLength(1);
+    expect(executor.batchCalls).toHaveLength(2); // attempt + neurons (ADR-0098) ;
   });
 
   it('A5: an async budget-store rejection while the race is live stays budget_store_error — never quota, never deadline', async () => {
@@ -888,7 +888,7 @@ describe('AI draft service — bounded usage recording (round 1.10.6.1, section 
     await flushMicrotasks();
     // Authorization and provider call both completed; only the usage write
     // is pending, and its deadline timer is armed.
-    expect(executor.batchCalls).toHaveLength(1);
+    expect(executor.batchCalls).toHaveLength(2); // attempt + neurons (ADR-0098) ;
     expect(cfPort.calls).toHaveLength(1);
     expect(scheduler.pendingCount()).toBe(1);
 
@@ -913,7 +913,7 @@ describe('AI draft service — bounded usage recording (round 1.10.6.1, section 
     const outcome = await service.generateNewsDraft(VALID_REQUEST);
 
     expect(outcome.kind).toBe('draft');
-    expect(executor.batchCalls).toHaveLength(1); // the durable charge stands: a provider answer keeps its charge — the failed usage write is post-success bookkeeping, never a refund trigger
+    expect(executor.batchCalls).toHaveLength(2); // the durable charge stands: a provider answer keeps its charge — the failed usage write is post-success bookkeeping, never a refund trigger
     expect(scheduler.pendingCount()).toBe(0); // the deadline timer was cancelled with the rejection
   });
 

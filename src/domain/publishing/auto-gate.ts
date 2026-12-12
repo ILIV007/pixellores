@@ -3,7 +3,7 @@ import {
   renderEditorialPostText,
   type EditorialPostRenderFailureReason,
 } from '../admin-post/editorial-post-render';
-import { classifyTopicText } from '../publishing/topic-filter';
+import { classifyEditorial } from '../publishing/topic-filter';
 
 /**
  * THE AUTO-PUBLISH CANDIDATE GATE (`ag2`) — plan slice 3's measurable,
@@ -410,12 +410,12 @@ export function evaluateAutoPublishGate(documentJson: string): AutoGateVerdict {
   // texts; the bridge translates this verdict into a terminal
   // retirement (the gate itself never writes).
   const claimTexts = readClaimTexts(modelClaims);
-  const topic = classifyTopicText({
+  const topic = classifyEditorial({
     title: typeof document['headlineFa'] === 'string' ? document['headlineFa'] : '',
     excerpt: typeof document['summaryFa'] === 'string' ? document['summaryFa'] : undefined,
     claimTexts,
   });
-  if (topic.kind === 'off_topic_discount') {
+  if (topic.lane === 'reject' && topic.hardReject) {
     return {
       kind: 'requires_review',
       reason: 'off_topic_discount',

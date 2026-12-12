@@ -55,6 +55,7 @@ import { createBotApiClient } from '../adapters/telegram/bot-api-client';
 import { createConnectorRegistry } from '../connectors/registry';
 import { createDbExecutor } from '../adapters/db/db-executor';
 import { systemClock } from '../shared/time/clock';
+import { isInPublishWindow } from '../domain/publishing/publishing-settings';
 
 export async function handleScheduled(
   controller: ScheduledController,
@@ -62,6 +63,10 @@ export async function handleScheduled(
   _ctx: ExecutionContext,
 ): Promise<void> {
   const logger = createLogger({ base: { evt: 'cron' } });
+  // ADR-0098 quiet hours: wrangler declares no cron 02:00–07:00 Tehran;
+  // if the schedule ever drifts, a quiet tick still does ZERO downstream
+  // work (no D1/KV/fetch/AI/queue). Manual HTTP paths are not gated here.
+  if (!isInPublishWindow(controller.scheduledTime) || !isInPublishWindow(Date.now())) return;
   logger.info('cron.triggered', {
     cron: controller.cron,
     scheduledTime: new Date(controller.scheduledTime).toISOString(),
@@ -237,6 +242,7 @@ export async function handleScheduled(
           executor,
           engine: resolution.engine,
           limit: drainLimit,
+          nowMs: Date.now(),
           logger,
         });
         logger.info('cron.editorial_drained', {

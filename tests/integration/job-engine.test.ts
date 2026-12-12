@@ -697,7 +697,7 @@ describe('consumer decision table (ADR-0036 §4)', () => {
     const reclaimPass = await h.engine.dispatchDueJobs();
     expect(reclaimPass.reclaimedLeases).toBe(1);
     expect(reclaimPass.dispatched).toBe(0);
-    h.clock.advance(61_000);
+    h.clock.advance(901_000); // ADR-0098 15m grace
     const dispatchPass = await h.engine.dispatchDueJobs();
     expect(dispatchPass.dispatched).toBe(1);
     const action = await h.engine.consumeMessage('m1', h.sentEnvelopes[0]);

@@ -78,7 +78,7 @@ import {
   type PollCommitResult,
   type PollTerminalState,
 } from '../../adapters/db/source-ingest-store';
-import { resolveSchemaCapability } from '../../adapters/db/schema-health';
+import { hasPollOwnership, resolveSchemaCapability } from '../../adapters/db/schema-health';
 import {
   authorizeIngestionUnit,
   readIngestionBudget,
@@ -234,19 +234,7 @@ export function createSourcePollHandler(
         });
         return { kind: 'retry', reasonCode: 'ingestion_capability_unresolved' };
       }
-      const ownershipEnabled =
-        capability.kind === 'known_v4_ownership' ||
-        capability.kind === 'known_v5_admin_post' ||
-        capability.kind === 'known_v6_editorial_post' ||
-        capability.kind === 'known_v7_inbound' ||
-        capability.kind === 'known_v8_live_watchlists' ||
-        capability.kind === 'known_v9_post_management' ||
-        capability.kind === 'known_v10_soul' ||
-        capability.kind === 'known_v11_autonomous_soul' ||
-        capability.kind === 'known_v12_ai_image' ||
-        capability.kind === 'known_v13_bridge_gate_progress' ||
-        capability.kind === 'known_v14_dlq_resurrection' ||
-        capability.kind === 'known_v15_gate_outcome_eligible_short';
+      const ownershipEnabled = hasPollOwnership(capability);
       let ownedHoldUntilMs: number | null = null;
       if (ownershipEnabled) {
         const acquisition = await acquirePollOwnership(options.executor, {

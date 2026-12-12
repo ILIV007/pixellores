@@ -272,7 +272,7 @@ describe('bridge category cap — single-category pool (ADR-0076)', () => {
         { publicationId: 'pub:auto:d-p4', draftId: 'd-p4' },
       ],
     });
-    expect(await listPublicationPriorities()).toEqual([80, 80, 80, 80, 80, 80, 80]);
+    expect(await listPublicationPriorities()).toEqual([80, 80, 60, 60, 60, 60, 60]);
     expect(await listDraftStatuses()).toEqual([
       { id: 'd-p0', status: 'auto_approved' },
       { id: 'd-p1', status: 'auto_approved' },
@@ -341,7 +341,7 @@ describe('bridge category cap — single-category pool (ADR-0076)', () => {
       rejected: 0,
       enqueuedPublications: [{ publicationId: 'pub:auto:d-qm', draftId: 'd-qm' }],
     });
-    expect(await listPublicationPriorities()).toEqual([80, 80, 80]);
+    expect(await listPublicationPriorities()).toEqual([80, 80, 60]);
     expect(await listDraftStatuses()).toEqual([
       { id: 'd-q0', status: 'ready' },
       { id: 'd-q1', status: 'ready' },

@@ -55,6 +55,8 @@ export interface EpicFreeOffer {
   readonly currencyCode: string | null;
   readonly startDate: string | null;
   readonly endDate: string | null;
+  readonly description?: string | null;
+  readonly imageUrl?: string | null;
 }
 
 export interface EpicFreeGamesParseResult {
@@ -122,21 +124,35 @@ function firstFreeWindowInGroups(groups: unknown): {
 }
 
 function readPageSlug(element: Record<string, unknown>): string | null {
+  const mappings: Record<string, unknown>[] = [];
   const catalogNs = element['catalogNs'];
-  if (isPlainObject(catalogNs)) {
-    const mappings = catalogNs['mappings'];
-    if (Array.isArray(mappings)) {
-      for (const mapping of mappings) {
-        if (isPlainObject(mapping)) {
-          const slug = readString(mapping['pageSlug']);
-          if (slug !== null) {
-            return slug;
-          }
-        }
-      }
-    }
+  for (const raw of [
+    isPlainObject(catalogNs) ? catalogNs['mappings'] : null,
+    element['offerMappings'],
+  ])
+    if (Array.isArray(raw)) mappings.push(...raw.filter(isPlainObject));
+  // Phase 68: product home first — first mapping can be bundle/addon.
+  for (const m of mappings)
+    if (m['pageType'] === 'productHome' && readString(m['pageSlug']))
+      return readString(m['pageSlug']);
+  return (
+    readString(element['productSlug']) ??
+    mappings.map((m) => readString(m['pageSlug'])).find(Boolean) ??
+    readString(element['urlSlug'])
+  );
+}
+function readKeyImage(element: Record<string, unknown>): string | null {
+  const imgs = Array.isArray(element['keyImages'])
+    ? element['keyImages'].filter(isPlainObject)
+    : [];
+  for (const t of ['OfferImageWide', 'DieselStoreFrontWide', 'Thumbnail', 'OfferImageTall']) {
+    const u = imgs
+      .filter((i) => i['type'] === t)
+      .map((i) => readString(i['url']))
+      .find((u) => u?.startsWith('https://'));
+    if (u) return u;
   }
-  return readString(element['urlSlug']) ?? readString(element['productSlug']);
+  return imgs.map((i) => readString(i['url'])).find((u) => u?.startsWith('https://')) ?? null;
 }
 
 function parseElement(element: unknown): { offer: EpicFreeOffer | null; upcoming: boolean } {
@@ -173,6 +189,8 @@ function parseElement(element: unknown): { offer: EpicFreeOffer | null; upcoming
       currencyCode,
       startDate: current.startDate,
       endDate: current.endDate,
+      description: readString(element['description']),
+      imageUrl: readKeyImage(element),
     },
     upcoming,
   };
@@ -311,9 +329,13 @@ export function createEpicFreeGamesConnector(): SourceConnector {
             link: offer.storeUrl,
             title: offer.title,
             bodyText:
-              offer.endDate === null
-                ? null
-                : `Free on the Epic Games Store until ${offer.endDate}.`,
+              [
+                offer.description,
+                offer.endDate ? `Free on the Epic Games Store until ${offer.endDate}.` : null,
+              ]
+                .filter(Boolean)
+                .join(' ') || null,
+            imageUrl: offer.imageUrl,
             author: null,
             publishedRaw: offer.startDate,
           },

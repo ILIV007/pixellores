@@ -143,7 +143,7 @@ if (typeof appVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(appVersion)) {
 // the owner authorizes the remote migration.
 // ---------------------------------------------------------------------------
 
-const EXPECTED_SCHEMA_VERSION = '16';
+const EXPECTED_SCHEMA_VERSION = '17';
 
 expectEveryMatch(
   'src/shared/config/phase1a.ts',

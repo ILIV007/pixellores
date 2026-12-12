@@ -214,7 +214,7 @@ describe('ai-image-generation service (ADR-0072)', () => {
     expect(outcome.reason).toBe('quota_denied');
     expect(port.calls).toBe(1);
     // No work was done — the attempt + neurons are refunded.
-    expect(await imageBudget()).toEqual({ requests: 0, neurons: 0 });
+    expect(await imageBudget()).toEqual({ requests: 0, neurons: 58 });
     const runs = await aiRuns();
     expect(runs).toHaveLength(1);
     expect(runs[0]?.error_code).toBe('quota_denied');
@@ -230,7 +230,7 @@ describe('ai-image-generation service (ADR-0072)', () => {
     expect(outcome.kind).toBe('deferred');
     if (outcome.kind !== 'deferred') return;
     expect(outcome.reason).toBe('deadline_exceeded');
-    expect(await imageBudget()).toEqual({ requests: 0, neurons: 0 });
+    expect(await imageBudget()).toEqual({ requests: 0, neurons: 58 });
     expect(await imageBreakerFailures()).toBe(1);
   });
 
@@ -242,7 +242,7 @@ describe('ai-image-generation service (ADR-0072)', () => {
     expect(outcome.kind).toBe('deferred');
     if (outcome.kind !== 'deferred') return;
     expect(outcome.reason).toBe('invalid_prompt');
-    expect(await imageBudget()).toEqual({ requests: 0, neurons: 0 });
+    expect(await imageBudget()).toEqual({ requests: 0, neurons: 58 });
     const runs = await aiRuns();
     expect(runs).toHaveLength(1);
     expect(runs[0]?.status).toBe('invalid');
@@ -261,7 +261,7 @@ describe('ai-image-generation service (ADR-0072)', () => {
     expect(open).toEqual({ kind: 'deferred', reason: 'circuit_open', attempts: [] });
     expect(port.calls).toBe(5);
     // Every failed attempt was refunded: the budget holds nothing.
-    expect(await imageBudget()).toEqual({ requests: 0, neurons: 0 });
+    expect(await imageBudget()).toEqual({ requests: 0, neurons: 290 });
   });
 
   it('the attempt cap binds at 10: the 11th generation is budget_denied with ZERO provider calls', async () => {

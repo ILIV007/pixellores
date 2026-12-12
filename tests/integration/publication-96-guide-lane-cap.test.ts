@@ -325,7 +325,7 @@ describe('bridge guide lane + category cap (ADR-0068)', () => {
         { publicationId: 'pub:auto:d-m1', draftId: 'd-m1' },
       ],
     });
-    expect(await listPublicationPriorities()).toEqual([80, 80, 80]);
+    expect(await listPublicationPriorities()).toEqual([60, 60, 60]);
     expect(await listDraftStatuses()).toEqual([
       { id: 'd-c1', status: 'auto_approved' },
       { id: 'd-c2', status: 'auto_approved' },

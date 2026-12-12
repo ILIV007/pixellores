@@ -107,7 +107,7 @@ export const AI_IMAGE_DAILY_ATTEMPT_CAP = 10;
  * cannot eat the shared 10,000/day free allowance the text path also
  * draws on.
  */
-export const AI_IMAGE_DAILY_NEURON_CAP = 2_000;
+export const AI_IMAGE_DAILY_NEURON_CAP = 580; // ADR-0098: 10 x 58; text 4,400 + 580 < 50% of free
 
 /** TOTAL wall deadline for one image-generation service invocation. */
 export const AI_IMAGE_GENERATION_DEADLINE_MS = 120_000;

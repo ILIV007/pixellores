@@ -45,6 +45,8 @@ import type { JobsEngine } from '../jobs/engine';
 import { enqueueEditorialPrepareDraft } from './enqueue-prepare-draft';
 import { applyIntakeFunnel } from './intake-funnel';
 import { selectTopCandidates } from '../../domain/editorial/selection';
+import { FRESHNESS_MAX_AGE_MS } from '../../domain/publishing/draft-freshness';
+import { categoriesFromRawJson } from '../../domain/publishing/topic-filter';
 import type { Logger } from '../../observability/logger';
 
 /** One pass claims at most this many fresh items (the queue batch size). */
@@ -80,10 +82,12 @@ export async function enqueueFreshSourceItems(input: {
   readonly engine: JobsEngine;
   readonly limit?: number;
   readonly logger?: Logger;
+  readonly nowMs?: number;
 }): Promise<EnqueueFreshSourceItemsReport> {
   const passLimit = input.limit ?? FRESH_ITEMS_DRAIN_LIMIT;
   const fresh = await listFreshSourceItems(input.executor, {
     limit: FRESH_ITEMS_DRAIN_OVERSCAN,
+    freshAfterMs: (input.nowMs ?? Date.now()) - FRESHNESS_MAX_AGE_MS,
   });
   // Stages 1–3 — the shared deterministic intake funnel. Stage-1 drops
   // (deal + entertainment) are terminally rejected below (zero AI);
@@ -102,7 +106,10 @@ export async function enqueueFreshSourceItems(input: {
       publishedAtMs: item.published_at_ms ?? Number.MAX_SAFE_INTEGER,
       hasPhoto: item.has_photo === 1,
       configJson: item.config_json,
+      canonicalUrl: item.canonical_url,
+      categories: categoriesFromRawJson(item.raw_json),
     })),
+    nowMs: input.nowMs,
   });
   let enqueued = 0;
   let alreadyQueued = 0;
@@ -124,6 +131,8 @@ export async function enqueueFreshSourceItems(input: {
       sourceId: c.sourceId,
       trustTier: c.trustTier,
       publishedAtMs: c.publishedAtMs,
+      lane: c.editorial?.lane,
+      score: c.editorial?.score,
     })),
     limit: passLimit,
   });

@@ -1112,6 +1112,11 @@ export function createPublicationScheduler(deps: {
     nowMs: number,
     poolCategories: ReadonlySet<MixCategory>,
     poolLayouts: ReadonlySet<string>,
+    tick?: {
+      readonly waitingCount: number;
+      readonly sourcePublishedAtMs: number | null;
+      readonly cache: { history?: Awaited<ReturnType<typeof listRecentPublishedHistory>> };
+    },
   ): Promise<
     | {
         readonly ok: true;
@@ -1135,10 +1140,14 @@ export function createPublicationScheduler(deps: {
     if (!layer.ok) {
       return { ok: false, code: 'policy_provider_failed' };
     }
-    const history = await listRecentPublishedHistory(deps.executor, {
-      nowMs,
-      limit: MAX_CATEGORY_HISTORY,
-    });
+    // ADR-0098: one history read per tick (cleared after a send), not per row.
+    const history =
+      tick?.cache.history ??
+      (await listRecentPublishedHistory(deps.executor, {
+        nowMs,
+        limit: MAX_CATEGORY_HISTORY,
+      }));
+    if (tick) tick.cache.history = history;
     const trail = history.slice(-MAX_LAYOUT_HISTORY);
     const recentLayouts = trail.map((entry) => entry.layout);
     const recentCategories: { readonly category: MixCategory; readonly atMs: number }[] = [];
@@ -1206,6 +1215,8 @@ export function createPublicationScheduler(deps: {
       alternativeLayoutAvailable: [...poolLayouts].some(
         (poolLayout) => poolLayout !== draft.layout,
       ),
+      waitingCount: tick?.waitingCount ?? 0,
+      sourcePublishedAtMs: tick?.sourcePublishedAtMs ?? null,
     });
     return { ok: true, decision, priorityClass: jitter.priorityClass };
   }
@@ -2053,6 +2064,7 @@ export function createPublicationScheduler(deps: {
     row: PublicationRow,
     generation: number,
     nowMs: number,
+    bypassPacing = false,
   ): Promise<ScanDetail | null> {
     const classified = classifyPriority(row.priority);
     const priority: PublishPriority =
@@ -2063,9 +2075,11 @@ export function createPublicationScheduler(deps: {
           : 'normal';
     let code: string | null = null;
     let gateCap: number | null = null;
+    let eventActive = false;
     try {
       const gate = await checkPublishGate(deps.executor, { priority, nowMs });
       gateCap = gate.cap;
+      eventActive = gate.eventActive;
       if (!gate.decision.allowed) {
         code = gate.decision.reason;
         deps.logger.warn('publication.scheduler.cap_reached', {
@@ -2087,7 +2101,14 @@ export function createPublicationScheduler(deps: {
     // unlimited AUTO has no slots (resolvePacingSlot answers due).
     // The release below is the same 10-minute re-evaluate as a cap
     // refusal — the row retries at its slot, never lost.
-    if (code === null && priority !== 'p0' && gateCap !== null && Number.isFinite(gateCap)) {
+    if (
+      code === null &&
+      !bypassPacing &&
+      !eventActive && // ADR-0098: an event bypasses capped slots too
+      priority !== 'p0' &&
+      gateCap !== null &&
+      Number.isFinite(gateCap)
+    ) {
       try {
         const publishedInWindow = await countPublishedSince(deps.executor, {
           sinceMs: publishWindowStartMs(nowMs),
@@ -2135,6 +2156,7 @@ export function createPublicationScheduler(deps: {
     generation: number,
     draft: DraftRead,
     nowMs: number,
+    bypassPacing = false,
   ): Promise<ScanDetail> {
     if (deps.transport === undefined) {
       // Unreachable: the gate-ON path validated the transport before any
@@ -2207,7 +2229,7 @@ export function createPublicationScheduler(deps: {
     // their posts count in the separate daily_posts_owner bucket (PR
     // #36), never in the counted bucket this gate reads.
     if (row.approval_mode === 'auto' || row.approval_mode === 'safe_auto') {
-      const capRefusal = await refuseIfCapReached(row, generation, nowMs);
+      const capRefusal = await refuseIfCapReached(row, generation, nowMs, bypassPacing);
       if (capRefusal !== null) return capRefusal;
     }
     // The pre-send evidence check: a recorded delivery from a crashed
@@ -3147,7 +3169,8 @@ export function createPublicationScheduler(deps: {
       nowMs,
     });
     if (stale !== null) return { detail: stale };
-    const detail = await sendClaimed(row, generation, draft, nowMs);
+    // ADR-0098: manual publishOne bypasses pacing (cap/claim still bind).
+    const detail = await sendClaimed(row, generation, draft, nowMs, true);
     const channelMessageId =
       detail.outcome === 'sent' || detail.outcome === 'healed_from_evidence'
         ? (await listPublicationMessages(deps.executor, row.id))[0]?.message_id
@@ -3253,6 +3276,8 @@ export function createPublicationScheduler(deps: {
         const storySources = await resolveDueStorySources(due);
         const orderedDue = orderDueRowsForTick(due, storySources);
         const dueCount = await countDuePublications(deps.executor, { nowMs });
+        const historyCache: { history?: Awaited<ReturnType<typeof listRecentPublishedHistory>> } =
+          {};
         const details: ScanDetail[] = [];
         for (const row of orderedDue) {
           const draft = await deps.executor.first<DraftRead>({
@@ -3295,6 +3320,11 @@ export function createPublicationScheduler(deps: {
             nowMs,
             poolCategories,
             poolLayouts,
+            {
+              waitingCount: dueCount,
+              sourcePublishedAtMs: storySources.get(row.story_id)?.publishedAtMs ?? null,
+              cache: historyCache,
+            },
           );
           if (!decision.ok) {
             details.push({
@@ -3355,6 +3385,7 @@ export function createPublicationScheduler(deps: {
       // the front.
       const storySources = await resolveDueStorySources(due);
       const tickOrder = applyFairnessSlot(orderDueRowsForTick(due, storySources), storySources);
+      const historyCache: { history?: Awaited<ReturnType<typeof listRecentPublishedHistory>> } = {};
       const details: ScanDetail[] = [];
       for (const row of tickOrder) {
         const claim = await claimPublicationSafe(row, nowMs);
@@ -3431,7 +3462,11 @@ export function createPublicationScheduler(deps: {
           details.push(stale);
           continue;
         }
-        const decision = await buildPolicyDecision(row, draft, nowMs, poolCategories, poolLayouts);
+        const decision = await buildPolicyDecision(row, draft, nowMs, poolCategories, poolLayouts, {
+          waitingCount: dueCount,
+          sourcePublishedAtMs: storySources.get(row.story_id)?.publishedAtMs ?? null,
+          cache: historyCache,
+        });
         if (!decision.ok) {
           const written = await markClaimedDeadLetter(deps.executor, {
             publicationId: row.id,
@@ -3518,7 +3553,11 @@ export function createPublicationScheduler(deps: {
           );
           continue;
         }
-        details.push(await sendClaimed(row, generation, draft, nowMs));
+        const sent = await sendClaimed(row, generation, draft, nowMs);
+        if (sent.outcome === 'sent' || sent.outcome === 'healed_from_evidence') {
+          historyCache.history = undefined; // next row must see this send
+        }
+        details.push(sent);
       }
       return {
         scannedAtMs: nowMs,

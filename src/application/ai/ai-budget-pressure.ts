@@ -33,11 +33,17 @@
  * the cap.
  */
 import type { DbExecutor } from '../../adapters/db/db-executor';
-import { readAiBudget } from '../../adapters/db/ai-budget-store';
+import {
+  authorizeAiRequestAttempt,
+  readAiBudget,
+  refundAiRequestAttempt,
+} from '../../adapters/db/ai-budget-store';
 import type { Logger } from '../../observability/logger';
 import {
   AI_BUDGET_PRESSURE_RESERVE_UNITS,
   AI_BUDGET_PRESSURE_WARNING_REQUESTS,
+  WORKERS_AI_TEXT_DAILY_NEURON_CAP,
+  estimateWorkersAiNeurons,
 } from '../../domain/ai/policy';
 import type { AiProvider } from '../../domain/ai/types';
 
@@ -105,4 +111,41 @@ export async function noteBudgetPressureWarning(
   } catch {
     // Visibility only — a failed pressure readback is a silent no-op.
   }
+}
+
+/**
+ * ADR-0098: authorize one autonomous attempt AND, for Workers AI, its
+ * non-refundable estimated neurons (separate `<provider>-neurons` row so
+ * token-usage recording cannot pollute it). A neuron denial refunds the
+ * attempt and reports denied; callers classify it as budget pressure.
+ * Gemini has no neuron row.
+ */
+export async function authorizeAutonomousAiAttempt(
+  executor: DbExecutor,
+  input: {
+    readonly provider: AiProvider;
+    readonly modelId: string;
+    readonly cap: number;
+    readonly nowMs: number;
+    readonly inputChars: number;
+    readonly maxOutputTokens: number;
+  },
+): Promise<{ kind: 'authorized' | 'denied'; bucketDate: string; neuronDenied?: boolean }> {
+  const attempt = await authorizeAiRequestAttempt(executor, input);
+  if (attempt.kind === 'denied' || input.provider === 'gemini') return attempt;
+  const neurons = await authorizeAiRequestAttempt(executor, {
+    provider: input.provider,
+    budgetKey: `${input.provider}-neurons`,
+    cap: Number.MAX_SAFE_INTEGER,
+    nowMs: input.nowMs,
+    neuronCost: estimateWorkersAiNeurons(input),
+    neuronCap: WORKERS_AI_TEXT_DAILY_NEURON_CAP,
+  });
+  if (neurons.kind === 'denied') {
+    await refundAiRequestAttempt(executor, { provider: input.provider, nowMs: input.nowMs }).catch(
+      () => false,
+    );
+    return { kind: 'denied', bucketDate: attempt.bucketDate, neuronDenied: true };
+  }
+  return attempt;
 }

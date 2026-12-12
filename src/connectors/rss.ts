@@ -26,7 +26,7 @@ import { INGESTION_LIMITS } from '../domain/source/source-registry';
 import type { SafeHttpFailureReason } from '../shared/http/safe-http';
 import { safeHttpReasonToHealthReason } from '../shared/http/safe-http';
 import { parseFeedDocument, type ParsedFeedItem } from './xml/feed-reader';
-import { isHttpImageUrl } from '../domain/media/image-url';
+import { dedupeImageUrls, isHttpImageUrl } from '../domain/media/image-url';
 import { normalizeRawItem, type NormalizedItemOut } from './normalize';
 import {
   budgetDenialKindOf,
@@ -82,20 +82,17 @@ export const OG_IMAGES_MAX_PER_ITEM = 4;
 export function extractOgImages(html: string, max = OG_IMAGES_MAX_PER_ITEM): string[] {
   const metaTags = html.match(/<meta\b[^>]*>/gi) ?? [];
   const bounded = metaTags.slice(0, OG_IMAGE_MAX_META_TAGS);
-  const seen = new Set<string>();
   const urls: string[] = [];
   for (const tag of bounded) {
-    if (urls.length >= max) break;
     const property = /(?:property|name)\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
     const name = (property?.[1] ?? property?.[2] ?? '').toLowerCase();
     if (name !== 'og:image' && name !== 'twitter:image') continue;
     const content = /content\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
     const url = content?.[1] ?? content?.[2] ?? null;
-    if (url === null || !isHttpImageUrl(url) || seen.has(url)) continue;
-    seen.add(url);
+    if (url === null || !isHttpImageUrl(url)) continue;
     urls.push(url);
   }
-  return urls;
+  return dedupeImageUrls(urls, max);
 }
 
 /**
@@ -397,6 +394,7 @@ export function createRssConnector(): SourceConnector {
               publishedRaw: rawItem.publishedRaw,
               imageUrl: rawItem.imageUrl,
               imageUrls: rawItem.imageUrls,
+              categories: rawItem.categories,
             },
             stripDownloads,
             nowMs: effects.nowMs(),

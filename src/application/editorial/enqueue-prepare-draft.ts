@@ -21,7 +21,7 @@ import type { DbExecutor } from '../../adapters/db/db-executor';
 import { findEditorialSourceItem } from '../../adapters/db/editorial-store';
 import type { JobsEngine, CreateDurableJobResult } from '../jobs/engine';
 import { editorialPrepareDraftIdempotencyKey } from '../../domain/editorial/identity';
-import { classifyTopicText } from '../../domain/publishing/topic-filter';
+import { categoriesFromRawJson, classifyEditorial } from '../../domain/publishing/topic-filter';
 
 export interface EnqueueEditorialPrepareDraftInput {
   readonly engine: JobsEngine;
@@ -34,7 +34,11 @@ export type EnqueueEditorialPrepareDraftResult =
   | {
       readonly kind: 'rejected';
       readonly reason:
-        'source_item_missing' | 'invalid_input' | 'off_topic_discount' | 'off_topic_entertainment';
+        | 'source_item_missing'
+        | 'invalid_input'
+        | 'off_topic_discount'
+        | 'off_topic_entertainment'
+        | 'signal_only';
     };
 
 export async function enqueueEditorialPrepareDraft(
@@ -46,20 +50,24 @@ export async function enqueueEditorialPrepareDraft(
   if (item === null) {
     return { kind: 'rejected', reason: 'source_item_missing' };
   }
+  if (item.approval_policy === 'signal_only' || item.approval_policy === 'never_publish')
+    return { kind: 'rejected', reason: 'signal_only' };
   // ADR-0086 §8 (owner order (h)) — the PRE-FILTER: a cheap
   // deterministic topic check runs BEFORE any job (and therefore before
   // any AI call) — discount/deal/off-topic items are rejected at
   // intake with a named reason, zero AI tokens spent. The classifier
   // reads the item's own stored title + body excerpt only; the drain
   // marks such items terminally `rejected` (no job, no retry).
-  const topic = classifyTopicText({
+  const topic = classifyEditorial({
     title: item.title,
     excerpt: item.body_excerpt ?? undefined,
+    canonicalUrl: item.canonical_url,
+    categories: categoriesFromRawJson(item.raw_json),
   });
-  if (topic.kind === 'off_topic_discount') {
+  if (topic.lane === 'reject' && topic.commerce) {
     return { kind: 'rejected', reason: 'off_topic_discount' };
   }
-  if (topic.kind === 'off_topic_entertainment') {
+  if (topic.lane === 'reject') {
     return { kind: 'rejected', reason: 'off_topic_entertainment' };
   }
   const idempotencyKey = await editorialPrepareDraftIdempotencyKey(item.id, item.content_hash);
