@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseFeedDocument } from '../../src/connectors/xml/feed-reader';
-import { classifyTopicText } from '../../src/domain/publishing/topic-filter';
+import { classifyEditorial } from '../../src/domain/publishing/topic-filter';
 import { dedupeImageUrls } from '../../src/domain/media/image-url';
 import { parseEpicFreeGamesResponse } from '../../src/connectors/epic-free-games';
 import { normalizeRawItem } from '../../src/connectors/normalize';
@@ -45,65 +45,69 @@ describe('phase68 providers', () => {
   });
   it('URL-only deal/e-bike and categories filtered; sales figures ok', () => {
     expect(
-      classifyTopicText({
+      classifyEditorial({
         title: 'A great ride',
         canonicalUrl: 'https://ign.com/deals/best-e-bike-deal',
-      }).kind,
-    ).toBe('off_topic_discount');
-    expect(classifyTopicText({ title: 'New thing', categories: ['Deals'] }).kind).toBe(
-      'off_topic_discount',
-    );
-    expect(classifyTopicText({ title: 'Season finale', categories: ['TV'] }).kind).toBe(
-      'off_topic_entertainment',
-    );
+      }).lane,
+    ).toBe('reject');
+    expect(classifyEditorial({ title: 'New thing', categories: ['Deals'] }).lane).toBe('reject');
+    expect(classifyEditorial({ title: 'Season finale', categories: ['TV'] }).lane).toBe('reject');
     expect(
-      classifyTopicText({
+      classifyEditorial({
         title: 'Game sales hit 5 million',
         canonicalUrl: 'https://e.com/news/game-sales-record',
         categories: ['Games'],
-      }).kind,
-    ).toBe('ok');
+      }).lane,
+    ).toBe('industry');
   });
-  it('IGN screen leakage rejected without losing game subjects', () => {
+  it('IGN interesting screen lane without losing game subjects', () => {
     const ign = (title: string, slug: string, excerpt = '') =>
-      classifyTopicText({ title, excerpt, canonicalUrl: `https://www.ign.com/articles/${slug}` })
-        .kind;
+      classifyEditorial({ title, excerpt, canonicalUrl: `https://www.ign.com/articles/${slug}` })
+        .lane;
     // Live 2026-12-12 shapes: no categories, no URL section.
     expect(
       ign(
         'Avengers: Doomsday Fans Stunned After Marvel Actually Uses MF DOOM Song in Official Teaser',
         'avengers-doomsday-fans-stunned-after-marvel-actually-uses-mf-doom-song-in-official-teaser',
-        'Marvel has released a new Avengers: Doomsday teaser.',
+        'Marvel has released a new Avengers: Doomsday teaser with the cast and release date.',
       ),
-    ).toBe('off_topic_entertainment');
-    expect(ign('Bad Day Review', 'bad-day-review-netflix-cameron-diaz')).toBe(
-      'off_topic_entertainment',
-    );
+    ).toBe('geek_culture');
+    expect(ign('Bad Day Review', 'bad-day-review-netflix-cameron-diaz')).toBe('reject');
     expect(
-      ign('Invincible Season 5 Images Show First Look Before 2027 Premiere', 'invincible-season-5'),
-    ).toBe('off_topic_entertainment');
-    expect(ign('Sonic Movie Trailer Reveals a New Villain', 'sonic-movie-trailer')).toBe(
-      'off_topic_entertainment',
-    );
+      ign(
+        'Invincible Season 5 Images Show First Look Before 2027 Premiere',
+        'invincible-season-5',
+        'The animated series returns with a new arc, returning cast and a confirmed premiere window.',
+      ),
+    ).toBe('geek_culture');
+    expect(
+      ign(
+        'Sonic Movie Trailer Reveals a New Villain',
+        'sonic-movie-trailer',
+        'Paramount released the trailer, confirmed the release date and showed the returning cast.',
+      ),
+    ).toBe('geek_culture');
     expect(
       ign(
         'Get a 36V Adult Electric Bike for $212 Shipped',
         '5th-wheel-electric-bike-deal-december-2026',
       ),
-    ).toBe('off_topic_discount');
-    expect(ign('Professor Layton Review So Far', 'professor-layton-review')).toBe('ok');
-    expect(ign('Game Sales Hit 5 Million', 'game-sales-record')).toBe('ok');
-    expect(ign('Injustice 3 Trailer: Every Hero in the DC Game', 'injustice-3-trailer')).toBe('ok');
+    ).toBe('reject');
+    expect(ign('Professor Layton Review So Far', 'professor-layton-review')).toBe('core_gaming');
+    expect(ign('Game Sales Hit 5 Million', 'game-sales-record')).toBe('industry');
+    expect(ign('Injustice 3 Trailer: Every Hero in the DC Game', 'injustice-3-trailer')).toBe(
+      'core_gaming',
+    );
     expect(
       ign('Fallout Game Update Adds Armor From the TV Series', 'fallout-game-update-tv-series'),
-    ).toBe('ok');
+    ).toBe('core_gaming');
     expect(
       ign(
         'Lady Gaga Films Her Witcher 4 Debut in Behind-the-Scenes Video',
         'lady-gaga-witcher-4',
         'CD Projekt Red officially cast Lady Gaga in The Witcher 4.',
       ),
-    ).toBe('ok');
+    ).toBe('core_gaming');
   });
   it('image dedup size params only', () => {
     expect(

@@ -328,6 +328,7 @@ export async function resurrectDeadLetters(input: {
       canonicalUrl: row.canonical_url,
       categories: categoriesFromRawJson(row.raw_json),
     })),
+    nowMs: input.nowMs,
   });
   report.droppedDeal = funnel.droppedDeal;
   report.droppedEntertainment = funnel.droppedEntertainment;
@@ -349,6 +350,8 @@ export async function resurrectDeadLetters(input: {
       sourceId: c.sourceId,
       trustTier: c.trustTier,
       publishedAtMs: c.publishedAtMs,
+      lane: c.editorial?.lane,
+      score: c.editorial?.score,
     })),
     limit: take,
   });

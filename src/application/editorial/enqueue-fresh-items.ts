@@ -109,6 +109,7 @@ export async function enqueueFreshSourceItems(input: {
       canonicalUrl: item.canonical_url,
       categories: categoriesFromRawJson(item.raw_json),
     })),
+    nowMs: input.nowMs,
   });
   let enqueued = 0;
   let alreadyQueued = 0;
@@ -130,6 +131,8 @@ export async function enqueueFreshSourceItems(input: {
       sourceId: c.sourceId,
       trustTier: c.trustTier,
       publishedAtMs: c.publishedAtMs,
+      lane: c.editorial?.lane,
+      score: c.editorial?.score,
     })),
     limit: passLimit,
   });

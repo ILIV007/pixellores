@@ -21,7 +21,7 @@ import type { DbExecutor } from '../../adapters/db/db-executor';
 import { findEditorialSourceItem } from '../../adapters/db/editorial-store';
 import type { JobsEngine, CreateDurableJobResult } from '../jobs/engine';
 import { editorialPrepareDraftIdempotencyKey } from '../../domain/editorial/identity';
-import { categoriesFromRawJson, classifyTopicText } from '../../domain/publishing/topic-filter';
+import { categoriesFromRawJson, classifyEditorial } from '../../domain/publishing/topic-filter';
 
 export interface EnqueueEditorialPrepareDraftInput {
   readonly engine: JobsEngine;
@@ -58,16 +58,16 @@ export async function enqueueEditorialPrepareDraft(
   // intake with a named reason, zero AI tokens spent. The classifier
   // reads the item's own stored title + body excerpt only; the drain
   // marks such items terminally `rejected` (no job, no retry).
-  const topic = classifyTopicText({
+  const topic = classifyEditorial({
     title: item.title,
     excerpt: item.body_excerpt ?? undefined,
     canonicalUrl: item.canonical_url,
     categories: categoriesFromRawJson(item.raw_json),
   });
-  if (topic.kind === 'off_topic_discount') {
+  if (topic.lane === 'reject' && topic.commerce) {
     return { kind: 'rejected', reason: 'off_topic_discount' };
   }
-  if (topic.kind === 'off_topic_entertainment') {
+  if (topic.lane === 'reject') {
     return { kind: 'rejected', reason: 'off_topic_entertainment' };
   }
   const idempotencyKey = await editorialPrepareDraftIdempotencyKey(item.id, item.content_hash);
