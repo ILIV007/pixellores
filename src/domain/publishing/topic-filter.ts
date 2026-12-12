@@ -104,13 +104,14 @@ export function classifyTopicText(input: {
   readonly categories?: readonly string[];
 }): TopicClassification {
   // Phase 68: URL slug + feed categories — post 54's deal wording lived only in URL.
-  const slug = (() => {
+  const url = (() => {
     try {
-      return decodeURIComponent(new URL(input.canonicalUrl ?? '').pathname);
+      return new URL(input.canonicalUrl ?? '');
     } catch {
-      return '';
+      return null;
     }
-  })().replace(/[-_/]+/g, ' ');
+  })();
+  const slug = (url ? decodeURIComponent(url.pathname) : '').replace(/[-_/]+/g, ' ');
   const cats = (input.categories ?? []).map((c) => c.toLowerCase().trim());
   if (cats.some((c) => /^(deals?|commerce|shopping|discounts?|affiliate)$/.test(c)))
     return { kind: 'off_topic_discount', matched: 'category_deal' };
@@ -133,6 +134,28 @@ export function classifyTopicText(input: {
     if (pattern.test(joined)) {
       return { kind: 'off_topic_discount', matched: pattern.key };
     }
+  }
+  // IGN's games feed mixes entertainment in, with no categories and every
+  // article under /articles. shortcut: bounded screen-subject signals in
+  // the title/slug/lead, rescued by an explicit gaming subject; upgrade if
+  // IGN ever exposes a section/category. Ambiguous screen items can leak.
+  if (url && /(^|\.)ign\.com$/i.test(url.hostname)) {
+    const subject = `${title}\n${slug}`;
+    const lead = `${subject}\n${(input.excerpt ?? '').slice(0, 600)}`;
+    const gaming =
+      /\b(games?|gaming|gameplay|dlc|patch|expansion|ps[45]|playstation|xbox|nintendo|switch|steam|players?|rpg|arpg|fps|mmo|esports?)\b/i.test(
+        subject,
+      );
+    const screen =
+      /\b(movie|film|tv series|television series|limited series|screenplay|box office|red carpet|netflix|prime video|hulu|hbo|peacock)\b|disney\+|paramount\+|apple tv\+/i.test(
+        lead,
+      ) ||
+      (/\bseason \d+\b/i.test(lead) && /\b(premiere|episodes?|finale)\b/i.test(lead)) ||
+      (/\b(marvel|dc|star wars)\b/i.test(lead) &&
+        /\b(teaser|trailer|premiere|cast|casting|director)\b/i.test(lead)) ||
+      (/\b(actor|actress)\b/i.test(lead) &&
+        /\b(cast|casting|premiere|role|starring|series)\b/i.test(lead));
+    if (screen && !gaming) return { kind: 'off_topic_entertainment', matched: 'ign_screen' };
   }
   for (const pattern of ENTERTAINMENT_PATTERNS) {
     if (pattern.test(joined)) {

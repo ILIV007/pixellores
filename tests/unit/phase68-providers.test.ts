@@ -64,6 +64,47 @@ describe('phase68 providers', () => {
       }).kind,
     ).toBe('ok');
   });
+  it('IGN screen leakage rejected without losing game subjects', () => {
+    const ign = (title: string, slug: string, excerpt = '') =>
+      classifyTopicText({ title, excerpt, canonicalUrl: `https://www.ign.com/articles/${slug}` })
+        .kind;
+    // Live 2026-12-12 shapes: no categories, no URL section.
+    expect(
+      ign(
+        'Avengers: Doomsday Fans Stunned After Marvel Actually Uses MF DOOM Song in Official Teaser',
+        'avengers-doomsday-fans-stunned-after-marvel-actually-uses-mf-doom-song-in-official-teaser',
+        'Marvel has released a new Avengers: Doomsday teaser.',
+      ),
+    ).toBe('off_topic_entertainment');
+    expect(ign('Bad Day Review', 'bad-day-review-netflix-cameron-diaz')).toBe(
+      'off_topic_entertainment',
+    );
+    expect(
+      ign('Invincible Season 5 Images Show First Look Before 2027 Premiere', 'invincible-season-5'),
+    ).toBe('off_topic_entertainment');
+    expect(ign('Sonic Movie Trailer Reveals a New Villain', 'sonic-movie-trailer')).toBe(
+      'off_topic_entertainment',
+    );
+    expect(
+      ign(
+        'Get a 36V Adult Electric Bike for $212 Shipped',
+        '5th-wheel-electric-bike-deal-december-2026',
+      ),
+    ).toBe('off_topic_discount');
+    expect(ign('Professor Layton Review So Far', 'professor-layton-review')).toBe('ok');
+    expect(ign('Game Sales Hit 5 Million', 'game-sales-record')).toBe('ok');
+    expect(ign('Injustice 3 Trailer: Every Hero in the DC Game', 'injustice-3-trailer')).toBe('ok');
+    expect(
+      ign('Fallout Game Update Adds Armor From the TV Series', 'fallout-game-update-tv-series'),
+    ).toBe('ok');
+    expect(
+      ign(
+        'Lady Gaga Films Her Witcher 4 Debut in Behind-the-Scenes Video',
+        'lady-gaga-witcher-4',
+        'CD Projekt Red officially cast Lady Gaga in The Witcher 4.',
+      ),
+    ).toBe('ok');
+  });
   it('image dedup size params only', () => {
     expect(
       dedupeImageUrls([
