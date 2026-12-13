@@ -7,7 +7,7 @@ import {
 
 /**
  * ADR-0088 §2 stage 3 — deterministic top-selection. Pure, offline:
- * tier first, oldest first inside a tier, per-source cap, deterministic
+ * tier first, freshest first inside a tier (ADR-0100), per-source cap, deterministic
  * ties. The same candidate set always selects the same items.
  */
 
@@ -32,7 +32,7 @@ describe('top-selection (ADR-0088)', () => {
     expect(selected.map((c) => c.id)).toEqual(['high']);
   });
 
-  it('ranks oldest first inside a tier (closest to expiry first)', () => {
+  it('ranks freshest first inside a tier (ADR-0100)', () => {
     const selected = selectTopCandidates({
       candidates: [
         candidate({ id: 'new', trustTier: 86, publishedAtMs: 900 }),
@@ -40,7 +40,7 @@ describe('top-selection (ADR-0088)', () => {
       ],
       limit: 1,
     });
-    expect(selected.map((c) => c.id)).toEqual(['old']);
+    expect(selected.map((c) => c.id)).toEqual(['new']);
   });
 
   it('caps each source per pass (a mix, never one flood)', () => {
@@ -53,7 +53,7 @@ describe('top-selection (ADR-0088)', () => {
       ],
       limit: 10,
     });
-    expect(selected.map((c) => c.id)).toEqual(['b1', 'a1', 'a2']);
+    expect(selected.map((c) => c.id)).toEqual(['b1', 'a3', 'a2']);
     expect(SELECTION_PER_SOURCE_CAP).toBe(2);
   });
 
@@ -66,7 +66,7 @@ describe('top-selection (ADR-0088)', () => {
       ],
       limit: 2,
     });
-    expect(selected.map((c) => c.id)).toEqual(['a', 'b']);
+    expect(selected.map((c) => c.id)).toEqual(['c', 'b']);
   });
 
   it('selects nothing at limit 0 (the caller skips the pass)', () => {

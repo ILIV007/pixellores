@@ -232,6 +232,8 @@ export type AiCallOutcome =
 export interface AiReportedUsage {
   readonly inputTokens?: number;
   readonly outputTokens?: number;
+  /** Workers AI only: provider-reported neurons (ADR-0100 settlement). */
+  readonly neurons?: number;
 }
 
 /**

@@ -101,7 +101,7 @@ describe('intake funnel (ADR-0088)', () => {
       ],
     });
     expect(result.dedupedNearDup).toBe(1);
-    expect(result.kept.map((r) => r.key)).toEqual(['a']);
+    expect(result.kept.map((r) => r.key)).toEqual(['b']); // ADR-0100 freshest wins
   });
 
   it('keeps distinct stories and reports an untruncated entity lookup', async () => {

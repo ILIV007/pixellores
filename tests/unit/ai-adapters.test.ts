@@ -384,7 +384,7 @@ describe('Workers AI adapter — binding boundary', () => {
       kind: 'ok',
       rawText:
         '{"headlineFa":"تیتر خبر","summaryFa":"خلاصهٔ خبر.","claims":[{"text":"ادعای اول","evidenceIds":["src-1:item-42"]}]}',
-      usage: { inputTokens: 120, outputTokens: 375 },
+      usage: { inputTokens: 120, outputTokens: 375, neurons: 10.77 }, // ADR-0100
     });
     // reasoning_content is never mistaken for the answer.
     expect(JSON.stringify(outcome)).not.toContain('thinking');

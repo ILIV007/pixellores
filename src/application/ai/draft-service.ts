@@ -96,6 +96,7 @@ import {
   classifyAiBudgetDenial,
   effectiveAutonomousCap,
   noteBudgetPressureWarning,
+  settleAutonomousAiNeurons,
 } from './ai-budget-pressure';
 import {
   AI_BOUNDS,
@@ -426,6 +427,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
       // invocation. The D1 batch is NOT cancellable — a charge that lands
       // after the deadline race stays recorded (conservative, no refund).
       let bucketDate: string;
+      let neuronEstimate = 0;
       try {
         // The remaining wall time is measured BEFORE the wait starts so a
         // mid-wait clock jump cannot retroactively decide an in-flight
@@ -482,6 +484,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
           continue;
         }
         bucketDate = authorization.bucketDate;
+        neuronEstimate = authorization.neuronEstimate;
         // ai-policy-v2.3: best-effort early pressure warning on the
         // granted charge (visibility only — never changes the outcome,
         // never fails the run).
@@ -593,6 +596,21 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
           break;
         }
         case 'ok': {
+          // ADR-0100: settle neurons to actual use (also on invalid
+          // output — the provider reported what it burned).
+          await awaitWithDeadline(
+            settleAutonomousAiNeurons(deps.executor, {
+              provider: candidate.provider,
+              modelId: candidate.modelId,
+              bucketDate,
+              neuronEstimate,
+              usage: callOutcome.usage,
+              nowMs: deps.clock.now(),
+            }),
+            deadlineAtMs,
+            deps.clock.now(),
+            { scheduleTimeout: deps.deadlineScheduler },
+          );
           const parsed = parseAiSemanticDraftJson(callOutcome.rawText);
           if (!parsed.ok) {
             // The provider answered but its output failed validation: the

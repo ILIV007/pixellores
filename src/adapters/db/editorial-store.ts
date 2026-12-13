@@ -106,10 +106,10 @@ export async function findEditorialSource(
 
 /**
  * Slice 9 — the fresh-item scan for the ingestion→editorial drain (Link 2).
- * The bounded, oldest-first read of items the poll handler committed as
- * `new` and no drain has claimed yet. Oldest-first is the fair queue
- * discipline (a fresh item is never starved behind a newer flood) and
- * matches the pipeline's first-seen order. The drain marks each item it
+ * The bounded, freshest-first read (ADR-0100) of items the poll handler committed as
+ * `new` and no drain has claimed yet. Freshest-first per source
+ * (ADR-0100: oldest-first drafted 48h-edge items that went stale
+ * before publishing); fairness is the 4/source bound + round-robin. The drain marks each item it
  * enqueues as `queued` (below), so a later tick never re-enqueues it;
  * the prepare-draft handler's own commit flips it to `processed`.
  */
@@ -146,7 +146,7 @@ export async function listFreshSourceItems(
                    si.published_at AS published_at_ms, si.fetched_at, s.config_json,
                    si.canonical_url, si.raw_json,
                    ROW_NUMBER() OVER (PARTITION BY si.source_id
-                     ORDER BY si.published_at ASC, si.fetched_at ASC, si.id ASC) AS rn
+                     ORDER BY si.published_at DESC, si.fetched_at DESC, si.id ASC) AS rn
               FROM source_items si JOIN sources s ON s.id = si.source_id
              WHERE si.processing_status = 'new' AND si.published_at >= ?
                AND s.approval_policy NOT IN ('signal_only','never_publish'))
@@ -157,7 +157,7 @@ export async function listFreshSourceItems(
                      AND ma.rights_status <> 'blocked') THEN 1 ELSE 0 END AS has_photo,
                  config_json, canonical_url, raw_json
             FROM ranked WHERE rn <= 4
-           ORDER BY published_at_ms ASC, fetched_at ASC, id ASC LIMIT ?`,
+           ORDER BY published_at_ms DESC, fetched_at DESC, id ASC LIMIT ?`,
     params: [input.freshAfterMs, limit],
   });
   return rows.rows;

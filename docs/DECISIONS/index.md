@@ -133,3 +133,5 @@ ADR is written only when a decision is actually made.
 - [ADR-0098 — Resource budget + owner-window timing (Phase 68: migration 0017 indexes, skip unlimited counts, neuron ceiling <50%, one 07:00-02:00 window superseding the twp1 gate, backlog pacing, stratified slots, round-robin selection, provider RSS body/images/categories/URL filters, fresh bounded drain, signal-only enforcement, Exa threshold; app 1.64.0 schema 17, not deployed — migration before merge)](adr-0098-resource-timing.md)
 
 - [ADR-0099 — Editorial lanes replace binary topic filtering (Phase 68 owner correction: core gaming, industry, bounded interesting geek culture, reject; real-signal score, gaming-first per-pass mix, no new AI/query; trailer video still Phase 69)](adr-0099-editorial-lanes.md)
+
+- [ADR-0100 — Low-output fix (Phase 69: freshest-first, freshness gate before Exa/AI, neuron settlement to reported use, 07:00 budget resume, RSS og:image seen-cache; app 1.65.0 schema 17)](adr-0100-low-output-freshness-neuron-settlement.md)

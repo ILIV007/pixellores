@@ -2238,3 +2238,9 @@ design; see the Phase 1B section above.)_
       invalidation + typed failures + flag-off/group noop) — all over the
       REAL webhook/D1/Bot API client with ids and tokens taken ONLY from
       real bot replies; `test:db` and `npm run check` re-run green.
+
+## Phase 69 — low-output/resource fix (ADR-0100, app 1.65.0)
+
+- [x] Freshest-first selection, freshness gate before Exa/AI, neuron
+      settlement to reported use, 07:00 budget resume, RSS og:image
+      seen-cache. No migration. Trailer/media phase remains next.

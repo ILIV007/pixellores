@@ -53,6 +53,7 @@ import type { WorkerEnv } from '../../src/shared/types/env';
 const NOW = 1_760_000_000_000;
 
 let harnessJobIdCounter = 0;
+let harnessNow = NOW; // ADR-0100: items seed fresh on the harness day
 
 interface RelationScriptInput {
   readonly pairId: string;
@@ -134,7 +135,8 @@ function createHarness(input?: {
   // fixtures — a test's charge isolation comes from its own day bucket,
   // never from a raised cap and never from another test's leftovers.
   const harnessDayOffsetMs = (harnessJobIdCounter += 1) * 86_400_000;
-  const clock = fixedClock(NOW + harnessDayOffsetMs);
+  harnessNow = NOW + harnessDayOffsetMs;
+  const clock = fixedClock(harnessNow);
   // R1.17.2 (A2) harness extension: the logger wrapper can inject an
   // infrastructure failure in the relation task's OWN result path (the
   // attempt-record observability call) — the same fault class as
@@ -504,8 +506,8 @@ async function seedItem(
       input.url === undefined ? `https://example.com/${input.id}` : input.url,
       input.title,
       input.body ?? null,
-      NOW,
-      NOW,
+      harnessNow,
+      harnessNow,
       contentHash,
     ],
   });
@@ -1310,6 +1312,7 @@ describe('R1.17.1 G1 — the global AI kill switch gates the relation task', () 
   });
 
   it('global AI OFF × relation ON ⇒ the production wiring itself never reaches the provider or the budget (real engine-env resolution, native-binding stub)', async () => {
+    harnessNow = Date.now(); // ADR-0100: system-clock wiring needs a fresh item
     // The base candidate through the REAL resolved wiring (global ON).
     const stubOn = createWiringStub();
     const baseResolution = resolveWiring({ ai: 'true', relation: 'true', stub: stubOn });
@@ -1360,6 +1363,7 @@ describe('R1.17.1 G1 — the global AI kill switch gates the relation task', () 
   });
 
   it('global ON × relation OFF ⇒ the production wiring commits with the honest disabled ledger and zero relation calls', async () => {
+    harnessNow = Date.now(); // ADR-0100: system-clock wiring needs a fresh item
     const stub = createWiringStub();
     const resolution = resolveWiring({ ai: 'true', relation: 'false', stub });
     expect(resolution.kind).toBe('ready');
@@ -1401,6 +1405,7 @@ describe('R1.17.1 G1 — the global AI kill switch gates the relation task', () 
   });
 
   it('relation ON with the binding ABSENT ⇒ typed no_free_path deferral, zero calls, zero charges (production wiring)', async () => {
+    harnessNow = Date.now(); // ADR-0100: system-clock wiring needs a fresh item
     const stub = createWiringStub();
     const resolution = resolveWiring({ ai: 'true', relation: 'true', stub, withBinding: false });
     expect(resolution.kind).toBe('ready');

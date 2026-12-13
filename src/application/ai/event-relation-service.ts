@@ -57,6 +57,7 @@ import {
   classifyAiBudgetDenial,
   effectiveAutonomousCap,
   noteBudgetPressureWarning,
+  settleAutonomousAiNeurons,
 } from './ai-budget-pressure';
 import { AI_DAILY_REQUEST_ATTEMPT_CAPS, defaultProviderEligibility } from '../../domain/ai/policy';
 import {
@@ -447,6 +448,7 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
 
       // ---- Durable authorization BEFORE the attempt (no grant, no call).
       let bucketDate: string;
+      let neuronEstimate = 0;
       try {
         const authWaitStartedAtMs = deps.clock.now();
         const authorizationWait = await awaitWithDeadline(
@@ -485,6 +487,7 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
           return deferred(denialKind === 'hard' ? 'budget_denied' : 'budget_pressure');
         }
         bucketDate = authorization.bucketDate;
+        neuronEstimate = authorization.neuronEstimate;
         // ai-policy-v2.3: best-effort early pressure warning on the
         // granted charge (visibility only — never changes the outcome).
         await noteBudgetPressureWarning(deps.executor, deps.logger, {
@@ -558,6 +561,21 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
           return deferred('step_deadline');
         }
         case 'ok': {
+          // ADR-0100: settle neurons to actual use (also on invalid
+          // output — the provider reported what it burned).
+          await awaitWithDeadline(
+            settleAutonomousAiNeurons(deps.executor, {
+              provider: candidate.provider,
+              modelId: candidate.modelId,
+              bucketDate,
+              neuronEstimate,
+              usage: callOutcome.usage,
+              nowMs: deps.clock.now(),
+            }),
+            context.deadlineAtMs,
+            deps.clock.now(),
+            { scheduleTimeout: deps.deadlineScheduler },
+          );
           const parsed = parseEventRelationDecisionJson(callOutcome.rawText, {
             expectedPairId: pair.pairId,
             sideAEvidenceId: pair.sideA.evidenceId,

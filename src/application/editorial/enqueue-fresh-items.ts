@@ -6,7 +6,7 @@
  * created was programmatic (the integration suite and the demo runner):
  * the poll handler committed items and stopped, so ingested items sat in
  * `source_items` forever. This drain is the production trigger: each
- * bounded cron pass claims the oldest still-`new` items and enqueues one
+ * bounded cron pass claims the freshest still-`new` items and enqueues one
  * prepare-draft job per item through the EXISTING
  * `enqueueEditorialPrepareDraft` boundary (the deterministic
  * (sourceItemId, snapshotHash) job key — a re-enqueue resolves the SAME
@@ -17,8 +17,9 @@
  *    queue consumer's own max batch size); the next tick picks up the
  *    rest. A flood of fresh items can never create an unbounded job
  *    burst in one pass.
- *  - OLDEST FIRST: `listFreshSourceItems` orders by published_at, so a
- *    fresh item is never starved behind a newer flood.
+ *  - FRESHEST FIRST (ADR-0100): `listFreshSourceItems` orders by
+ *    published_at DESC per source; oldest-first spent Dec 13's neuron
+ *    budget on 48h-edge items the bridge then retired as stale.
  *  - CLAIM AFTER ENQUEUE: an item flips `new` → `queued` only after its
  *    job exists (or already existed — the idempotent `existing`
  *    outcome). A crash between the enqueue and the flip is absorbed by
@@ -45,7 +46,7 @@ import type { JobsEngine } from '../jobs/engine';
 import { enqueueEditorialPrepareDraft } from './enqueue-prepare-draft';
 import { applyIntakeFunnel } from './intake-funnel';
 import { selectTopCandidates } from '../../domain/editorial/selection';
-import { FRESHNESS_MAX_AGE_MS } from '../../domain/publishing/draft-freshness';
+import { DRAFT_MAX_AGE_MS } from '../../domain/publishing/draft-freshness';
 import { categoriesFromRawJson } from '../../domain/publishing/topic-filter';
 import type { Logger } from '../../observability/logger';
 
@@ -87,7 +88,7 @@ export async function enqueueFreshSourceItems(input: {
   const passLimit = input.limit ?? FRESH_ITEMS_DRAIN_LIMIT;
   const fresh = await listFreshSourceItems(input.executor, {
     limit: FRESH_ITEMS_DRAIN_OVERSCAN,
-    freshAfterMs: (input.nowMs ?? Date.now()) - FRESHNESS_MAX_AGE_MS,
+    freshAfterMs: (input.nowMs ?? Date.now()) - DRAFT_MAX_AGE_MS,
   });
   // Stages 1–3 — the shared deterministic intake funnel. Stage-1 drops
   // (deal + entertainment) are terminally rejected below (zero AI);

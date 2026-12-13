@@ -892,7 +892,9 @@ describe('AI draft service — bounded usage recording (round 1.10.6.1, section 
     expect(cfPort.calls).toHaveLength(1);
     expect(scheduler.pendingCount()).toBe(1);
 
-    scheduler.fireAll();
+    scheduler.fireAll(); // ADR-0100 settlement write times out
+    await flushMicrotasks();
+    scheduler.fireAll(); // usage write times out (fake clock never advances)
     const outcome = await pending;
 
     expect(outcome.kind).toBe('draft');
@@ -924,6 +926,8 @@ describe('AI draft service — bounded usage recording (round 1.10.6.1, section 
     const service = buildServiceWith(executor, scheduler);
 
     const pending = service.generateNewsDraft(VALID_REQUEST);
+    await flushMicrotasks();
+    scheduler.fireAll();
     await flushMicrotasks();
     scheduler.fireAll();
     const outcome = await pending;

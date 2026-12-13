@@ -78,7 +78,7 @@ import {
   parseDraftDocumentForRewrite,
 } from '../../domain/editorial/mapper';
 import { aiRunIdForRewriteAttempt } from '../../domain/editorial/identity';
-import { msUntilNextTehranMidnight } from '../../shared/time/tehran-day';
+import { msUntilNextBudgetResume } from '../../shared/time/tehran-day';
 import { sha256Hex } from '../../shared/ids/idempotency-key';
 import type { Logger } from '../../observability/logger';
 
@@ -449,7 +449,7 @@ export function createEditorialRewriteDraftHandler(
       return {
         kind: 'retry',
         reasonCode: 'job_budget_parked',
-        retryAfterMs: msUntilNextTehranMidnight(rewriteFinishedAtMs),
+        retryAfterMs: msUntilNextBudgetResume(rewriteFinishedAtMs),
       };
     }
 

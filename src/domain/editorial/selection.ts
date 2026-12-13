@@ -9,9 +9,8 @@
  *
  *   1. trust_tier DESC — the best sources first (official blogs and
  *      top-tier press before aggregators);
- *   2. published_at ASC — oldest first INSIDE a tier (closest to the
- *      48h expiry first, so a good item is never starved behind a newer
- *      flood of the same tier);
+ *   2. published_at DESC — freshest first INSIDE a tier (ADR-0100:
+ *      oldest-first burned the AI budget on 48h-edge items);
  *   3. id ASC — the deterministic tie-break.
  *
  * A per-source cap (default 2) keeps one source's flood from taking the
@@ -27,7 +26,7 @@ export interface SelectionCandidate {
   readonly sourceId: string;
   /** The source's trust tier (higher = better). */
   readonly trustTier: number;
-  /** Publication instant, epoch ms (older = closer to expiry). */
+  /** Publication instant, epoch ms (newer ranks first). */
   readonly publishedAtMs: number;
   readonly lane?: string;
   readonly score?: number;
@@ -39,7 +38,7 @@ export const SELECTION_PER_SOURCE_CAP = 2;
 /**
  * The ranking comparator (ADR-0088 §2 stage 3), shared by the selection
  * and by the funnel's dedup step (same "keep the better one" order):
- * trust_tier DESC, published_at ASC (oldest = closest to expiry),
+ * trust_tier DESC, published_at DESC (freshest first),
  * id ASC (deterministic tie-break).
  */
 export function compareSelectionRank(
@@ -50,7 +49,7 @@ export function compareSelectionRank(
     return b.trustTier - a.trustTier;
   }
   if (a.publishedAtMs !== b.publishedAtMs) {
-    return a.publishedAtMs - b.publishedAtMs;
+    return b.publishedAtMs - a.publishedAtMs;
   }
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
@@ -72,7 +71,7 @@ export function selectTopCandidates<T extends SelectionCandidate>(input: {
   const perSourceCap = Math.max(1, Math.floor(input.perSourceCap ?? SELECTION_PER_SOURCE_CAP));
   const byScore = (a: T, b: T) => (b.score ?? 0) - (a.score ?? 0) || compareSelectionRank(a, b);
   const roundRobin = (pool: readonly T[], take: number, scoreFirst = false): T[] => {
-    // Gaming keeps ADR-0088 trust/oldest-first; score orders only geek slots.
+    // Gaming: trust/freshest-first; score orders only geek slots.
     const ranked = [...pool].sort(scoreFirst ? byScore : compareSelectionRank);
     const out: T[] = [];
     for (let round = 0; round < perSourceCap && out.length < take; round += 1) {

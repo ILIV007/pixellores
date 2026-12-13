@@ -121,7 +121,7 @@ export function classifyBindingError(error: unknown): AiCallOutcome {
  * Anything else is uninterpretable at this boundary. Usage is reported
  * ONLY when actually present (never invented); the chat.completion
  * `usage` object carries the same `prompt_tokens` / `completion_tokens`
- * fields (plus provider extras such as `neurons`, which are ignored).
+ * fields plus `neurons` (ADR-0100 settlement).
  */
 export function interpretRunResult(result: unknown): AiCallOutcome {
   if (typeof result === 'string') {
@@ -173,7 +173,7 @@ function readChatCompletionContent(choices: unknown): string | undefined {
 
 function readUsageRecord(
   value: unknown,
-): { inputTokens?: number; outputTokens?: number } | undefined {
+): { inputTokens?: number; outputTokens?: number; neurons?: number } | undefined {
   if (value === null || typeof value !== 'object') {
     return undefined;
   }
@@ -182,10 +182,16 @@ function readUsageRecord(
     typeof record['prompt_tokens'] === 'number' ? record['prompt_tokens'] : undefined;
   const outputTokens =
     typeof record['completion_tokens'] === 'number' ? record['completion_tokens'] : undefined;
-  if (inputTokens === undefined && outputTokens === undefined) {
+  const neurons =
+    typeof record['neurons'] === 'number' &&
+    Number.isFinite(record['neurons']) &&
+    record['neurons'] >= 0
+      ? record['neurons']
+      : undefined;
+  if (inputTokens === undefined && outputTokens === undefined && neurons === undefined) {
     return undefined;
   }
-  return { inputTokens, outputTokens };
+  return { inputTokens, outputTokens, neurons };
 }
 
 /** Factory for the production port (binding comes from the runtime env). */

@@ -116,6 +116,9 @@ export const JOB_ERROR_CODES = [
   'editorial_source_missing',
   'editorial_snapshot_mismatch',
   'editorial_input_invalid',
+  // ADR-0100 — source undated or inside the pipeline margin of the 48h
+  // gate at draft time: terminal, zero Exa/AI spend.
+  'editorial_stale_source',
   'editorial_ai_refused',
   // R1.11.1 (Posidon correctness review): the stored source snapshot
   // changed BETWEEN the handler's identity-checked read and the atomic
