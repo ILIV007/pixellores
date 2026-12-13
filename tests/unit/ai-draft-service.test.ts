@@ -225,7 +225,7 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
       expect(outcome.usage[0]).toMatchObject({
         provider: 'workers-ai',
         modelId: '@cf/meta/llama-3.1-8b-instruct-fast',
-        promptVersion: 'pixel-news-draft-v6',
+        promptVersion: 'pixel-news-draft-v7',
         inputTokens: 120,
         outputTokens: 64,
       });
@@ -407,16 +407,21 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
       summaryFa: 'خلاصه',
       claims: [{ text: 'ادعا', evidenceIds: ['ev-999'] }],
     });
-    cfPort.setOutcomes([{ kind: 'ok', rawText: forged }, { kind: 'transient' }]);
+    cfPort.setOutcomes([
+      { kind: 'ok', rawText: forged },
+      { kind: 'transient' },
+      { kind: 'transient' },
+    ]);
     const outcome = await buildService().generateNewsDraft(VALID_REQUEST);
-    // The forged output is a rejected attempt; the CF alternate is then
-    // tried (transient); with the Gemini operator gate OFF (the shipped
+    // Phase 76: the forged output gets ONE cheap primary repair, then the
+    // CF alternate; with the Gemini operator gate OFF (the shipped
     // default), the honest exhausted reason is provider_unavailable.
     expect(outcome).toMatchObject({ kind: 'deferred', reason: 'provider_unavailable' });
-    expect(cfPort.calls).toHaveLength(2);
+    expect(cfPort.calls).toHaveLength(3);
     if (outcome.kind === 'deferred') {
       expect(outcome.attempts.map((attempt) => attempt.outcome)).toEqual([
         'invalid_output',
+        'transient_failure',
         'transient_failure',
       ]);
     }

@@ -68,6 +68,14 @@ function eligibleDocument(
     summaryFa: LONG_SUMMARY,
     verdict: 'برداشت پایانی: خبر ارزش دنبال‌کردن دارد.',
     modelClaims: claimTexts.map((text) => ({ text, status: 'unverified' })),
+    // Phase 76 floor: stored evidence is a full article, not a stub.
+    sourceReport: {
+      sourceItemId: itemId,
+      excerptText:
+        excerptText.length >= 800
+          ? excerptText
+          : excerptText + ' Evidence detail about the release and the studio. '.repeat(20),
+    },
     factGuard: report,
     ...(rewrite === undefined ? {} : { rewrite }),
   });
@@ -655,5 +663,43 @@ describe('bridge gate-failure retirement + orphaned eval reconciliation (ADR-008
       lastOutcome: 'deferred',
       consecutiveFailures: 2,
     });
+  });
+});
+
+describe('Phase 76 — old thin ready draft', () => {
+  it('retires terminally on the first pass (479-char msg96 shape), never enqueued', async () => {
+    await seedReadyDraft({
+      storyId: 's-thin76',
+      draftId: 'd-thin76',
+      itemId: 'item-thin76',
+      articleUrl: 'https://www.videogameschronicle.com/news/xbox-update/',
+      publishedAtMs: NOW - 3_600_000,
+    });
+    const row = await executor.first<{ document_json: string }>({
+      sql: 'SELECT document_json FROM drafts WHERE id = ?',
+      params: ['d-thin76'],
+    });
+    const document = JSON.parse(row!.document_json) as Record<string, unknown>;
+    document['sourceReport'] = {
+      sourceItemId: 'item-thin76',
+      excerptText: ('Xbox shared an update. ' + 'detail '.repeat(100)).slice(0, 479),
+    };
+    await executor.run({
+      sql: 'UPDATE drafts SET document_json = ? WHERE id = ?',
+      params: [JSON.stringify(document), 'd-thin76'],
+    });
+    const bridged = await bridgeReadyDrafts({
+      executor,
+      destination: DESTINATION,
+      mode: 'auto',
+      nowMs: NOW,
+      logger: silentLogger(),
+    });
+    expect(bridged.kind).toBe('bridged');
+    if (bridged.kind !== 'bridged') return;
+    expect(bridged.retiredGate).toBe(1);
+    expect(bridged.enqueued).toBe(0);
+    expect(await readDraftStatus('d-thin76')).toBe('rejected');
+    expect((await readQualityRejections())[0]?.reason).toBe('thin_evidence');
   });
 });

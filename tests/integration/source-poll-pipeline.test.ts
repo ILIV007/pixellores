@@ -465,7 +465,7 @@ describe('full ingestion pipeline', () => {
       params: ['playstation_blog'],
     });
     expect(state?.consecutive_failures).toBe(1);
-    expect(state?.last_error).toBe('http_status_error');
+    expect(state?.last_error).toBe('http_status_error:network_error'); // Phase 76 detail
     expect(state?.last_success_at).toBeNull();
     // Backoff: interval(300s) × 2^1 ± 10% jitter → 480–600s after NOW.
     const delta = (state?.next_poll_at ?? 0) - h.clock.now();

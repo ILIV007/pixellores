@@ -100,6 +100,8 @@ async function insertDraft(
     headlineFa: options.headline ?? 'تیتر خبر گیمینگ',
     summaryFa: 'خلاصهٔ خبر برای خوانندهٔ فارسی‌زبان',
     modelClaims: [],
+    // Phase 76: auto rows carry full stored evidence, not a stub.
+    sourceReport: { excerptText: 'Evidence detail about the release and the studio. '.repeat(20) },
   };
   await executor.run({
     sql: `INSERT INTO drafts (id, story_id, status, language, layout, title, document_json,
@@ -1449,5 +1451,65 @@ describe('publishing-82 scheduler: photo-mandatory at send (ADR-0086 §5)', () =
     expect(transport.photoCalls[0]?.captionText).toContain('تیتر خبر گیمینگ');
     const row = await findPublicationById(executor, 'pub-photo-ok');
     expect(row?.status).toBe('published');
+  });
+});
+
+describe('Phase 76 — send-time auto content re-check', () => {
+  async function makeThin(draftId: string): Promise<void> {
+    const row = await executor.first<{ document_json: string }>({
+      sql: 'SELECT document_json FROM drafts WHERE id = ?',
+      params: [draftId],
+    });
+    const document = JSON.parse(row!.document_json) as Record<string, unknown>;
+    document['sourceReport'] = {
+      excerptText: ('PlayStation has named the composer. ' + 'detail '.repeat(100)).slice(0, 164),
+    };
+    await executor.run({
+      sql: 'UPDATE drafts SET document_json = ? WHERE id = ?',
+      params: [JSON.stringify(document), draftId],
+    });
+  }
+  it('an old thin auto_approved composer row dead-letters before send; a human row is unchanged', async () => {
+    await insertStory('s76-auto');
+    await insertDraft('d76-auto', 's76-auto', { status: 'auto_approved' });
+    await makeThin('d76-auto');
+    await enqueuePublication(executor, {
+      publicationId: 'pub76-auto',
+      draftId: 'd76-auto',
+      destination: DESTINATION,
+      priorityScore: 62,
+      approvalMode: 'auto',
+      nowMs: clock.now(),
+    });
+    await insertStory('s76-human');
+    await insertDraft('d76-human', 's76-human', { status: 'approved' });
+    await makeThin('d76-human');
+    await enqueuePublication(executor, {
+      publicationId: 'pub76-human',
+      draftId: 'd76-human',
+      destination: DESTINATION,
+      priorityScore: 62,
+      approvalMode: 'safe_auto',
+      nowMs: clock.now(),
+    });
+    let sends = 0;
+    const scheduler = buildScheduler(
+      makeTransport(() => {
+        sends += 1;
+        return 7600 + sends;
+      }),
+      true,
+    );
+    const report = await scheduler.scanDuePublications();
+    expect(report.details).toContainEqual(
+      expect.objectContaining({
+        publicationId: 'pub76-auto',
+        outcome: 'dead_lettered',
+        code: 'thin_evidence',
+      }),
+    );
+    expect((await findPublicationById(executor, 'pub76-auto'))?.status).toBe('dead_letter');
+    // Human approval is not re-judged by the auto gate.
+    expect((await findPublicationById(executor, 'pub76-human'))?.status).not.toBe('dead_letter');
   });
 });

@@ -380,7 +380,10 @@ describe('conservative mapping (ADR-0042 §2)', () => {
     const document = buildDraftDocument({
       sourceItemId: ITEM_ID,
       sourceName: 'منبع رسمی',
-      excerpt: { text: 'Sam Houser said: "A real quote."', truncated: false },
+      excerpt: {
+        text: 'Grand Theft Auto VI launch. Sam Houser said: "A real quote."',
+        truncated: false,
+      },
       semanticDraft: {
         headlineFa: 'تیتر مدل',
         summaryFa: 'خلاصه مدل',

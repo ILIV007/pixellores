@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
 import { fixedClock } from '../../src/shared/time/clock';
 import { createLogger } from '../../src/observability/logger';
@@ -256,7 +257,7 @@ async function seedItem(
       `ext-${input.id}`,
       input.url === undefined ? `https://example.com/${input.id}` : input.url,
       input.title,
-      input.body ?? null,
+      fullArticleBody(input.body, input.title),
       NOW,
       NOW,
       contentHash,
@@ -345,7 +346,7 @@ async function seedHistoricalStory(
       `ext-${input.itemId}`,
       `https://example.com/${input.itemId}`,
       input.title,
-      input.body ?? null,
+      fullArticleBody(input.body, input.title),
       NOW,
       NOW,
       contentHash,
@@ -377,7 +378,7 @@ async function seedHistoricalStory(
     // pure mappers the real fenced commit uses.
     const excerpt = buildTraceableExcerpt({
       title: input.title,
-      body_excerpt: input.body ?? null,
+      body_excerpt: fullArticleBody(input.body, input.title),
     });
     const evidenceGuard = buildEvidenceGuardReport({
       snapshot: { sourceItemId: input.itemId, contentHash },
@@ -447,7 +448,7 @@ async function seedHistoricalStory(
     const digest = await exactContentDigest(
       buildFullEvidenceText({
         title: input.title,
-        body_excerpt: input.body ?? null,
+        body_excerpt: fullArticleBody(input.body, input.title),
       }),
     );
     if (input.withGroupAnchor ?? false) {
@@ -1337,7 +1338,9 @@ describe('R1.15 — the group anchor at the SQL layer (concurrency primitive)', 
     ]);
 
     // The FIRST commit succeeds and plants the group anchor.
-    const digest = await exactContentDigest(buildFullEvidenceText({ title, body_excerpt: body }));
+    const digest = await exactContentDigest(
+      buildFullEvidenceText({ title, body_excerpt: fullArticleBody(body, title) }),
+    );
     const anchor = { kind: 'content_hash' as const, value: exactContentAnchorValue(digest) };
     const job1 = await claimedJobFor(harness, 'item-anchor-1');
     const first = await commitEditorialResult(harness.rawExecutor, {
@@ -1407,7 +1410,10 @@ describe('R1.15 — the group anchor at the SQL layer (concurrency primitive)', 
       await sha256Hex(`item-anchor-3\u001f${otherTitle}\u001f${otherBody}`),
     );
     const otherDigest = await exactContentDigest(
-      buildFullEvidenceText({ title: otherTitle, body_excerpt: otherBody }),
+      buildFullEvidenceText({
+        title: otherTitle,
+        body_excerpt: fullArticleBody(otherBody, otherTitle),
+      }),
     );
     const job3 = await claimedJobFor(harness, 'item-anchor-3');
     const third = await commitEditorialResult(harness.rawExecutor, {
@@ -1443,7 +1449,10 @@ describe('R1.15 — the group anchor at the SQL layer (concurrency primitive)', 
     expect(references).toHaveLength(1);
     expect(references[0]!.id).toBe('item-refcheck');
     expect(buildFullEvidenceText(references[0]!)).toBe(
-      buildFullEvidenceText({ title: 'تیتر وارسی مراجع', body_excerpt: 'بدنهٔ وارسی مراجع.' }),
+      buildFullEvidenceText({
+        title: 'تیتر وارسی مراجع',
+        body_excerpt: fullArticleBody('بدنهٔ وارسی مراجع.', 'تیتر وارسی مراجع'),
+      }),
     );
   });
 });
@@ -1476,7 +1485,12 @@ describe('Posidon R115 independent counterexamples', () => {
     const newHash = await sha256Hex('genuinely-new-snapshot');
     await h.rawExecutor.run({
       sql: "UPDATE source_items SET title=?, body_excerpt=?, content_hash=?, processing_status='new' WHERE id=?",
-      params: ['Completely changed title', 'Completely changed body', newHash, 'proof-b'],
+      params: [
+        'Completely changed title',
+        fullArticleBody('Completely changed body', 'Completely changed title'),
+        newHash,
+        'proof-b',
+      ],
     });
     const outcomes = await enqueueAndRun(h, 'proof-b');
     // eslint-disable-next-line no-console
@@ -1543,7 +1557,9 @@ describe('Posidon R115 independent counterexamples', () => {
     const body = 'Actual original body';
     await seedItem(h.rawExecutor, { id: 'proof-page-a', sourceId: SOURCE_X, title, body });
     expect(await enqueueAndRun(h, 'proof-page-a')).toEqual(['ack:job_completed']);
-    const digest = await exactContentDigest(buildFullEvidenceText({ title, body_excerpt: body }));
+    const digest = await exactContentDigest(
+      buildFullEvidenceText({ title, body_excerpt: fullArticleBody(body, title) }),
+    );
     for (let i = 0; i < 9; i++) {
       const sid = `edst_00000_${i}`;
       await seedHistoricalStory(h.rawExecutor, {
@@ -1598,9 +1614,9 @@ describe('Posidon R1151 snapshot regression', () => {
     // (seedItem: `${id}\u001f${title}\u001f${body}`) — a genuinely new
     // snapshot identity for the edge-space title change.
     const newHash = await sha256Hex(`q1-b\u001f${newTitle}\u001f${body}`);
-    expect(buildFullEvidenceText({ title: newTitle, body_excerpt: body })).toBe(
-      buildFullEvidenceText({ title, body_excerpt: body }),
-    );
+    expect(
+      buildFullEvidenceText({ title: newTitle, body_excerpt: fullArticleBody(body, title) }),
+    ).toBe(buildFullEvidenceText({ title, body_excerpt: fullArticleBody(body, title) }));
     await h.rawExecutor.run({
       sql: "UPDATE source_items SET title=?,content_hash=?,processing_status='new' WHERE id=?",
       params: [newTitle, newHash, 'q1-b'],
@@ -1730,7 +1746,7 @@ describe('R1.15.2 — snapshot identity of the reuse relation', () => {
     const changedHash = await sha256Hex(`q1i-b\u001f${changedTitle}\u001f${changedBody}`);
     await h.rawExecutor.run({
       sql: "UPDATE source_items SET title=?,body_excerpt=?,content_hash=?,processing_status='new' WHERE id='q1i-b'",
-      params: [changedTitle, changedBody, changedHash],
+      params: [changedTitle, fullArticleBody(changedBody, changedTitle), changedHash],
     });
     expect(await enqueueAndRun(h, 'q1i-b')).toEqual(['ack:job_completed']);
     // The independent path PAID its own way: one NEW provider call.

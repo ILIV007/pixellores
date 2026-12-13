@@ -2285,3 +2285,13 @@ design; see the Phase 1B section above.)_
       terminal path settles neurons (actual / proven-zero release /
       conservative timeout); article-only direct fetch; prompt v6
       claims per beat. No migration, no gate weakening.
+
+## Phase 76 — thin content (ADR-0107, app 1.72.0)
+
+- [x] Shared 800-char evidence floor (enrichment / pre-AI / auto
+      gate, bridge + scheduler recheck for auto_approved only);
+      direct fetch first, then cached Exa, then Exa, stable reason
+      codes; thin dead-letter with zero AI; minor geek talk filter;
+      prompt v7 headline payoff; shared verbatim+related quote
+      validator; Nintendo Life /feeds/news; 8B normalization + one
+      cheap repair before the 70B. No migration, no gate weakening.

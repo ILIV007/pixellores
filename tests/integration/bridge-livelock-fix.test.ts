@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleDocumentJson } from '../helpers/full-article';
 import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
 import { createLogger, type LogSink } from '../../src/observability/logger';
 import { bridgeReadyDrafts } from '../../src/application/publishing/auto-publish-bridge';
@@ -65,7 +66,12 @@ interface LivelockFixtureEntry {
   };
 }
 
-const FRONT5 = front5Fixture as readonly LivelockFixtureEntry[];
+// Phase 76: the stored excerpt is extended to the evidence floor;
+// claims and reports stay the exact live bytes this suite pins.
+const FRONT5 = (front5Fixture as readonly LivelockFixtureEntry[]).map((entry) => ({
+  ...entry,
+  documentJson: fullArticleDocumentJson(entry.documentJson),
+}));
 
 /** One distinct mix category per story, so the 40% cap never binds. */
 const STORY_CONTENT_TYPES = ['official_news', 'release', 'mobile', 'hardware', 'esports'] as const;

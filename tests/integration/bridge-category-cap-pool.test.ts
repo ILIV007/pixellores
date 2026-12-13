@@ -72,6 +72,10 @@ function eligibleDocument(itemId: string, contentHash: string): string {
     summaryFa: LONG_SUMMARY,
     verdict: 'برداشت پایانی: خبر ارزش دنبال‌کردن دارد.',
     modelClaims: CLAIM_TEXTS.map((text) => ({ text, status: 'unverified' })),
+    sourceReport: {
+      sourceItemId: itemId,
+      excerptText: EXCERPT + ' Evidence detail about the release and the studio. '.repeat(20),
+    },
     factGuard: report,
   });
 }

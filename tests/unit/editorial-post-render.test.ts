@@ -55,7 +55,8 @@ function gtaDocumentJson(overrides: Record<string, unknown> = {}): string {
       sourceItemId: 'item-1',
       sourceName: 'Gematsu',
       stance: 'mentions',
-      excerptText: 'excerpt',
+      // Phase 76: the quote must be verbatim in the stored evidence.
+      excerptText: `Sam Houser said, "${QUOTE_TEXT}" Sam Houser added, "A landmark release."`,
       truncated: false,
     },
     ...overrides,

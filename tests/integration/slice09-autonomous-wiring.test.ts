@@ -59,11 +59,15 @@ const SOURCE_ID = 'src-e2e-09';
 const ITEM_A_ID = 'e2e09-item-a';
 const ITEM_B_ID = 'e2e09-item-b';
 const ITEM_A_TITLE = 'استودیوی نمونه از عرضهٔ نسخهٔ تازه خبر داد';
-const ITEM_A_BODY =
-  'استودیوی نمونه امروز اعلام کرد که نسخهٔ تازهٔ بازی نمونه با بخش داستانی گسترده و بهبود عملکرد منتشر شده است.';
+const ITEM_A_BODY = (
+  'استودیوی نمونه امروز اعلام کرد که نسخهٔ تازهٔ بازی نمونه با بخش داستانی گسترده و بهبود عملکرد منتشر شده است.' +
+  ' '
+).repeat(9); // Phase 76 full article
 const ITEM_B_TITLE = 'بستهٔ تازهٔ بازی دوم منتشر شد';
-const ITEM_B_BODY =
-  'استودیوی دوم امروز اعلام کرد که بستهٔ تازهٔ بازی دوم با مرحله‌های تازه و بهبود عملکرد منتشر شده است.';
+const ITEM_B_BODY = (
+  'استودیوی دوم امروز اعلام کرد که بستهٔ تازهٔ بازی دوم با مرحله‌های تازه و بهبود عملکرد منتشر شده است.' +
+  ' '
+).repeat(9); // Phase 76 full article
 const DESTINATION = '@pixel_channel_e2e09';
 
 const logger = createLogger({ level: 'error', sink: (() => {}) as unknown as LogSink });
@@ -530,12 +534,12 @@ describe('slice 9 — the wired autonomous chain', () => {
       rejected: 0,
       enqueuedPublications: [
         {
-          publicationId: 'pub:auto:eddr_2c00aaf42a2fb18691f1fb8910c1ca71',
-          draftId: 'eddr_2c00aaf42a2fb18691f1fb8910c1ca71',
+          publicationId: 'pub:auto:eddr_351398608713ffbba5ffca3e272da00a',
+          draftId: 'eddr_351398608713ffbba5ffca3e272da00a',
         },
         {
-          publicationId: 'pub:auto:eddr_469a67a4f02620fe5fe7f7f35140273f',
-          draftId: 'eddr_469a67a4f02620fe5fe7f7f35140273f',
+          publicationId: 'pub:auto:eddr_cd91225c210989c3dff9cb4c96d49353',
+          draftId: 'eddr_cd91225c210989c3dff9cb4c96d49353',
         },
       ],
     });

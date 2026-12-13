@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import { seedDraft, seedStory, OWNER_ID } from '../helpers/review-test-fixtures';
 import { buildReviewHarness, privateMessage } from '../helpers/review-test-fixtures';
 import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
@@ -122,7 +123,15 @@ async function seedSnapshot(executor: DbExecutor): Promise<void> {
     sql: `INSERT INTO source_items (id, source_id, external_id, canonical_url, title, body_excerpt,
             author, published_at, fetched_at, content_hash, raw_json, processing_status)
           VALUES (?, ?, 'e2e64-ext-1', 'https://example.com/e2e64', ?, ?, 'نویسندهٔ آزمون', ?, ?, ?, '{}', 'new')`,
-    params: [ITEM_ID, SOURCE_ID, ITEM_TITLE, ITEM_BODY, NOW, NOW, contentHash],
+    params: [
+      ITEM_ID,
+      SOURCE_ID,
+      ITEM_TITLE,
+      fullArticleBody(ITEM_BODY, ITEM_TITLE),
+      NOW,
+      NOW,
+      contentHash,
+    ],
   });
 }
 
@@ -493,11 +502,11 @@ describe('Phase 6.4 — failure paths along the REAL end-to-end chain', () => {
     const outcomes = await h.drain();
     expect(outcomes).toEqual(['ack:retry_scheduled']);
 
-    // The provider WAS called once per allowlist model (the ladder retries
-    // invalid output on the NEXT model — only refusals are terminal) and
-    // every attempt stays charged; no usage is invented for invalid output.
-    expect(h.portCalls).toHaveLength(2);
-    expect(await h.workersAiBudget()).toBe(2);
+    // Phase 76: primary + one cheap primary repair + alternate (only
+    // refusals are terminal); every attempt stays charged and no usage
+    // is invented for invalid output.
+    expect(h.portCalls).toHaveLength(3);
+    expect(await h.workersAiBudget()).toBe(3);
     expect(await h.draftRows()).toHaveLength(0);
 
     const runs = await h.aiRunRows();

@@ -59,16 +59,55 @@ export function hasCredibleAttribution(attribution: string | undefined): boolean
  * marks in the evidence, the named speaker occurs beside that span, a
  * speech verb is nearby, and the neighbourhood carries no rumor/leak
  * marker (msg 82: an unconfirmed claim attributed to Sony; msg 63:
- * third-person reporter prose). Any doubt drops the quote only. */
+ * third-person reporter prose). Any doubt drops the quote only.
+ * Phase 76: ONE validator for mapper, auto gate and renderer, and the
+ * quote must also be STORY-RELATED when the caller knows the story
+ * (game name + headline + claims): a verbatim quote from a sidebar or
+ * a neighbouring story shares no significant token with this story
+ * and is dropped. No significant story token (a purely Persian
+ * headline over English evidence) skips only this check. */
 const foldQuote = (t: string) =>
   t
     .toLowerCase()
     .replace(/[\u2018\u2019']/g, "'")
     .replace(/[^\p{L}\p{N}']+/gu, ' ')
     .trim();
+const QUOTE_STOPWORDS = new Set([
+  'the',
+  'and',
+  'with',
+  'from',
+  'that',
+  'this',
+  'will',
+  'have',
+  'has',
+  'for',
+  'game',
+  'games',
+  'new',
+  'said',
+  'says',
+  'بازی',
+  'خبر',
+  'تازه',
+  'جدید',
+  'برای',
+  'است',
+  'شد',
+  'می‌شود',
+]);
+const significantTokens = (t: string) =>
+  new Set(
+    foldQuote(t)
+      .split(' ')
+      .filter((w) => w.length >= 3 && !QUOTE_STOPWORDS.has(w)),
+  );
+
 export function isVerbatimCredibleQuote(
   quote: { readonly text: string; readonly attribution?: string },
   evidence: string,
+  storyText?: string,
 ): boolean {
   if (!hasCredibleAttribution(quote.attribution)) return false;
   const wanted = foldQuote(quote.text);
@@ -88,7 +127,19 @@ export function isVerbatimCredibleQuote(
     const at = m.index ?? 0;
     const near = evidence.slice(Math.max(0, at - 260), at + m[0].length + 260);
     const nearFolded = foldQuote(near);
+    // Latin/digit tokens only: Persian prose can never match English
+    // evidence, so it must not make every quote look unrelated.
+    const story = new Set(
+      [...significantTokens(storyText ?? '')].filter((w) => /[a-z0-9]/.test(w)),
+    );
+    const related =
+      story.size === 0 ||
+      [...significantTokens(evidence.slice(Math.max(0, at - 600), at + m[0].length + 600))].some(
+        (w) => story.has(w),
+      ) ||
+      story.has(surname);
     return (
+      related &&
       (nearFolded.includes(speaker) || nearFolded.includes(surname)) &&
       /\b(said|says|told|wrote|posted|stated|added|explained|confirmed|announced|shared|noted)\b|گفت|نوشت|اعلام کرد/i.test(
         near,

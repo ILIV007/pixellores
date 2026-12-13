@@ -26,22 +26,29 @@
  *    few dozen Lite searches/month, far inside the free tier ($10/mo +
  *    $10 onboarding bonus, ~2,500 Lite searches/mo).
  *
- * Failure is ALWAYS fail-soft: any Exa/cache/fetch failure returns
- * null and the draft proceeds on its original (thin) excerpt exactly
- * as before — enrichment can never break a draft. The direct-fetch
- * fallback runs ONLY when Exa itself was attempted and failed, through
- * the guarded safe-fetch transport (HTTPS-only, the article's OWN host
- * as the allowlist — no other host is ever touched — validated
- * redirects, 10s deadline, 512 KiB body cap). Direct-fetch results are
- * NOT cached (a transient Exa outage must not lock the fallback text
- * in for 30 days); the next attempt retries Exa first.
+ * Phase 76: enrichment is no longer optional decoration. The live
+ * failure was Exa-first with zero accepted results and every reason
+ * discarded, so 82-479 char items reached AI on a headline. Now the
+ * DIRECT article fetch runs first (free, the article itself), then
+ * the KV-cached Exa extraction, then Exa; a result is accepted only
+ * at the shared evidence floor, and every failure reports a stable
+ * reason code (never a URL, content or secret) through `logReason`.
+ * Null means no sufficient evidence — the caller makes ZERO AI calls.
+ * Direct fetch: guarded safe-fetch, HTTPS-only, the article's OWN
+ * host and its www twin as the whole allowlist, validated redirects,
+ * 10s deadline, 2 MiB body cap (512 KiB cut real article pages off).
+ * Direct results are NOT cached; Exa results keep the 30-day cache.
  */
 
 import { sha256Hex } from '../../shared/ids/idempotency-key';
 import type { KvCacheStore } from '../../adapters/kv/cache-store';
 import { createSafeFetch, type SafeFetchExecutor } from '../../shared/http/safe-http';
 import type { ExaClient } from '../../adapters/ai/exa-client';
-import { EDITORIAL_EXCERPT_MAX_CHARS } from '../../domain/editorial/mapper';
+import {
+  EDITORIAL_EVIDENCE_MIN_CHARS,
+  EDITORIAL_EXCERPT_MAX_CHARS,
+  hasSufficientEvidence,
+} from '../../domain/editorial/mapper';
 import { foldDigitsForNumberMatch } from '../../domain/editorial/fact-guard';
 import { isDirectMp4Url, isHttpImageUrl } from '../../domain/media/image-url';
 import type {
@@ -51,7 +58,7 @@ import type {
 } from '../../domain/editorial/exa-records';
 
 /** Below this excerpt length a draft is "thin" (matches the provider-filter evidence floor). */
-export const EXA_ENRICHMENT_THIN_CHARS = 800; // Phase 68: enrich even when uncertain, before AI/substance gate; KV-cached
+export const EXA_ENRICHMENT_THIN_CHARS = EDITORIAL_EVIDENCE_MIN_CHARS;
 
 /** Wall budget for one /contents call (Exa live-crawl default is 10s). */
 export const EXA_CONTENTS_DEADLINE_MS = 15_000;
@@ -63,7 +70,7 @@ export const EXA_SEARCH_DEADLINE_MS = 10_000;
 export const EXA_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 /** Direct-fetch fallback bounds (safe-fetch transport). */
-export const EXA_DIRECT_FETCH_BYTE_CAP = 512 * 1024;
+export const EXA_DIRECT_FETCH_BYTE_CAP = 2 * 1024 * 1024;
 export const EXA_DIRECT_FETCH_TIMEOUT_MS = 10_000;
 export const EXA_DIRECT_FETCH_MAX_REDIRECTS = 3;
 
@@ -73,7 +80,8 @@ export const EXA_SEARCH_QUERY_MAX_CHARS = 500;
 export const EXA_SEARCH_SNIPPET_MAX_CHARS = 300;
 
 export interface ExaEnrichmentDeps {
-  readonly client: ExaClient;
+  /** Null when no Exa key: direct fetch still runs, Exa stays gated. */
+  readonly client: ExaClient | null;
   /** KV cache — null when the binding is absent (fail-soft, no cache). */
   readonly cache: KvCacheStore | null;
   /** Direct-fetch transport (safe-fetch executor; defaults to the platform fetch). */
@@ -93,6 +101,8 @@ export interface ExaEnrichmentService {
   enrichThinExcerpt(input: {
     readonly canonicalUrl: string;
     readonly excerptText: string;
+    /** Stable reason codes only (direct_thin, exa_transient, ...). */
+    readonly logReason?: (code: string) => void;
   }): Promise<EnrichThinExcerptOutcome | null>;
   factCheck(input: {
     readonly query: string;
@@ -130,68 +140,82 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
   async function enrichThinExcerpt(input: {
     readonly canonicalUrl: string;
     readonly excerptText: string;
+    readonly logReason?: (code: string) => void;
   }): Promise<EnrichThinExcerptOutcome | null> {
+    const reason = input.logReason ?? (() => undefined);
     const originalChars = input.excerptText.length;
-    if (originalChars >= EXA_ENRICHMENT_THIN_CHARS) {
+    if (hasSufficientEvidence(input.excerptText)) {
       return null;
     }
     let host: string;
     try {
       const parsed = new URL(input.canonicalUrl);
       if (parsed.protocol !== 'https:' || parsed.hostname === '') {
+        reason('enrichment_invalid_url');
         return null;
       }
       host = parsed.hostname;
     } catch {
+      reason('enrichment_invalid_url');
       return null;
     }
     const fetchedAtMs = nowMs();
 
-    // ---- 1. KV cache: the same article is NEVER fetched twice.
+    // ---- 1. Direct article fetch first: free, and the article itself.
+    const direct = await directFetchArticle(safeFetch, input.canonicalUrl, host);
+    if (direct.text !== null && hasSufficientEvidence(direct.text)) {
+      return {
+        text: direct.text,
+        record: { source: 'direct_fetch', fetchedAtMs, chars: direct.text.length, originalChars },
+      };
+    }
+    reason(direct.text === null ? direct.reason : 'direct_thin');
+
+    // ---- 2. KV-cached Exa: the same article is never paid for twice.
     const cacheKey = await contentsCacheKey(input.canonicalUrl);
     const cached = await cacheGet(cacheKey);
     if (cached !== null) {
       const hit = parseCachedContents(cached);
-      const text = hit?.text ?? null;
-      if (text !== null && text.length > originalChars) {
+      if (hit !== null && hasSufficientEvidence(hit.text)) {
         return {
-          ...(hit?.imageUrl ? { imageUrl: hit.imageUrl } : {}),
-          text,
-          record: { source: 'exa_cache', fetchedAtMs, chars: text.length, originalChars },
+          ...(hit.imageUrl ? { imageUrl: hit.imageUrl } : {}),
+          text: hit.text,
+          record: { source: 'exa_cache', fetchedAtMs, chars: hit.text.length, originalChars },
         };
       }
+      reason('exa_cache_thin');
     }
 
-    // ---- 2. Exa /contents (batch API, one URL for this job).
+    // ---- 3. Exa /contents (batch API, one URL for this job).
+    if (deps.client === null) {
+      reason('exa_unavailable');
+      return null;
+    }
     const outcome = await deps.client.fetchContents([input.canonicalUrl], {
       maxCharacters: EDITORIAL_EXCERPT_MAX_CHARS,
       deadlineAtMs: fetchedAtMs + EXA_CONTENTS_DEADLINE_MS,
     });
-    if (outcome.kind === 'ok') {
-      const text = pickContentsText(outcome.results[0]);
-      const img = outcome.results[0]?.image;
-      const imageUrl = isHttpImageUrl(img) && !isDirectMp4Url(img) ? img : undefined;
-      if (text !== null && text.length > originalChars) {
-        await cachePut(cacheKey, JSON.stringify({ text, ...(imageUrl ? { imageUrl } : {}) }));
-        return {
-          ...(imageUrl ? { imageUrl } : {}),
-          text,
-          record: { source: 'exa_contents', fetchedAtMs, chars: text.length, originalChars },
-        };
-      }
-      // Exa answered but the page yielded nothing usable — fall through
-      // to the direct fetch (the article may still be readable directly).
+    if (outcome.kind !== 'ok') {
+      reason(`exa_${outcome.kind}`);
+      return null;
     }
-
-    // ---- 3. Direct-fetch fallback (Exa attempted and failed, or empty).
-    const direct = await directFetchArticle(safeFetch, input.canonicalUrl, host);
-    if (direct !== null && direct.length > originalChars) {
-      return {
-        text: direct,
-        record: { source: 'direct_fetch', fetchedAtMs, chars: direct.length, originalChars },
-      };
+    const text = pickContentsText(outcome.results[0]);
+    if (text === null) {
+      reason(outcome.results.length === 0 ? 'exa_no_result' : 'exa_empty');
+      return null;
     }
-    return null;
+    if (!hasSufficientEvidence(text)) {
+      reason('exa_thin');
+      return null;
+    }
+    const img = outcome.results[0]?.image;
+    const imageUrl = isHttpImageUrl(img) && !isDirectMp4Url(img) ? img : undefined;
+    await cachePut(cacheKey, JSON.stringify({ text, ...(imageUrl ? { imageUrl } : {}) }));
+    return {
+      ...(imageUrl ? { imageUrl } : {}),
+      text,
+      record: { source: 'exa_contents', fetchedAtMs, chars: text.length, originalChars },
+    };
   }
 
   async function factCheck(input: {
@@ -199,7 +223,7 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
     readonly missingTokens: readonly string[];
   }): Promise<ExternalCorroborationRecord | null> {
     const query = input.query.trim().slice(0, EXA_SEARCH_QUERY_MAX_CHARS);
-    if (query.length === 0 || input.missingTokens.length === 0) {
+    if (query.length === 0 || input.missingTokens.length === 0 || deps.client === null) {
       return null;
     }
     const searchedAtMs = nowMs();
@@ -360,28 +384,32 @@ function matchTokens(
 
 /**
  * Direct article fetch through the guarded safe-fetch transport: the
- * article's OWN host is the allowlist (no other host is ever touched),
- * redirects re-validated per hop, 10s deadline, 512 KiB body cap.
- * Returns crude tag-stripped text, bounded to the excerpt max.
+ * allowlist is the article's OWN host and its www twin ONLY (a site
+ * redirecting apex<->www works; no other host is ever touched),
+ * redirects re-validated per hop, 10s deadline, 2 MiB body cap.
+ * Returns crude tag-stripped text bounded to the excerpt max, or a
+ * stable reason code.
  */
 async function directFetchArticle(
   safeFetch: SafeFetchExecutor,
   url: string,
   host: string,
-): Promise<string | null> {
+): Promise<{ readonly text: string | null; readonly reason: string }> {
+  const twin = host.startsWith('www.') ? host.slice(4) : `www.${host}`;
   const result = await safeFetch({
     url,
     headers: { accept: 'text/html,application/xhtml+xml' },
     byteCap: EXA_DIRECT_FETCH_BYTE_CAP,
     timeoutMs: EXA_DIRECT_FETCH_TIMEOUT_MS,
     maxRedirects: EXA_DIRECT_FETCH_MAX_REDIRECTS,
-    allowedHosts: [host],
+    allowedHosts: [host, twin],
   });
-  if (!result.ok || result.status !== 200 || result.bodyText.trim().length === 0) {
-    return null;
-  }
+  if (!result.ok) return { text: null, reason: `direct_${result.reason}` };
+  if (result.status !== 200) return { text: null, reason: `direct_http_${result.status}` };
   const text = htmlToText(result.bodyText);
-  return text.length > 0 ? text.slice(0, EDITORIAL_EXCERPT_MAX_CHARS) : null;
+  return text.length > 0
+    ? { text: text.slice(0, EDITORIAL_EXCERPT_MAX_CHARS), reason: 'direct_ok' }
+    : { text: null, reason: 'direct_empty' };
 }
 
 /** Crude HTML→text: drop script/style/noscript blocks, strip tags, decode common entities. */

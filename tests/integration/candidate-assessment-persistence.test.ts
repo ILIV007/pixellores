@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import {
   createDbExecutor,
   type DbExecutor,
@@ -84,7 +85,7 @@ async function seedItem(executor: DbExecutor, item: DemoItem): Promise<void> {
       `ext-${item.id}`,
       item.url,
       item.title,
-      item.body,
+      fullArticleBody(item.body, item.title),
       NOW,
       NOW,
       contentHash,
@@ -264,7 +265,7 @@ async function seedHistoricalStory(
       `ext-${input.itemId}`,
       `https://example.com/${input.itemId}`,
       input.title,
-      input.body ?? null,
+      fullArticleBody(input.body, input.title),
       NOW,
       NOW,
       contentHash,
@@ -298,7 +299,10 @@ async function seedHistoricalStory(
   });
   if (input.withContentFingerprint ?? false) {
     const digest = await exactContentDigest(
-      buildFullEvidenceText({ title: input.title, body_excerpt: input.body ?? null }),
+      buildFullEvidenceText({
+        title: input.title,
+        body_excerpt: fullArticleBody(input.body, input.title),
+      }),
     );
     await executor.run({
       sql: `INSERT INTO story_fingerprints (story_id, kind, value, created_at)
@@ -403,7 +407,10 @@ describe('candidate assessment — the three observed relations on the REAL path
       withContentFingerprint: false,
     });
     const staleDigest = await exactContentDigest(
-      buildFullEvidenceText({ title: 'تیتر سیگنال خراب', body_excerpt: 'بدنهٔ سیگنال خراب.' }),
+      buildFullEvidenceText({
+        title: 'تیتر سیگنال خراب',
+        body_excerpt: fullArticleBody('بدنهٔ سیگنال خراب.', 'تیتر سیگنال خراب'),
+      }),
     );
     await harness.rawExecutor.run({
       sql: `INSERT INTO story_fingerprints (story_id, kind, value, created_at)

@@ -77,7 +77,25 @@ export type ParsedAiSemanticDraft = z.infer<typeof aiSemanticDraftSchema>;
 export type AiOutputRejectCode =
   'malformed_json' | 'schema_mismatch' | 'unknown_evidence_id' | 'empty_output';
 
-/** Classify one raw provider completion into a parsed draft or a stable code. */
+/** Optional keys a model may emit as null instead of omitting. */
+const NULLABLE_OPTIONAL_KEYS: Readonly<Record<string, readonly string[]>> = {
+  root: ['figures', 'quote', 'verdict', 'gameName'],
+  figure: ['significance', 'main'],
+  quote: ['attribution'],
+};
+
+function dropNullKeys(value: unknown, keys: readonly string[]): void {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return;
+  const record = value as Record<string, unknown>;
+  for (const key of keys) if (record[key] === null) delete record[key];
+}
+
+/** Classify one raw provider completion into a parsed draft or a stable code.
+ * Phase 76 zero-neuron normalization, deliberately narrow: ONE surrounding
+ * code fence is stripped and null OPTIONAL keys are dropped (absent is what
+ * the prompt asked for). Nothing else is repaired here — prose around JSON,
+ * unknown fields, null required fields, wrong types and oversized values
+ * still reject, so normalization can never invent or coerce content. */
 export function parseAiSemanticDraftJson(rawText: string):
   | {
       ok: true;
@@ -91,11 +109,21 @@ export function parseAiSemanticDraftJson(rawText: string):
   if (trimmed.length === 0) {
     return { ok: false, code: 'empty_output' };
   }
+  const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
   let candidate: unknown;
   try {
-    candidate = JSON.parse(trimmed);
+    candidate = JSON.parse(fenced?.[1] ?? trimmed);
   } catch {
     return { ok: false, code: 'malformed_json' };
+  }
+  if (candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)) {
+    const record = candidate as Record<string, unknown>;
+    dropNullKeys(record, NULLABLE_OPTIONAL_KEYS['root']!);
+    if (Array.isArray(record['figures'])) {
+      for (const figure of record['figures'])
+        dropNullKeys(figure, NULLABLE_OPTIONAL_KEYS['figure']!);
+    }
+    dropNullKeys(record['quote'], NULLABLE_OPTIONAL_KEYS['quote']!);
   }
   const parsed = aiSemanticDraftSchema.safeParse(candidate);
   if (!parsed.success) {

@@ -308,23 +308,22 @@ export function resolveJobsEngine(env: WorkerEnv, logger?: Logger): EngineResolu
         workersAiBindingPresent,
       },
     });
-    // Phase 66 (ADR-0096): the Exa enrichment dep exists ONLY when the
-    // flag is on AND the worker secret is present; otherwise the handler
-    // gets no dep at all and never calls Exa. The KV cache resolves
+    // Phase 66 (ADR-0096), Phase 76: the enrichment dep exists when the
+    // flag is on; direct article fetch needs no key, and the Exa client
+    // is built ONLY when the worker secret is present. The KV cache resolves
     // fail-soft (absent binding ⇒ the service runs uncached, never
     // failing a draft).
     const exaCacheOutcome = resolveKvCache(env);
-    const exaEnrichment =
-      editorial.config.EDITORIAL_EXA_ENRICHMENT_ENABLED && env.EXA_API_KEY !== undefined
-        ? {
-            enabled: true as const,
-            service: createExaEnrichmentService({
-              client: createExaClient(fetch, env.EXA_API_KEY),
-              cache: exaCacheOutcome.ok ? exaCacheOutcome.cache : null,
-              nowMs: () => clock.now(),
-            }),
-          }
-        : undefined;
+    const exaEnrichment = editorial.config.EDITORIAL_EXA_ENRICHMENT_ENABLED
+      ? {
+          enabled: true as const,
+          service: createExaEnrichmentService({
+            client: env.EXA_API_KEY !== undefined ? createExaClient(fetch, env.EXA_API_KEY) : null,
+            cache: exaCacheOutcome.ok ? exaCacheOutcome.cache : null,
+            nowMs: () => clock.now(),
+          }),
+        }
+      : undefined;
     handlers.push(
       createEditorialPrepareDraftHandler({
         executor,

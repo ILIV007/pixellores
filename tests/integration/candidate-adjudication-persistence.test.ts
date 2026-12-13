@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import {
   createDbExecutor,
   type DbExecutor,
@@ -92,7 +93,7 @@ async function seedItem(executor: DbExecutor, item: DemoItem): Promise<void> {
       `ext-${item.id}`,
       item.url,
       item.title,
-      item.body,
+      fullArticleBody(item.body, item.title),
       NOW,
       NOW,
       contentHash,
@@ -158,7 +159,10 @@ async function seedExactIdentityStory(
     params: [`eddr_${input.storyId}`, input.storyId, NOW, NOW],
   });
   const digest = await exactContentDigest(
-    buildFullEvidenceText({ title: input.targetText.title, body_excerpt: input.targetText.body }),
+    buildFullEvidenceText({
+      title: input.targetText.title,
+      body_excerpt: fullArticleBody(input.targetText.body, input.targetText.title),
+    }),
   );
   await executor.run({
     sql: `INSERT INTO story_fingerprints (story_id, kind, value, created_at)

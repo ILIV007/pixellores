@@ -178,6 +178,9 @@ export interface SafeFetchResultErr {
   readonly ok: false;
   readonly reason: SafeHttpFailureReason;
   readonly requestCount: number;
+  /** Phase 76: numeric status when a response WAS received (terminal
+   * 3xx classes); absent when no response arrived. Number only. */
+  readonly httpStatus?: number;
 }
 
 export type SafeFetchResult = SafeFetchResultOk | SafeFetchResultErr;
@@ -409,14 +412,24 @@ async function runSafeSequence(deps: SequenceDeps): Promise<SafeFetchResult> {
       const location = response.headers.get('location');
       if (location === null) {
         clearTimeout(timer);
-        return { ok: false, reason: 'redirect_location_invalid', requestCount };
+        return {
+          ok: false,
+          reason: 'redirect_location_invalid',
+          requestCount,
+          httpStatus: response.status,
+        };
       }
       let next: URL;
       try {
         next = new URL(location, guarded.url);
       } catch {
         clearTimeout(timer);
-        return { ok: false, reason: 'redirect_location_invalid', requestCount };
+        return {
+          ok: false,
+          reason: 'redirect_location_invalid',
+          requestCount,
+          httpStatus: response.status,
+        };
       }
       // Drain nothing; cancel the redirect body defensively.
       try {
@@ -426,7 +439,7 @@ async function runSafeSequence(deps: SequenceDeps): Promise<SafeFetchResult> {
       }
       clearTimeout(timer);
       if (hop === input.maxRedirects) {
-        return { ok: false, reason: 'redirect_limit', requestCount };
+        return { ok: false, reason: 'redirect_limit', requestCount, httpStatus: response.status };
       }
       currentUrl = next.toString();
       continue;
@@ -442,7 +455,12 @@ async function runSafeSequence(deps: SequenceDeps): Promise<SafeFetchResult> {
       } catch {
         // Cancel failures never mask the classification.
       }
-      return { ok: false, reason: 'redirect_status_not_followable', requestCount };
+      return {
+        ok: false,
+        reason: 'redirect_status_not_followable',
+        requestCount,
+        httpStatus: response.status,
+      };
     }
 
     // Final response: bound the body WITH the shared deadline.

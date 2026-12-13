@@ -455,11 +455,12 @@ describe('AI draft service — charge-on-success refund rules', () => {
     cfPort.setOutcomes([
       { kind: 'ok', rawText: 'not json at all' },
       { kind: 'ok', rawText: '{"headlineFa":1}' },
+      { kind: 'ok', rawText: 'still not json' },
     ]);
     const invalidOutcome = await buildService().generateNewsDraft(VALID_REQUEST);
     expect(invalidOutcome).toMatchObject({ kind: 'deferred', reason: 'provider_unavailable' });
-    // The provider answered twice: both charges stay.
-    expect(executor.budgetRequests).toBe(2);
+    // Phase 76: primary + one repair + alternate all answered; charges stay.
+    expect(executor.budgetRequests).toBe(3);
     expect(executor.refundCalls).toBe(2); // only the deadline refunds above
   });
 

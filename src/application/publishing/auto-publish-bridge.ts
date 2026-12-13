@@ -138,6 +138,7 @@ import {
 import { getCurrentSoulVersion } from '../../adapters/db/soul-store';
 import { enqueueRewriteDraftForDraft } from '../editorial/enqueue-rewrite-draft';
 import { evaluateAutoPublishGate } from '../../domain/publishing/auto-gate';
+import { categoriesFromRawJson } from '../../domain/publishing/topic-filter';
 import {
   CATEGORY_ROLLING_WINDOW,
   enforceCategoryShare,
@@ -502,7 +503,19 @@ export async function bridgeReadyDrafts(input: {
     // build the report from the stored bytes and decide on the rebuilt
     // document the same way. Every other verdict stands as evaluated.
     let documentJson = draft.document_json;
-    let verdict = evaluateAutoPublishGate(documentJson);
+    // Phase 76: the gate re-classifies the SOURCE item with today's
+    // classifier and floors the stored evidence — an old ready thin
+    // or minor-interview draft never bridges.
+    const gateSource =
+      primaryReference === undefined
+        ? undefined
+        : {
+            title: primaryReference.title,
+            excerpt: primaryReference.body_excerpt ?? undefined,
+            canonicalUrl: primaryReference.canonical_url,
+            categories: categoriesFromRawJson(primaryReference.raw_json),
+          };
+    let verdict = evaluateAutoPublishGate(documentJson, gateSource);
     const needsReevaluation =
       (verdict.kind === 'requires_review' &&
         verdict.reason === 'fact_guard_findings' &&
@@ -522,7 +535,7 @@ export async function bridgeReadyDrafts(input: {
         if (rebuilt.kind === 'updated') {
           reevaluated += 1;
           documentJson = rebuilt.documentJson;
-          verdict = evaluateAutoPublishGate(documentJson);
+          verdict = evaluateAutoPublishGate(documentJson, gateSource);
         } else if (rebuilt.kind === 'skipped') {
           reevaluationSkipped += 1;
           input.logger?.warn('publishing.bridge.fact_guard_reevaluation_skipped', {
@@ -625,10 +638,15 @@ export async function bridgeReadyDrafts(input: {
       continue;
     }
     if (verdict.kind === 'refused') {
-      // ADR-0087 — same deterministic-failure retirement as
-      // `requires_review`: no measurable basis on frozen bytes never
-      // gains one on the next pass.
-      if (draft.consecutive_failures + 1 >= GATE_REQUIRES_REVIEW_MAX_FAILURES) {
+      // Phase 76: thin evidence / a source that re-classifies as
+      // reject is terminal NOW, not after three ticks.
+      // ADR-0087 — otherwise the same deterministic-failure retirement
+      // as `requires_review`.
+      if (
+        verdict.reason === 'thin_evidence' ||
+        verdict.reason === 'off_topic_source' ||
+        draft.consecutive_failures + 1 >= GATE_REQUIRES_REVIEW_MAX_FAILURES
+      ) {
         const retired = await retireGateFailingDraft(
           input,
           draft,

@@ -203,6 +203,8 @@ import {
   buildSourceReportClaim,
   buildTraceableExcerpt,
   EDITORIAL_CREATED_BY,
+  EDITORIAL_EXCERPT_MAX_CHARS,
+  hasSufficientEvidence,
 } from '../../domain/editorial/mapper';
 import { buildEvidenceGuardReport } from '../../domain/editorial/evidence-guard';
 import { buildFactGuardReport, type FactGuardReport } from '../../domain/editorial/fact-guard';
@@ -660,34 +662,57 @@ export function createEditorialPrepareDraftHandler(
       return { kind: 'permanent', reasonCode: 'editorial_input_invalid' };
     }
     let excerpt = buildTraceableExcerpt(item);
-    // ---- 5a. Phase 66 (ADR-0096): thin-excerpt enrichment — ONLY
-    //          under the independent gate, ONLY for excerpts below the
-    //          substance bar, BEFORE the AI input is built, so the AI
-    //          call AND the evidence/fact guards all judge the SAME
-    //          enriched text. Any failure returns null and the draft
-    //          proceeds on the original excerpt exactly as before.
+    // ---- 5a. Phase 76: thin-excerpt enrichment is MANDATORY evidence
+    //          gathering (direct fetch, then cached Exa, then Exa), not
+    //          optional decoration — BEFORE the AI input is built, so
+    //          the AI call AND the evidence/fact guards all judge the
+    //          SAME text. Every failure logs a stable reason code only.
     let enrichment: ExaEnrichmentRecord | undefined;
-    if (options.enrichment?.enabled === true && item.canonical_url !== null) {
-      try {
-        const enriched = await options.enrichment.service.enrichThinExcerpt({
-          canonicalUrl: item.canonical_url,
-          excerptText: excerpt.text,
+    if (!hasSufficientEvidence(excerpt.text)) {
+      if (options.enrichment?.enabled !== true || item.canonical_url === null) {
+        logger?.warn('editorial.prepare_draft.enrichment_reason', {
+          reason: item.canonical_url === null ? 'enrichment_no_url' : 'enrichment_unavailable',
         });
-        if (enriched !== null) {
-          excerpt = { text: enriched.text, truncated: true };
-          enrichment = enriched.record;
-          if (enriched.imageUrl) await addSourceItemImage(executor, item.id, enriched.imageUrl);
-          logger?.debug('editorial.prepare_draft.excerpt_enriched', {
-            source: enriched.record.source,
-            chars: enriched.record.chars,
+      } else {
+        try {
+          const enriched = await options.enrichment.service.enrichThinExcerpt({
+            canonicalUrl: item.canonical_url,
+            excerptText: excerpt.text,
+            logReason: (reason) =>
+              logger?.warn('editorial.prepare_draft.enrichment_reason', { reason }),
+          });
+          if (enriched !== null) {
+            // Keep the item's own headline in the evidence: it carries
+            // the question the post must answer (winners, composer...).
+            const title = item.title.trim();
+            excerpt = {
+              text: (enriched.text.includes(title)
+                ? enriched.text
+                : `${title}\n\n${enriched.text}`
+              ).slice(0, EDITORIAL_EXCERPT_MAX_CHARS),
+              truncated: true,
+            };
+            enrichment = enriched.record;
+            if (enriched.imageUrl) await addSourceItemImage(executor, item.id, enriched.imageUrl);
+            logger?.debug('editorial.prepare_draft.excerpt_enriched', {
+              source: enriched.record.source,
+              chars: enriched.record.chars,
+            });
+          }
+        } catch (error) {
+          logger?.warn('editorial.prepare_draft.enrichment_failed', {
+            error: error instanceof Error ? error.name : 'UnknownError',
           });
         }
-      } catch (error) {
-        // Fail-soft: enrichment can never break a draft.
-        logger?.warn('editorial.prepare_draft.enrichment_failed', {
-          error: error instanceof Error ? error.name : 'UnknownError',
-        });
       }
+    }
+    // ---- 5b. Phase 76 THE EVIDENCE FLOOR, before any provider work:
+    //          still thin after enrichment means ZERO AI calls. No
+    //          negative-cache row — a transient fetch failure must not
+    //          blacklist the item for 30 days.
+    if (!hasSufficientEvidence(excerpt.text)) {
+      logger?.warn('editorial.prepare_draft.thin_evidence', { chars: excerpt.text.trim().length });
+      return { kind: 'permanent', reasonCode: 'editorial_thin_evidence' };
     }
     const { snippet } = buildAiEvidenceInput(item.id, excerpt);
     const snippetBytes = new TextEncoder().encode(snippet.text).length;

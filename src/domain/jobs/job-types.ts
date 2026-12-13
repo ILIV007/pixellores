@@ -119,6 +119,9 @@ export const JOB_ERROR_CODES = [
   // ADR-0100 — source undated or inside the pipeline margin of the 48h
   // gate at draft time: terminal, zero Exa/AI spend.
   'editorial_stale_source',
+  // Phase 76 — evidence still below the shared 800-char floor after
+  // direct fetch + cached Exa + Exa: terminal, ZERO AI calls.
+  'editorial_thin_evidence',
   'editorial_ai_refused',
   // R1.11.1 (Posidon correctness review): the stored source snapshot
   // changed BETWEEN the handler's identity-checked read and the atomic

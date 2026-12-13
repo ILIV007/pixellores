@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import {
   createDbExecutor,
   type DbExecutor,
@@ -206,7 +207,15 @@ async function seedSourceAndItem(executor: DbExecutor): Promise<string> {
     sql: `INSERT INTO source_items (id, source_id, external_id, canonical_url, title, body_excerpt,
             author, published_at, fetched_at, content_hash, raw_json, processing_status)
           VALUES (?, ?, 'ext-guard-1', 'https://example.com/guard', ?, ?, 'نویسندهٔ گارد', ?, ?, ?, '{}', 'new')`,
-    params: [ITEM_ID, SOURCE_ID, ITEM_TITLE, ITEM_BODY, NOW, NOW, contentHash],
+    params: [
+      ITEM_ID,
+      SOURCE_ID,
+      ITEM_TITLE,
+      fullArticleBody(ITEM_BODY, ITEM_TITLE),
+      NOW,
+      NOW,
+      contentHash,
+    ],
   });
   return contentHash;
 }

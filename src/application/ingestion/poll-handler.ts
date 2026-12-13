@@ -413,6 +413,7 @@ export function createSourcePollHandler(
         duplicateUrl: result.duplicateUrl,
         stateWriteWon: result.stateWriteWon,
         requests: fetched.requestCount,
+        lastError: pollLastError(fetched),
       });
       return { kind: 'success' };
     },
@@ -448,6 +449,35 @@ const LADDER_FAILURE_REASONS = new Set([
   'http_redirect_limit',
   'pagination_bounded',
 ]);
+
+/**
+ * Phase 76: persisted `source_state.last_error` (TEXT, no migration).
+ * A bare http_status_error said nothing — Nintendo Life failed 10 polls
+ * with the numeric status discarded, and network_error / 429 collapsed
+ * into the same code. Detail rides as a bounded suffix ONLY on that
+ * reason: `http_status_error:403`, `http_status_error:429`,
+ * `http_status_error:network_error`,
+ * `http_status_error:306:redirect_status_not_followable`. The ladder and
+ * pacing keep reading the typed failureReason, never this string; no
+ * consumer exact-matches source last_error (display only). Validated
+ * here at the DB boundary: an integer 100-599 and a stable lowercase
+ * code only — never provider text, a URL, or a header.
+ */
+export function pollLastError(fetched: TerminalInput): string | null {
+  if (fetched.status === 'changed' || fetched.status === 'not_modified') return null;
+  const reason = fetched.failureReason ?? 'http_status_error';
+  if (reason !== 'http_status_error') return reason;
+  const parts: string[] = [reason];
+  const status = fetched.failureHttpStatus;
+  if (status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599) {
+    parts.push(String(status));
+  }
+  const transport = fetched.failureTransportReason;
+  if (transport !== undefined && /^[a-z][a-z_]{0,39}$/.test(transport)) {
+    parts.push(transport);
+  }
+  return parts.join(':');
+}
 
 /**
  * Map a connector result onto the terminal state and commit it with any
@@ -509,10 +539,7 @@ async function commitTerminalState(
     nextPollAtMs = nowMs + jittered(intervalMs, options.random);
   }
 
-  const lastError =
-    fetched.status === 'changed' || fetched.status === 'not_modified'
-      ? null
-      : (fetched.failureReason ?? 'http_status_error');
+  const lastError = pollLastError(fetched);
 
   const requestsToday = await readIngestionBudget(options.executor, {
     sourceId: source.id,

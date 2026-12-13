@@ -174,6 +174,12 @@ export interface AiAttemptRecord {
     | 'skipped_deadline'
     | 'invalid_output';
   readonly durationMs: number;
+  /** Phase 76: stable output rejection code on invalid_output (mirrors
+   * AiOutputRejectCode in schema.ts) — code only, never raw output. */
+  readonly rejectionCode?:
+    'malformed_json' | 'schema_mismatch' | 'unknown_evidence_id' | 'empty_output';
+  /** Phase 76: this attempt was the one cheap primary-model repair. */
+  readonly repair?: true;
 }
 
 /** Terminal provider safety refusal — never retried on another model. */

@@ -133,7 +133,7 @@ import {
   type RichTextFailureReason,
 } from '../telegram/rich-text-envelope';
 import { SOUL_CATEGORY_EMOJIS } from '../ai/types';
-import { hasCredibleAttribution } from '../editorial/quote-credibility';
+import { isVerbatimCredibleQuote } from '../editorial/quote-credibility';
 import { classifyGamePageUrl } from '../game-links/game-page-links';
 import { isCrackReportUrl } from '../publishing/topic-filter';
 
@@ -391,7 +391,11 @@ interface RenderQuote {
  * the render fails. The text is the VERBATIM quote from the evidence;
  * the attribution is the quoted person's name.
  */
-function readQuote(value: unknown): RenderQuote | null | undefined {
+function readQuote(
+  value: unknown,
+  evidence: string,
+  storyText: string,
+): RenderQuote | null | undefined {
   if (value === undefined) {
     return undefined;
   }
@@ -406,11 +410,17 @@ function readQuote(value: unknown): RenderQuote | null | undefined {
   if (attribution !== undefined && (!isNonEmptyString(attribution) || attribution.length > 120)) {
     return null;
   }
-  // ADR-0086 §6 — a quote without a credible NAMED attribution is
-  // DROPPED (absent, not malformed): an anonymous quote never renders.
-  // The mapper strips such quotes at creation; this is the backstop for
-  // old stored drafts (the toaster's «the most-upvoted review»).
-  if (!hasCredibleAttribution(attribution as string | undefined)) {
+  // Phase 76 — the SAME verbatim + story-related validator as the
+  // mapper and the auto gate: anonymous, paraphrased, rumored or
+  // neighbouring-story quotes are DROPPED (absent, not malformed).
+  // This is the backstop for old stored drafts.
+  if (
+    !isVerbatimCredibleQuote(
+      { text, attribution: attribution as string | undefined },
+      evidence,
+      storyText,
+    )
+  ) {
     return undefined;
   }
   return { text, ...(attribution !== undefined ? { attribution } : {}) };
@@ -624,7 +634,15 @@ function parseEditorialDocument(documentJson: string): ParseResult {
   if (figures === null) {
     return { ok: false, reason: 'malformed_document' };
   }
-  const quote = readQuote(parsed['quote']);
+  const quote = readQuote(
+    parsed['quote'],
+    excerptText,
+    [
+      typeof parsed['gameName'] === 'string' ? parsed['gameName'] : '',
+      headline,
+      ...claims.map((claim) => claim.text),
+    ].join('\n'),
+  );
   if (quote === null) {
     return { ok: false, reason: 'malformed_document' };
   }

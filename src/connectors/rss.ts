@@ -381,6 +381,10 @@ export function createRssConnector(): SourceConnector {
       // earlier valid bound — see strongestRetryAfterLowerBound.
       let retryAfterSeconds: number | null = null;
       let failureReason: ConnectorFetchOutput['failureReason'] = null;
+      // Phase 76: detail of the SAME (last) failure — reset on every
+      // failure so a later malformed feed never inherits an old 403.
+      let failureHttpStatus: number | undefined;
+      let failureTransportReason: ConnectorFetchOutput['failureTransportReason'];
       const nextCursor: FeedCursor = { ...cursor };
 
       for (const feedUrl of urls) {
@@ -430,6 +434,8 @@ export function createRssConnector(): SourceConnector {
         if (!response.ok) {
           anyFailed = true;
           failureReason = mapFailureReason(response.reason);
+          failureHttpStatus = response.httpStatus;
+          failureTransportReason = response.reason;
           continue;
         }
         if (response.status === 304) {
@@ -447,11 +453,15 @@ export function createRssConnector(): SourceConnector {
         if (response.status < 200 || response.status >= 300) {
           anyFailed = true;
           failureReason = 'http_status_error';
+          failureHttpStatus = response.status;
+          failureTransportReason = undefined;
           continue;
         }
         if (!isXmlContentType(response.headers.get('content-type'))) {
           anyFailed = true;
           failureReason = 'unexpected_content_type';
+          failureHttpStatus = undefined;
+          failureTransportReason = undefined;
           continue;
         }
         const parsed = parseFeedDocument(response.bodyText);
@@ -459,6 +469,8 @@ export function createRssConnector(): SourceConnector {
           malformed += 1;
           anyFailed = true;
           failureReason = 'response_malformed';
+          failureHttpStatus = undefined;
+          failureTransportReason = undefined;
           continue;
         }
         anyChanged = true;
@@ -519,6 +531,7 @@ export function createRssConnector(): SourceConnector {
           requestCount,
           malformedCount: malformed,
           failureReason: null,
+          failureHttpStatus: 429,
         };
       }
       if (anyFailed) {
@@ -532,6 +545,8 @@ export function createRssConnector(): SourceConnector {
           requestCount,
           malformedCount: malformed,
           failureReason,
+          ...(failureHttpStatus !== undefined ? { failureHttpStatus } : {}),
+          ...(failureTransportReason !== undefined ? { failureTransportReason } : {}),
         };
       }
       if (!anyChanged) {

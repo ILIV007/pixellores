@@ -108,7 +108,11 @@ export const ADDITIONAL_REGISTRY_SOURCES: readonly RegistrySource[] = [
     name: 'Nintendo Life',
     connector: 'rss',
     lane: 'editorial',
-    endpoint: 'https://www.nintendolife.com/feeds/latest',
+    // Phase 76: official news feed (the topic filter keeps /news/ only
+    // anyway); /feeds/latest never polled successfully from the Worker.
+    // Seed runs only when a row is MISSING, so live D1 needs the narrow
+    // config_json endpoint update recorded in the phase handoff.
+    endpoint: 'https://www.nintendolife.com/feeds/news',
     trustTier: 84,
     intervalSeconds: 1800,
     dailyRequestBudget: 100,

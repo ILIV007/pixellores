@@ -57,6 +57,16 @@ export interface TraceableExcerpt {
 /** Hard bound for the traceable excerpt (UTF-16 code units; D1 TEXT). */
 export const EDITORIAL_EXCERPT_MAX_CHARS = 4000;
 
+/** Phase 76: THE evidence floor, shared by enrichment, the pre-AI gate
+ * and the auto gate. A headline plus a sentence or two (the live
+ * 82-479 char posts) is not evidence a post can stand on: below this,
+ * no AI call is made and no stored draft auto-publishes. */
+export const EDITORIAL_EVIDENCE_MIN_CHARS = 800;
+
+export function hasSufficientEvidence(text: string | undefined): boolean {
+  return (text?.trim().length ?? 0) >= EDITORIAL_EVIDENCE_MIN_CHARS;
+}
+
 /** Maximum traceable snippet text handed to the AI service (see 16 KiB check). */
 export const EDITORIAL_AI_SNIPPET_MAX_CHARS = 8000;
 
@@ -422,7 +432,15 @@ export function buildDraftDocument(input: {
         ? { figures: input.semanticDraft.figures }
         : {}),
       ...(input.semanticDraft.quote !== undefined &&
-      isVerbatimCredibleQuote(input.semanticDraft.quote, input.excerpt.text)
+      isVerbatimCredibleQuote(
+        input.semanticDraft.quote,
+        input.excerpt.text,
+        [
+          input.semanticDraft.gameName ?? '',
+          input.semanticDraft.headlineFa,
+          ...input.semanticDraft.claims.map((claim) => claim.text),
+        ].join('\n'),
+      )
         ? { quote: input.semanticDraft.quote }
         : {}),
       ...(input.semanticDraft.verdict !== undefined
