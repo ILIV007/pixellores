@@ -26,7 +26,8 @@ import { INGESTION_LIMITS } from '../domain/source/source-registry';
 import type { SafeHttpFailureReason } from '../shared/http/safe-http';
 import { safeHttpReasonToHealthReason } from '../shared/http/safe-http';
 import { parseFeedDocument, type ParsedFeedItem } from './xml/feed-reader';
-import { dedupeImageUrls, isHttpImageUrl } from '../domain/media/image-url';
+import { dedupeImageUrls, isDirectMp4Url, isHttpImageUrl } from '../domain/media/image-url';
+import { classifyEditorial } from '../domain/publishing/topic-filter';
 import { sha256Hex } from '../shared/ids/idempotency-key';
 import { normalizeRawItem, type NormalizedItemOut } from './normalize';
 import {
@@ -100,7 +101,51 @@ export function extractOgImages(html: string, max = OG_IMAGES_MAX_PER_ITEM): str
     if (url === null || !isHttpImageUrl(url)) continue;
     urls.push(url);
   }
+  // Phase 70: structured JSON-LD images (string/array/ImageObject) —
+  // the article's own gallery declaration, never inline <img> scraping.
+  for (const m of html
+    .slice(0, 262144)
+    .matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]{0,65536}?)<\/script>/gi)) {
+    try {
+      const walk = (v: unknown, d: number): void => {
+        if (d > 4 || urls.length >= 20) return;
+        if (Array.isArray(v)) return v.forEach((x) => walk(x, d + 1));
+        if (typeof v !== 'object' || v === null) return;
+        const r = v as Record<string, unknown>;
+        const img = r['image'];
+        for (const x of Array.isArray(img) ? img : [img]) {
+          const u = typeof x === 'string' ? x : (x as Record<string, unknown> | null)?.['url'];
+          if (isHttpImageUrl(u) && !isDirectMp4Url(u)) urls.push(u);
+        }
+        walk(r['@graph'], d + 1);
+      };
+      walk(JSON.parse(m[1] ?? ''), 0);
+    } catch {
+      /* malformed JSON-LD is not media */
+    }
+  }
   return dedupeImageUrls(urls, max);
+}
+
+/** Phase 70: og:video/twitter:player:stream only when a direct .mp4. */
+export function extractOgVideo(html: string): string | null {
+  for (const tag of (html.match(/<meta\b[^>]*>/gi) ?? []).slice(0, OG_IMAGE_MAX_META_TAGS)) {
+    const name = (
+      /(?:property|name)\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag)?.slice(1).find(Boolean) ?? ''
+    ).toLowerCase();
+    if (
+      !['og:video', 'og:video:url', 'og:video:secure_url', 'twitter:player:stream'].includes(name)
+    )
+      continue;
+    const url = /content\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag)?.slice(1).find(Boolean);
+    if (isDirectMp4Url(url)) return url;
+  }
+  const v = /<(?:video|source)\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+  for (const m of html.matchAll(v)) {
+    const u = (m[1] ?? m[2] ?? '').replaceAll('&amp;', '&');
+    if (isDirectMp4Url(u)) return u;
+  }
+  return null;
 }
 
 /**
@@ -194,7 +239,12 @@ async function resolveOgImages(input: {
   let stopped = false;
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]!;
-    if (item.imageUrl !== null) continue;
+    const trailer = classifyEditorial({
+      title: item.title ?? '',
+      canonicalUrl: item.link ?? item.guidPermalink,
+      categories: item.categories,
+    }).requiresVideo;
+    if (item.imageUrl !== null && !(trailer && !item.videoUrl)) continue;
     const articleUrl = item.link ?? item.guidPermalink ?? null;
     if (articleUrl === null) continue;
     const host = endpointHost(articleUrl);
@@ -237,14 +287,21 @@ async function resolveOgImages(input: {
     // (the legacy single-photo carrier); `imageUrls` is set only when
     // the page had more than one, so a single-image article is stored
     // exactly as before.
-    const ogImages = extractOgImages(result.bodyText);
-    if (ogImages.length > 0) {
-      items[index] = {
-        ...item,
-        imageUrl: ogImages[0]!,
-        ...(ogImages.length > 1 ? { imageUrls: ogImages } : {}),
-      };
-    }
+    const ogImages = dedupeImageUrls(
+      [
+        ...(item.imageUrls ?? (item.imageUrl ? [item.imageUrl] : [])),
+        ...extractOgImages(result.bodyText),
+      ],
+      4,
+    );
+    const videoUrl = item.videoUrl ?? extractOgVideo(result.bodyText) ?? undefined;
+    items[index] = {
+      ...item,
+      ...(ogImages.length
+        ? { imageUrl: ogImages[0]!, ...(ogImages.length > 1 ? { imageUrls: ogImages } : {}) }
+        : {}),
+      ...(videoUrl ? { videoUrl } : {}),
+    };
   }
   const current = [...new Set(seenNow)];
   return {
@@ -430,6 +487,7 @@ export function createRssConnector(): SourceConnector {
               imageUrl: rawItem.imageUrl,
               imageUrls: rawItem.imageUrls,
               categories: rawItem.categories,
+              videoUrl: rawItem.videoUrl,
             },
             stripDownloads,
             nowMs: effects.nowMs(),

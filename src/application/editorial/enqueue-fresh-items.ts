@@ -167,14 +167,13 @@ export async function enqueueFreshSourceItems(input: {
         // which is terminal (same rule as before this change).
         if (
           outcome.reason === 'off_topic_discount' ||
-          outcome.reason === 'off_topic_entertainment'
+          outcome.reason === 'off_topic_entertainment' ||
+          outcome.reason === 'trailer_video_missing'
         ) {
           await markSourceItemRejected(input.executor, { sourceItemId: item.id });
-          if (outcome.reason === 'off_topic_discount') {
-            filteredOffTopic += 1;
-          } else {
-            filteredEntertainment += 1;
-          }
+          if (outcome.reason === 'off_topic_discount') filteredOffTopic += 1;
+          else if (outcome.reason === 'trailer_video_missing') rejected += 1;
+          else filteredEntertainment += 1;
           break;
         }
         rejected += 1;

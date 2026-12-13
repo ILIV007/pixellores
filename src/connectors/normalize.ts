@@ -8,7 +8,8 @@
  * is NOT this module's concern.
  */
 import { INGESTION_LIMITS } from '../domain/source/source-registry';
-import { dedupeImageUrls } from '../domain/media/image-url';
+import { dedupeImageUrls, isDirectMp4Url } from '../domain/media/image-url';
+import { classifyEditorial } from '../domain/publishing/topic-filter';
 import { sha256Hex } from '../shared/ids/idempotency-key';
 
 /** Reviewed tracking-parameter denylist (ADR-0039 §5 — strip NOTHING else). */
@@ -229,6 +230,8 @@ export function buildRawProvenance(fields: {
    * most 4, first entry === imageUrl); absent unless > 1 image. */
   readonly imageUrls?: readonly string[] | null;
   readonly categories?: readonly string[] | null;
+  readonly videoUrl?: string | null;
+  readonly requiresVideo?: boolean;
 }): Record<string, unknown> {
   const provenance: Record<string, unknown> = {
     connector: fields.connector,
@@ -266,6 +269,8 @@ export function buildRawProvenance(fields: {
     ].slice(0, 12);
     if (cats.length) provenance.categories = cats;
   }
+  if (isDirectMp4Url(fields.videoUrl)) provenance.videoUrl = fields.videoUrl;
+  if (fields.requiresVideo !== undefined) provenance.requiresVideo = fields.requiresVideo;
   // Enforce the byte bound defensively (structured fields stay far below).
   if (JSON.stringify(provenance).length > INGESTION_LIMITS.rawJsonMaxBytes) {
     delete provenance.imageUrls;
@@ -294,6 +299,7 @@ export async function normalizeRawItem(input: {
     /** Order 6 — every usable article-page image URL (validated upstream). */
     readonly imageUrls?: readonly string[] | null;
     readonly categories?: readonly string[] | null;
+    readonly videoUrl?: string | null;
   };
   readonly stripDownloads: boolean;
   readonly nowMs: number;
@@ -379,6 +385,14 @@ export async function normalizeRawItem(input: {
         imageUrl: validatedImageUrl,
         imageUrls: validatedImageUrls.length > 1 ? validatedImageUrls : null,
         categories: raw.categories,
+        videoUrl: isDirectMp4Url(raw.videoUrl) ? raw.videoUrl : null,
+        // Phase 70: persist the classifier's trailer verdict (subject
+        // only — a passing body mention never requires video).
+        requiresVideo: classifyEditorial({
+          title,
+          canonicalUrl,
+          categories: raw.categories ?? undefined,
+        }).requiresVideo,
       }),
       imageUrl: validatedImageUrl,
       imageUrls: validatedImageUrls,

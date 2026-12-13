@@ -55,6 +55,7 @@ import {
   STORY_ENTITY_RELATION_MENTIONED,
 } from '../../domain/editorial/entity-mentions';
 import { isAppError } from '../../shared/errors/app-error';
+import { dedupeImageUrls, extractImageUrlsFromRawJson } from '../../domain/media/image-url';
 import { awaitWithDeadline, type DeadlineTimeoutScheduler } from '../../shared/time/deadline-wait';
 
 /** Editorial-owned read shape of a source_items row (traceable fields only). */
@@ -220,6 +221,33 @@ export async function findSourceItemRawJson(
   });
   if (row === null || row.raw_json === null) return null;
   return row.raw_json;
+}
+
+/** Phase 70: merge one Exa image into raw_json (deduped, cap 4). */
+export async function addSourceItemImage(
+  executor: DbExecutor,
+  id: string,
+  imageUrl: string,
+): Promise<void> {
+  const raw = await findSourceItemRawJson(executor, id);
+  if (raw === null) return;
+  let rec: Record<string, unknown>;
+  try {
+    rec = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const urls = dedupeImageUrls([...extractImageUrlsFromRawJson(raw), imageUrl], 4);
+  if (!urls.length) return;
+  rec['imageUrl'] = urls[0];
+  if (urls.length > 1) rec['imageUrls'] = urls;
+  else delete rec['imageUrls'];
+  const json = JSON.stringify(rec);
+  if (json.length > 16384) return;
+  await executor.run({
+    sql: `UPDATE source_items SET raw_json = ? WHERE id = ?`,
+    params: [json, id],
+  });
 }
 
 /**

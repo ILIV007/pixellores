@@ -123,7 +123,14 @@ import {
 import { contentTextHash } from '../../domain/publishing/publication-identity';
 import { readRewriteStatus } from '../../domain/editorial/mapper';
 import { findSourceItemRawJson, findStoryReferenceItems } from '../../adapters/db/editorial-store';
-import { extractImageUrlsFromRawJson, imageUrlHost } from '../../domain/media/image-url';
+import {
+  dedupeImageUrls,
+  extractImageUrlsFromRawJson,
+  extractVideoUrlFromRawJson,
+  imageUrlHost,
+  requiresVideoFromRawJson,
+} from '../../domain/media/image-url';
+import { categoriesFromRawJson, classifyEditorial } from '../../domain/publishing/topic-filter';
 import {
   createRichTextEnvelope,
   type RichTextEnvelope,
@@ -201,6 +208,15 @@ export interface PublicationChannelTransport {
    * REQUIRED-kind 'caption' envelope. The reply carries the photo's
    * file_id when Telegram returns one.
    */
+  sendVideoRich?: (input: {
+    readonly chatId: number | string;
+    readonly video: string;
+    readonly caption?: {
+      readonly kind: string;
+      readonly text: string;
+      readonly entities: readonly unknown[];
+    };
+  }) => Promise<{ readonly messageId: number; readonly videoFileId?: string }>;
   sendPhotoBytesRich?: (input: {
     readonly chatId: number | string;
     readonly photo: { readonly bytes: Uint8Array; readonly contentType: string };
@@ -403,6 +419,11 @@ export interface BotApiRichPublicationClient {
     readonly photo: { readonly bytes: Uint8Array; readonly contentType: string };
     readonly caption?: RichTextEnvelope;
   }) => Promise<{ readonly messageId: number; readonly photoFileId?: string }>;
+  readonly sendVideoRich?: (input: {
+    readonly chatId: number | string;
+    readonly video: string;
+    readonly caption?: RichTextEnvelope;
+  }) => Promise<{ readonly messageId: number; readonly videoFileId?: string }>;
 }
 
 /**
@@ -444,6 +465,21 @@ export function createBotApiPublicationTransport(
       }));
       return botApi.sendMediaGroupRich({ chatId: input.chatId, items });
     },
+    ...(botApi.sendVideoRich
+      ? {
+          async sendVideoRich(input: {
+            chatId: number | string;
+            video: string;
+            caption?: { kind: string; text: string; entities: readonly unknown[] };
+          }) {
+            return botApi.sendVideoRich!({
+              chatId: input.chatId,
+              video: input.video,
+              caption: input.caption as RichTextEnvelope | undefined,
+            });
+          },
+        }
+      : {}),
     async sendPhotoBytesRich(input) {
       return botApi.sendPhotoBytesRich({
         chatId: input.chatId,
@@ -1275,6 +1311,13 @@ export function createPublicationScheduler(deps: {
         readonly sentByUrl: boolean;
       }
     | {
+        readonly kind: 'video';
+        readonly photo: string;
+        readonly caption: RichTextEnvelope;
+        readonly assetId: string;
+        readonly sentByUrl: boolean;
+      }
+    | {
         readonly kind: 'album';
         readonly items: readonly EditorialPhotoItem[];
         readonly caption: RichTextEnvelope;
@@ -1303,12 +1346,15 @@ export function createPublicationScheduler(deps: {
     readonly imageUrl: string;
     readonly sourceItemId: string;
     readonly nowMs: number;
+    readonly type?: 'photo' | 'video';
   }): Promise<
     | { readonly ok: true; readonly item: EditorialPhotoItem }
     | { readonly ok: false; readonly reason: string }
   > {
     const assets = await deps.mediaAssets!.findAssetsByUrls([input.imageUrl]);
-    const candidates = assets.filter((asset) => asset.canonicalUrl === input.imageUrl);
+    const candidates = assets.filter(
+      (asset) => asset.canonicalUrl === input.imageUrl && asset.type === (input.type ?? 'photo'),
+    );
     const usable = candidates.filter(
       (asset) =>
         isPublishableRightsStatus(asset.rightsStatus) &&
@@ -1329,7 +1375,7 @@ export function createPublicationScheduler(deps: {
       }
       const created = await deps.mediaAssets!.insertUrlAsset({
         id: `mda:${randomToken()}`,
-        type: 'photo',
+        type: input.type ?? 'photo',
         canonicalUrl: input.imageUrl,
         sourceItemId: input.sourceItemId,
         rightsStatus: 'attribution_required',
@@ -1382,18 +1428,22 @@ export function createPublicationScheduler(deps: {
   async function collectEditorialPhotoCandidates(
     sourceItems: readonly { readonly id: string }[],
   ): Promise<readonly EditorialPhotoCandidate[]> {
-    const seenUrls = new Set<string>();
-    const candidates: EditorialPhotoCandidate[] = [];
+    const all: EditorialPhotoCandidate[] = [];
     for (const sourceItem of sourceItems) {
       const rawJson = await findSourceItemRawJson(deps.executor, sourceItem.id);
       if (rawJson === null) continue;
-      for (const url of extractImageUrlsFromRawJson(rawJson)) {
-        if (seenUrls.has(url)) continue;
-        seenUrls.add(url);
-        candidates.push({ url, sourceItemId: sourceItem.id });
-      }
+      for (const url of extractImageUrlsFromRawJson(rawJson))
+        all.push({ url, sourceItemId: sourceItem.id });
     }
-    return candidates;
+    // Phase 70: normalized + file-name dedup ACROSS items too (was exact).
+    const keep = new Set(
+      dedupeImageUrls(
+        all.map((c) => c.url),
+        Number.MAX_SAFE_INTEGER,
+      ),
+    );
+    const seen = new Set<string>();
+    return all.filter((c) => keep.has(c.url) && !seen.has(c.url) && seen.add(c.url));
   }
 
   /**
@@ -1468,6 +1518,47 @@ export function createPublicationScheduler(deps: {
     readonly documentJson: string;
     readonly nowMs: number;
   }): Promise<EditorialPhotoPlan> {
+    // Phase 70 send boundary: trailer subject => direct video or no post.
+    if (deps.mediaAssets !== undefined) {
+      try {
+        const refs = await findStoryReferenceItems(
+          deps.executor,
+          input.row.story_id,
+          POST_ALBUM_MAX_ITEMS,
+        );
+        const trailer = refs.some(
+          (r) =>
+            requiresVideoFromRawJson(r.raw_json) ??
+            classifyEditorial({
+              title: r.title,
+              canonicalUrl: r.canonical_url,
+              categories: categoriesFromRawJson(r.raw_json),
+            }).requiresVideo,
+        );
+        if (trailer) {
+          const ref = refs.find((r) => extractVideoUrlFromRawJson(r.raw_json));
+          if (!ref || deps.transport?.sendVideoRich === undefined)
+            return { kind: 'none', reason: 'trailer_video_missing' };
+          const asset = await resolveOneEditorialPhotoAsset({
+            imageUrl: extractVideoUrlFromRawJson(ref.raw_json)!,
+            sourceItemId: ref.id,
+            nowMs: input.nowMs,
+            type: 'video',
+          });
+          const cap = renderEditorialPostCaption(input.documentJson);
+          if (!asset.ok || !cap.ok) return { kind: 'none', reason: 'trailer_video_missing' };
+          return {
+            kind: 'video',
+            photo: asset.item.photo,
+            caption: cap.envelope,
+            assetId: asset.item.assetId,
+            sentByUrl: asset.item.sentByUrl,
+          };
+        }
+      } catch {
+        return { kind: 'none', reason: 'photo_resolution_failed' };
+      }
+    }
     const resolved = await resolveEditorialPhotoAssets(input);
     if (resolved.kind === 'none') {
       return resolved;
@@ -1784,6 +1875,68 @@ export function createPublicationScheduler(deps: {
               code: 'attempt_budget_spent',
             }
           : { publicationId: row.id, draftId: row.draft_id, outcome: 'fence_rejected' };
+      }
+      // Phase 70: proved non-delivery bad_request (one invalid photo can
+      // kill a group) -> try each photo alone; uncertain stops at once.
+      if (outcome.code === 'telegram_bad_request' && deps.transport.sendPhotoRich) {
+        for (const item of album.items) {
+          try {
+            const one = await deps.transport.sendPhotoRich({
+              chatId: destination,
+              photo: item.photo,
+              caption: album.caption,
+            });
+            if (!Number.isInteger(one.messageId) || one.messageId <= 0) break;
+            const rec = await recordPublicationMessage(deps.executor, {
+              publicationId: row.id,
+              chatId: destination,
+              messageId: one.messageId,
+              textHash,
+              nowMs,
+              ordinal: 0,
+            });
+            if (rec.kind === 'duplicate_message') break;
+            try {
+              if (item.sentByUrl && one.photoFileId)
+                await deps.mediaAssets?.markUploaded(item.assetId, one.photoFileId, nowMs);
+              await recordPublicationMediaUsages(deps.executor, {
+                publicationId: row.id,
+                usages: [{ ordinal: 0, mediaAssetId: item.assetId }],
+                nowMs,
+              });
+            } catch {
+              deps.logger.warn('publication.scheduler.photo_ledger_save_failed');
+            }
+            const term = await markClaimedPublished(deps.executor, {
+              publicationId: row.id,
+              generation,
+              nowMs,
+            });
+            if (term.kind === 'written') await recordPublicationCounted(row, nowMs);
+            return term.kind === 'written'
+              ? { publicationId: row.id, draftId: row.draft_id, outcome: 'sent' }
+              : { publicationId: row.id, draftId: row.draft_id, outcome: 'fence_rejected' };
+          } catch (e) {
+            const o = classifySendOutcome(e);
+            if (o.kind === 'uncertain') {
+              const m = await markClaimedUncertain(deps.executor, {
+                publicationId: row.id,
+                generation,
+                errorCode: o.code,
+                nowMs,
+              });
+              return m.kind === 'written'
+                ? {
+                    publicationId: row.id,
+                    draftId: row.draft_id,
+                    outcome: 'failed_unconfirmed',
+                    code: o.code,
+                  }
+                : { publicationId: row.id, draftId: row.draft_id, outcome: 'fence_rejected' };
+            }
+            if (o.code !== 'telegram_bad_request') break;
+          }
+        }
       }
       const marked = await markClaimedFailed(deps.executor, {
         publicationId: row.id,
@@ -2461,6 +2614,22 @@ export function createPublicationScheduler(deps: {
     // seam-less scheduler (`photo_seam_absent`) cannot look for photos
     // at all — it keeps its text-send contract instead of bricking
     // every send in a configuration that never had photos.
+    if (photo.kind === 'none' && photo.reason === 'trailer_video_missing') {
+      const dead = await markClaimedDeadLetter(deps.executor, {
+        publicationId: row.id,
+        generation,
+        errorCode: 'trailer_video_missing',
+        nowMs,
+      });
+      return dead.kind === 'written'
+        ? {
+            publicationId: row.id,
+            draftId: row.draft_id,
+            outcome: 'dead_lettered',
+            code: 'trailer_video_missing',
+          }
+        : { publicationId: row.id, draftId: row.draft_id, outcome: 'fence_rejected' };
+    }
     if (photo.kind === 'none' && photo.reason !== 'photo_seam_absent' && !photoLessAllowed) {
       const retryPlan = planRetryAfterProvedFailure({
         attempts: generation,
@@ -2534,23 +2703,33 @@ export function createPublicationScheduler(deps: {
       // The two sends share one result shape (the photo send adds
       // the optional file_id); the annotation keeps the union honest
       // for the ledger save below.
-      const sent: { readonly messageId: number; readonly photoFileId?: string } =
-        photo.kind === 'photo' && deps.transport.sendPhotoRich !== undefined
-          ? await deps.transport.sendPhotoRich({
+      const sent: {
+        readonly messageId: number;
+        readonly photoFileId?: string;
+        readonly videoFileId?: string;
+      } =
+        photo.kind === 'video' && deps.transport.sendVideoRich !== undefined
+          ? await deps.transport.sendVideoRich({
               chatId: destination,
-              photo: photo.photo,
+              video: photo.photo,
               caption: photo.caption,
             })
-          : photo.kind === 'generated' && deps.transport.sendPhotoBytesRich !== undefined
-            ? await deps.transport.sendPhotoBytesRich({
+          : photo.kind === 'photo' && deps.transport.sendPhotoRich !== undefined
+            ? await deps.transport.sendPhotoRich({
                 chatId: destination,
-                photo: { bytes: photo.bytes, contentType: photo.contentType },
+                photo: photo.photo,
                 caption: photo.caption,
               })
-            : await deps.transport.sendMessageRich({
-                chatId: destination,
-                content: render.envelope,
-              });
+            : photo.kind === 'generated' && deps.transport.sendPhotoBytesRich !== undefined
+              ? await deps.transport.sendPhotoBytesRich({
+                  chatId: destination,
+                  photo: { bytes: photo.bytes, contentType: photo.contentType },
+                  caption: photo.caption,
+                })
+              : await deps.transport.sendMessageRich({
+                  chatId: destination,
+                  content: render.envelope,
+                });
       if (!Number.isInteger(sent.messageId) || sent.messageId <= 0) {
         // A response without a usable message id proves nothing: uncertain,
         // and NOTHING is recorded (the ledger never records a guess).
@@ -2607,14 +2786,18 @@ export function createPublicationScheduler(deps: {
         // failure here never un-sends the post (the next send
         // re-resolves by URL and the evidence check still heals from
         // the recorded message).
-        if (photo.kind === 'photo' || photo.kind === 'generated') {
+        if (photo.kind === 'photo' || photo.kind === 'generated' || photo.kind === 'video') {
           try {
             if (
               photo.sentByUrl &&
-              sent.photoFileId !== undefined &&
+              (sent.photoFileId ?? sent.videoFileId) !== undefined &&
               deps.mediaAssets !== undefined
             ) {
-              await deps.mediaAssets.markUploaded(photo.assetId, sent.photoFileId, nowMs);
+              await deps.mediaAssets.markUploaded(
+                photo.assetId,
+                (sent.photoFileId ?? sent.videoFileId)!,
+                nowMs,
+              );
             }
             // The usage row records the photo on this publication;
             // 'duplicate_usage' is the idempotent absorption (a

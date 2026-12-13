@@ -87,7 +87,7 @@ async function seedItem(
   await executor.run({
     sql: `INSERT INTO source_items (id, source_id, external_id, canonical_url, title, body_excerpt,
             author, published_at, fetched_at, content_hash, raw_json, processing_status)
-          VALUES (?, ?, ?, ?, ?, ?, 'نویسندهٔ آزمون', ?, ?, ?, '{}', 'new')`,
+          VALUES (?, ?, ?, ?, ?, ?, 'نویسندهٔ آزمون', ?, ?, ?, '{"videoUrl":"https://cdn.example.com/t.mp4"}', 'new')`,
     params: [
       input.id,
       SOURCE_ID,
