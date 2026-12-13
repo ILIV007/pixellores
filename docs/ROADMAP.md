@@ -2269,3 +2269,12 @@ design; see the Phase 1B section above.)_
 - [x] Real web Auto-post switch, safe-auto, CSP/mobile/yellow-pixelly
       fixes, ready-draft Gemini re-rewrite (closer/Iran/report), bounded
       provenance/pacing/resources. No migration. Engineering phase next.
+
+## Phase 74 — final engineering (ADR-0105, app 1.70.0)
+
+- [x] Japan delay root-caused (mutable run_after queue place + regen
+      misattribution) and fixed to oldest enqueue; og:image newest by
+      date; breaker/refund/reserve verified already live in code;
+      no-AI draft formally dropped; OD-010/015/019 closed, OD-009
+      owner; failover OFF without token. No migration. Natural
+      clean-day proof Dec 15 remains the gate for the phone test.

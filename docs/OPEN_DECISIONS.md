@@ -16,16 +16,16 @@ ADR. New unresolved decisions would be added here with status Open.
 | OD-007 | `degraded` readiness semantics                                                    | Closed   | 2026-10-02 | ADR-0015 |
 | OD-008 | Worker name and environment resources                                             | Closed   | 2026-10-02 | ADR-0016 |
 | OD-009 | Source-data retention enforcement (`storeRawDays`)                                | **Open** | —          | —        |
-| OD-010 | The media rights-EVIDENCE model                                                   | **Open** | —          | —        |
+| OD-010 | The media rights-EVIDENCE model                                                   | Closed   | 2026-12-13 | ADR-0105 |
 | OD-011 | House footer + no source line in channel posts                                    | Closed   | 2026-11-22 | —        |
 | OD-012 | The AI presence slice: booleans in the admin panel, never a config inventory      | Closed   | 2026-11-27 | —        |
 | OD-013 | Rewrite block `pending` status (ADR-0070)                                         | Closed   | 2026-11-27 | ADR-0070 |
 | OD-014 | Rewrite flag OFF at handler execution                                             | Closed   | 2026-11-27 | ADR-0070 |
-| OD-015 | Backfill: drafts created while the rewrite flag was OFF                           | **Open** | —          | ADR-0070 |
+| OD-015 | Backfill: drafts created while the rewrite flag was OFF                           | Closed   | 2026-12-13 | ADR-0105 |
 | OD-016 | `quota_denied` consumes no rewrite attempt                                        | Closed   | 2026-11-27 | ADR-0070 |
 | OD-017 | Rewrite input excludes the source-report excerpt; `soulVersion` is prompt-encoded | Closed   | 2026-11-27 | ADR-0070 |
 | OD-018 | Editorial post render, v3 form (msg-16 shape)                                     | Closed   | 2026-11-22 | ADR-0071 |
-| OD-019 | Generated image in a real-photo album                                             | **Open** | —          | ADR-0072 |
+| OD-019 | Generated image in a real-photo album                                             | Closed   | 2026-12-13 | ADR-0105 |
 | OD-020 | Inbound rewrite: no channel-history memory                                        | Closed   | 2026-11-28 | ADR-0073 |
 | OD-021 | Inbound rewrite: no external fact verification                                    | Closed   | 2026-11-28 | ADR-0073 |
 | OD-022 | Inbound preview: Approve = Publish, one button, no held queue                     | Closed   | 2026-11-28 | ADR-0073 |
@@ -248,10 +248,11 @@ is a separate authorized round (durable job + independent fail-closed gate
 default OFF + real-path tests); NO activation without an explicit owner
 decision, consistent with every other gate in the project.
 
-**Decision:** none yet — **Open**. No ADR filed; this entry records the
-options only.
+**Decision:** none yet — **Open** (ADR-0105 re-checked Dec 13: storage
+18.3 MB on Dec 12 vs 500 MB cap; option A recommended when it matters;
+deleting provenance stays the owner's call).
 
-## OD-010 — The media rights-EVIDENCE model (scope / expiry / attribution) — **OPEN**
+## OD-010 — The media rights-EVIDENCE model (scope / expiry / attribution) — **CLOSED (ADR-0105: staged/R2 path unused and R2 banned; live hotlinks attribution_required; evidence model required again only if staged media is ever proposed)**
 
 **Opened:** the a279e13 review round (1.35.0). **Status:** Open — owner
 decision required BEFORE any live media publication.
@@ -398,7 +399,7 @@ inside a bounded retry would burn the engine's attempts for nothing.
 
 ---
 
-## OD-015 — Backfill: drafts created while the rewrite flag was OFF — **OPEN**
+## OD-015 — Backfill: drafts created while the rewrite flag was OFF — **CLOSED (ADR-0105: bridge enqueues rewrite for any gate-approved un-rewritten ready draft)**
 
 **Context:** drafts created while the flag is OFF (including the 20
 held v2 drafts) never get a `rewrite_draft` job — the job is enqueued
@@ -473,7 +474,7 @@ stamp can never claim a Soul the prompt does not carry.
 
 **Decision:** build the path (ADR-0074): layer 1 re-runs the fact-guard with the current folded lens over the draft's own stored claims + the stored source item, replacing the stored report only when the rebuild validates (item exists, content_hash matches, excerpt truncation matches, rebuilt report reads back as valid v1) under compare-and-swap, with one audit event — fail-closed, claims/excerpts/status untouched, grounding never loosened; layer 2 is migration 0013 (`draft_gate_evaluations`) + the progress-ordered bridge scan so deterministically-failing drafts sink below unevaluated ones. Schema 12 → 13, app 1.49.0. **Closed** 2026-11-28.
 
-## OD-019 — When, if ever, a generated image joins a real-photo album (+ disclosure wording) — **Open**
+## OD-019 — When, if ever, a generated image joins a real-photo album (+ disclosure wording) — **CLOSED (ADR-0105: never; regen is photo-less subset only, no AI label)**
 
 **Context:** the owner-approved image plan (2026-11-22) allows mixing —
 real photos first, a generated image last, the AI image marked in the
