@@ -184,13 +184,14 @@ export function createImageGenerationService(
       deps.logger.warn('ai.image.circuit_breaker_check_failed');
     }
 
-    const refundAttempt = async (_neurons: number): Promise<void> => {
+    const refundAttempt = async (neurons: number, unspent = false): Promise<void> => {
       try {
         await refundAiRequestAttempt(deps.executor, {
           provider: 'workers-ai',
           budgetKey: AI_IMAGE_BUDGET_KEY,
-          // ADR-0098: neurons are NOT refunded (CF bills failed calls too).
-          neuronCost: 0,
+          // ADR-0106: release only proven no-inference failures;
+          // timeouts/transients keep the conservative charge.
+          neuronCost: unspent ? neurons : 0,
           nowMs: deps.clock.now(),
         });
       } catch {
@@ -386,13 +387,13 @@ export function createImageGenerationService(
       if (outcome.kind === 'invalid_prompt') {
         // The prompt is the same for every model — hopping cannot help.
         // No provider work was done, so the attempt is refunded.
-        await refundAttempt(model.neuronsPerImage);
+        await refundAttempt(model.neuronsPerImage, true);
         lastReason = 'invalid_prompt';
         break;
       }
       if (outcome.kind === 'auth_failed') {
         // Binding-wide: no other model on this binding can succeed.
-        await refundAttempt(model.neuronsPerImage);
+        await refundAttempt(model.neuronsPerImage, true);
         lastReason = 'auth_failed';
         break;
       }
@@ -404,7 +405,7 @@ export function createImageGenerationService(
       }
       // transient / model_unavailable / quota_denied: refund, and the
       // breaker counts ONLY the provider-failure classes (never quota).
-      await refundAttempt(model.neuronsPerImage);
+      await refundAttempt(model.neuronsPerImage, outcome.kind !== 'transient');
       if (outcome.kind === 'transient' || outcome.kind === 'model_unavailable') {
         await noteBreakerFailure();
       }

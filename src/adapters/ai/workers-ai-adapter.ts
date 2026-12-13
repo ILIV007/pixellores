@@ -142,6 +142,9 @@ export function interpretRunResult(result: unknown): AiCallOutcome {
         ? { kind: 'ok', rawText: response }
         : { kind: 'ok', rawText: response, usage };
     }
+    // ADR-0106: inference happened but produced no answer — carry the
+    // reported use so the neuron pre-charge settles to actual.
+    if (usage !== undefined) return { kind: 'transient', usage };
   }
   return { kind: 'transient' };
 }

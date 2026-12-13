@@ -213,8 +213,8 @@ describe('ai-image-generation service (ADR-0072)', () => {
     if (outcome.kind !== 'deferred') return;
     expect(outcome.reason).toBe('quota_denied');
     expect(port.calls).toBe(1);
-    // No work was done — the attempt + neurons are refunded.
-    expect(await imageBudget()).toEqual({ requests: 0, neurons: 58 });
+    // No work was done — the attempt + neurons are refunded (ADR-0106).
+    expect(await imageBudget()).toEqual({ requests: 0, neurons: 0 });
     const runs = await aiRuns();
     expect(runs).toHaveLength(1);
     expect(runs[0]?.error_code).toBe('quota_denied');
@@ -242,7 +242,7 @@ describe('ai-image-generation service (ADR-0072)', () => {
     expect(outcome.kind).toBe('deferred');
     if (outcome.kind !== 'deferred') return;
     expect(outcome.reason).toBe('invalid_prompt');
-    expect(await imageBudget()).toEqual({ requests: 0, neurons: 58 });
+    expect(await imageBudget()).toEqual({ requests: 0, neurons: 0 });
     const runs = await aiRuns();
     expect(runs).toHaveLength(1);
     expect(runs[0]?.status).toBe('invalid');

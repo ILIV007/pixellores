@@ -96,6 +96,7 @@ import {
   classifyAiBudgetDenial,
   effectiveAutonomousCap,
   noteBudgetPressureWarning,
+  releaseUnspentAiNeurons,
   settleAutonomousAiNeurons,
 } from './ai-budget-pressure';
 import {
@@ -499,6 +500,15 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
         return { kind: 'deferred', reason: 'budget_store_error', attempts };
       }
 
+      const neuronCharge = {
+        provider: candidate.provider,
+        modelId: candidate.modelId,
+        bucketDate,
+        neuronEstimate,
+      };
+      const releaseNeurons = () =>
+        releaseUnspentAiNeurons(deps.executor, { ...neuronCharge, nowMs: deps.clock.now() });
+
       // ---- Post-authorization deadline guard: a grant that arrives in
       // time but whose processing crosses the deadline must not start any
       // provider work. The granted charge is REFUNDED best-effort
@@ -508,6 +518,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
       // NEVER a substitute for this service-level contract.
       if (deps.clock.now() >= deadlineAtMs) {
         await refundAttempt(candidate);
+        await releaseNeurons(); // no provider call started
         return deferredByDeadline(candidate);
       }
 
@@ -700,6 +711,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
           // quota condition, not a provider failure. It is a HARD quota
           // condition (the provider's own pool), so it maps to the
           // terminal budget classification when the ladder exhausts.
+          await releaseNeurons(); // provider quota rejection: no inference
           sawHardQuotaDenial = true;
           skippedProviders.add(candidate.provider);
           sharedQuotaProviders.add(candidate.provider);
@@ -714,6 +726,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
           // attempt, but do NOT count it toward the breaker — it is not a
           // provider-availability failure.
           await refundAttempt(candidate);
+          await releaseNeurons();
           skippedProviders.add(candidate.provider);
           authFailedProviders.add(candidate.provider);
           break;
@@ -723,6 +736,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
           // No provider completion: refund the attempt and count the
           // provider failure toward the breaker.
           await refundAttempt(candidate);
+          await releaseNeurons(); // retired/unknown model: 0 tokens live
           await noteBreakerFailure(candidate.provider);
           if (callOutcome.retryAfterMs !== undefined) {
             knownRetryAfterMs = Math.max(knownRetryAfterMs, callOutcome.retryAfterMs);
@@ -737,6 +751,13 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
           // No provider completion: refund the attempt and count the
           // provider failure toward THE CANDIDATE'S OWN account breaker.
           await refundAttempt(candidate);
+          // Reported use (empty answer) settles actual; an unclassified
+          // transient may have computed, so its pre-charge stands.
+          await settleAutonomousAiNeurons(deps.executor, {
+            ...neuronCharge,
+            usage: callOutcome.usage,
+            nowMs: deps.clock.now(),
+          });
           await noteBreakerFailure(candidate.provider);
           if (callOutcome.retryAfterMs !== undefined) {
             knownRetryAfterMs = Math.max(knownRetryAfterMs, callOutcome.retryAfterMs);

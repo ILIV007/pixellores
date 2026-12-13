@@ -224,8 +224,8 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
       expect(outcome.draft.headlineFa).toBe('تیتر خبر');
       expect(outcome.usage[0]).toMatchObject({
         provider: 'workers-ai',
-        modelId: '@cf/meta/llama-3.1-8b-instruct',
-        promptVersion: 'pixel-news-draft-v5',
+        modelId: '@cf/meta/llama-3.1-8b-instruct-fast',
+        promptVersion: 'pixel-news-draft-v6',
         inputTokens: 120,
         outputTokens: 64,
       });
@@ -242,7 +242,7 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
     const outcome = await buildService().generateNewsDraft(VALID_REQUEST);
     expect(outcome.kind).toBe('draft');
     expect(cfPort.calls.map((call) => call.modelId)).toEqual([
-      '@cf/meta/llama-3.1-8b-instruct',
+      '@cf/meta/llama-3.1-8b-instruct-fast',
       '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     ]);
     if (outcome.kind === 'draft') {
@@ -262,7 +262,7 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
     const outcome = await buildService().generateNewsDraft(VALID_REQUEST);
     expect(outcome.kind).toBe('draft');
     expect(cfPort.calls.map((call) => call.modelId)).toEqual([
-      '@cf/meta/llama-3.1-8b-instruct',
+      '@cf/meta/llama-3.1-8b-instruct-fast',
       '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     ]);
     if (outcome.kind === 'draft') {

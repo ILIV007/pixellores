@@ -386,7 +386,14 @@ async function directFetchArticle(
 
 /** Crude HTML→text: drop script/style/noscript blocks, strip tags, decode common entities. */
 export function htmlToText(html: string): string {
-  return html
+  // ADR-0106: article/main only when present — nav/sidebar boilerplate
+  // (a sidebar 'rumour' headline) false-flagged 6/6 fact guards live.
+  const blocks = (tag: string) =>
+    [...html.matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, 'gi'))].map((m) => m[1]!);
+  const body =
+    blocks('article').sort((a, b) => b.length - a.length)[0] ?? blocks('main')[0] ?? html;
+  return body
+    .replace(/<(nav|header|footer|aside)\b[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')

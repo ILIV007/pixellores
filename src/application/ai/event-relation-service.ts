@@ -57,6 +57,7 @@ import {
   classifyAiBudgetDenial,
   effectiveAutonomousCap,
   noteBudgetPressureWarning,
+  releaseUnspentAiNeurons,
   settleAutonomousAiNeurons,
 } from './ai-budget-pressure';
 import { AI_DAILY_REQUEST_ATTEMPT_CAPS, defaultProviderEligibility } from '../../domain/ai/policy';
@@ -498,11 +499,21 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
         return deferred('budget_store_error');
       }
 
+      const neuronCharge = {
+        provider: candidate.provider,
+        modelId: candidate.modelId,
+        bucketDate,
+        neuronEstimate,
+      };
+      const releaseNeurons = () =>
+        releaseUnspentAiNeurons(deps.executor, { ...neuronCharge, nowMs: deps.clock.now() });
+
       // ---- Post-authorization deadline guard (the granted charge is
       // REFUNDED best-effort — no provider call started, so no provider
       // work was consumed; charge-on-success, ai-policy-v2.3).
       if (deps.clock.now() >= context.deadlineAtMs) {
         await refundAttempt(candidate);
+        await releaseNeurons();
         return deferred('step_deadline');
       }
 
@@ -512,6 +523,8 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
       try {
         const port = deps.ports[candidate.provider];
         if (port === undefined) {
+          await refundAttempt(candidate);
+          await releaseNeurons(); // no provider call started
           return deferred('provider_unavailable');
         }
         const callWait = await awaitWithDeadline(
@@ -646,6 +659,7 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
         }
         case 'quota_denied': {
           record(candidate, 'failed', 'quota_denied', durationMs);
+          await releaseNeurons();
           context.skippedProviders.add(candidate.provider);
           return deferred('budget_denied');
         }
@@ -654,6 +668,7 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
           // The provider answered with an auth/config failure: refund the
           // charge (no completion), never a breaker count (ai-policy-v2.3).
           await refundAttempt(candidate);
+          await releaseNeurons();
           context.skippedProviders.add(candidate.provider);
           return deferred('provider_auth_failed');
         }
@@ -668,6 +683,15 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
           // No provider completion: refund the charge and count the
           // provider failure on THIS account's breaker (ai-policy-v2.3).
           await refundAttempt(candidate);
+          if (callOutcome.kind === 'model_unavailable') {
+            await releaseNeurons();
+          } else {
+            await settleAutonomousAiNeurons(deps.executor, {
+              ...neuronCharge,
+              usage: callOutcome.usage,
+              nowMs: deps.clock.now(),
+            });
+          }
           await noteBreakerFailure(candidate.provider);
           continue;
         }
