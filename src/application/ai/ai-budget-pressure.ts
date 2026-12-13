@@ -117,7 +117,7 @@ export async function noteBudgetPressureWarning(
 
 /**
  * ADR-0098: authorize one autonomous attempt AND, for Workers AI, its
- * non-refundable estimated neurons (separate `<provider>-neurons` row so
+ * estimated neurons (separate `<provider>-neurons` row so
  * token-usage recording cannot pollute it). A neuron denial refunds the
  * attempt and reports denied; callers classify it as budget pressure.
  * Gemini has no neuron row.
@@ -188,4 +188,17 @@ export async function settleAutonomousAiNeurons(
     delta: actual - input.neuronEstimate,
     nowMs: input.nowMs,
   }).catch(() => false);
+}
+
+/** ADR-0106: release a pre-charge ONLY when no inference can have run
+ * (call never started, model unavailable/retired, auth or provider
+ * quota rejection). Timeouts and unclassified transients keep the
+ * conservative charge — the call may still have computed. Each attempt
+ * reaches exactly one terminal settlement; the delta write is atomic
+ * and floored at 0, so concurrent attempts cannot double-refund. */
+export async function releaseUnspentAiNeurons(
+  executor: DbExecutor,
+  input: Parameters<typeof settleAutonomousAiNeurons>[1],
+): Promise<void> {
+  await settleAutonomousAiNeurons(executor, { ...input, usage: { neurons: 0 } });
 }

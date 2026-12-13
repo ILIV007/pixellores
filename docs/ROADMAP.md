@@ -2278,3 +2278,10 @@ design; see the Phase 1B section above.)_
       no-AI draft formally dropped; OD-010/015/019 closed, OD-009
       owner; failover OFF without token. No migration. Natural
       clean-day proof Dec 15 remains the gate for the phone test.
+
+## Phase 75 — neuron settlement (ADR-0106, app 1.71.0)
+
+- [x] Deprecated 8B ID (22 calls, 0 tokens) replaced by -fast; every
+      terminal path settles neurons (actual / proven-zero release /
+      conservative timeout); article-only direct fetch; prompt v6
+      claims per beat. No migration, no gate weakening.

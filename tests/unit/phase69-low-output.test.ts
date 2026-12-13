@@ -12,7 +12,7 @@ import { msUntilNextBudgetResume, tehranTimeHHMM } from '../../src/shared/time/t
 import { connectorEffects, createFetchMock } from '../helpers/fetch-mock';
 
 /** ADR-0100 — Dec 13 low output: stale spend, neuron estimate, parking, og re-fetch. */
-const MODEL = '@cf/meta/llama-3.1-8b-instruct';
+const MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
 describe('phase69 low-output fix', () => {
   it('draft gate: 47h+ and undated are stale before spend, fresh passes', () => {
     const now = 1_800_000_000_000;

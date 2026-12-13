@@ -179,6 +179,7 @@ export class WorkersAiRestAdapter implements AiProviderPort {
           case 403:
             return { kind: 'auth_failed' };
           case 404:
+          case 410: // retired model (CF 5028) — no inference ran
             return { kind: 'model_unavailable', retryAfterMs };
           default:
             return { kind: 'transient', retryAfterMs };

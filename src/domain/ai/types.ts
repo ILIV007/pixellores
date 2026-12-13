@@ -224,6 +224,8 @@ export type AiCallOutcome =
       readonly kind: 'transient';
       readonly retryAfterMs?: number;
       readonly transportErrorName?: string;
+      /** Reported use when the provider answered without usable text. */
+      readonly usage?: AiReportedUsage;
     }
   | { readonly kind: 'auth_failed' }
   | { readonly kind: 'deadline_exceeded' };

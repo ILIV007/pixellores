@@ -41,7 +41,7 @@ describe('AI model policy (ai-policy-v2.5)', () => {
     // ai-policy-v2.5 (ADR-0093): Llama — the v2 gemma/qwen reasoning
     // models return EMPTY content on the v5 prompt.
     expect(listModelsForProvider('workers-ai-backup').map((model) => model.modelId)).toEqual([
-      '@cf/meta/llama-3.1-8b-instruct',
+      '@cf/meta/llama-3.1-8b-instruct-fast',
       '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     ]);
     expect(listModelsForProvider('workers-ai-backup').map((model) => model.role)).toEqual([
@@ -87,14 +87,14 @@ describe('AI model policy (ai-policy-v2.5)', () => {
   });
 
   it('rejects unknown model ids for every provider', () => {
-    expect(isAllowedModel('workers-ai', '@cf/meta/llama-3.1-8b-instruct')).toBe(true);
+    expect(isAllowedModel('workers-ai', '@cf/meta/llama-3.1-8b-instruct-fast')).toBe(true);
     expect(isAllowedModel('workers-ai', '@cf/meta/llama-3.3-70b-instruct-fp8-fast')).toBe(true);
     expect(isAllowedModel('workers-ai', 'auto')).toBe(false);
     expect(isAllowedModel('workers-ai', 'gpt-4o')).toBe(false);
     expect(isAllowedModel('gemini', 'gemini-3.5-flash-lite')).toBe(true);
     expect(isAllowedModel('gemini', 'gemini-3.1-flash-lite')).toBe(true);
     expect(isAllowedModel('gemini', 'gemini-3.8-flash')).toBe(true);
-    expect(isAllowedModel('workers-ai-backup', '@cf/meta/llama-3.1-8b-instruct')).toBe(true);
+    expect(isAllowedModel('workers-ai-backup', '@cf/meta/llama-3.1-8b-instruct-fast')).toBe(true);
     expect(isAllowedModel('workers-ai-backup', '@cf/meta/llama-3.3-70b-instruct-fp8-fast')).toBe(
       true,
     );
@@ -151,7 +151,7 @@ describe('AI model policy (ai-policy-v2.5)', () => {
     // allowance — the same 120, on its OWN per-account row.
     expect(AI_DAILY_REQUEST_ATTEMPT_CAPS['workers-ai-backup']).toBe(120);
     expect(AI_DAILY_REQUEST_ATTEMPT_CAPS.gemini).toBe(40);
-    expect(AI_POLICY_VERSION).toBe('ai-policy-v2.5');
+    expect(AI_POLICY_VERSION).toBe('ai-policy-v2.6');
   });
 
   it('pins the budget-pressure thresholds BEFORE the 120 hard cap (ai-policy-v2.3)', () => {
@@ -176,7 +176,7 @@ describe('versioned prompt contract', () => {
     const second = buildNewsDraftSystemPrompt();
     expect(first).toBe(second);
     expect(first).toContain(AI_PROMPT_VERSION);
-    expect(AI_PROMPT_VERSION).toBe('pixel-news-draft-v5');
+    expect(AI_PROMPT_VERSION).toBe('pixel-news-draft-v6');
   });
 
   it('frames news text as untrusted data and forbids tools/HTML/publishing', () => {

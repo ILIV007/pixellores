@@ -164,7 +164,7 @@ describe('ADR-0098 selection, neurons, headroom', () => {
   it('neuron ceilings total under 50% of free; estimate is positive and model-aware', () => {
     expect(WORKERS_AI_TEXT_DAILY_NEURON_CAP + AI_IMAGE_DAILY_NEURON_CAP).toBeLessThan(5_000);
     const small = estimateWorkersAiNeurons({
-      modelId: '@cf/meta/llama-3.1-8b-instruct',
+      modelId: '@cf/meta/llama-3.1-8b-instruct-fast',
       inputChars: 7_000,
       maxOutputTokens: 1024,
     });

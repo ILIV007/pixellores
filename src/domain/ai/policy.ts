@@ -151,7 +151,7 @@
 import type { AiProvider } from './types';
 
 /** Version marker for the shipped allowlist/eligibility set. */
-export const AI_POLICY_VERSION = 'ai-policy-v2.5';
+export const AI_POLICY_VERSION = 'ai-policy-v2.6';
 
 /** Version marker for the shipped prompt contract (see ./prompt.ts).
  * v3 (ADR-0070): raw-extraction-only — the Soul v1 voice rules + the
@@ -159,7 +159,7 @@ export const AI_POLICY_VERSION = 'ai-policy-v2.5';
  * Gemini-only rewrite prompt v1. v2 prompts are still readable history
  * — the version is stamped on every ai_run, so a v2/v3 mix is always
  * attributable. */
-export const AI_PROMPT_VERSION = 'pixel-news-draft-v5';
+export const AI_PROMPT_VERSION = 'pixel-news-draft-v6';
 
 /** Rewrite-stage bounds (ADR-0070 §4–§5): Gemini-only, 1024 output
  * tokens (headline + summary + verdict + two enum fields — ADR-0086 §3
@@ -240,8 +240,9 @@ export const AI_MODEL_ALLOWLIST_V2: readonly AiModelRecord[] = [
     // ai-policy-v2.5 (ADR-0093): non-reasoning Llama — the v2 gemma/qwen
     // reasoning models return EMPTY content on the v5 prompt (they spend
     // the whole token budget thinking). Llama 3.1 8B returns a valid JSON
-    // draft in ~2 s live.
-    modelId: '@cf/meta/llama-3.1-8b-instruct',
+    // draft in ~2 s live. ADR-0106: that ID was deprecated (binding
+    // calls burn 0 tokens); the active -fast ID serves the same model.
+    modelId: '@cf/meta/llama-3.1-8b-instruct-fast',
     provider: 'workers-ai',
     role: 'primary',
     requiresEligibility: false,
@@ -253,7 +254,7 @@ export const AI_MODEL_ALLOWLIST_V2: readonly AiModelRecord[] = [
     requiresEligibility: false,
   },
   {
-    modelId: '@cf/meta/llama-3.1-8b-instruct',
+    modelId: '@cf/meta/llama-3.1-8b-instruct-fast',
     provider: 'workers-ai-backup',
     role: 'primary',
     requiresEligibility: false,
@@ -379,7 +380,7 @@ export const WORKERS_AI_TEXT_DAILY_NEURON_CAP = 4_400;
 /** Official CF rates (developers.cloudflare.com/workers-ai/platform/pricing,
  * read 2026-12-12): neurons per M input/output tokens. */
 const WORKERS_AI_NEURON_RATES: Readonly<Record<string, readonly [number, number]>> = {
-  '@cf/meta/llama-3.1-8b-instruct': [25_608, 75_147],
+  '@cf/meta/llama-3.1-8b-instruct-fast': [25_608, 75_147],
   '@cf/meta/llama-3.3-70b-instruct-fp8-fast': [26_668, 204_805],
 };
 
