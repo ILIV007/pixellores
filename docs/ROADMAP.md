@@ -2256,3 +2256,10 @@ design; see the Phase 1B section above.)_
 - [x] Verbatim quote, entity+event story dedup, distinct-fact substance,
       heavy-claim Exa check, Persian/bidi/figures/spoiler/🚨/link guards.
       No migration. Provider/panel phases remain next.
+
+## Phase 72 — providers/content completion (ADR-0103, app 1.68.0)
+
+- [x] DSOGaming/Esports Insider/Nintendo Life/TorrentFreak RSS with
+      per-provider filters, crack full-report + source link, Humble
+      Choice never free. Epic/GamerPower/charts blockers in ADR-0103.
+      No migration. Panel/engineering phases remain next.

@@ -34,6 +34,7 @@ import type { EntityMentionsReport } from './entity-mentions';
 import type { EventRelationDecisionReport } from './event-relation-decision';
 import { isVerbatimCredibleQuote } from './quote-credibility';
 import { classifyGamePageUrl } from '../game-links/game-page-links';
+import { isCrackReportUrl } from '../publishing/topic-filter';
 
 /** Fixed draft layout id for this phase's renderer contract. */
 export const EDITORIAL_DRAFT_LAYOUT = 'news_v1' as const;
@@ -290,6 +291,8 @@ export function buildDraftDocument(input: {
   readonly externalCorroboration?: ExternalCorroborationRecord;
   /** Phase 71: allowlisted store URL verbatim from the source, if any. */
   readonly gamePageUrl?: string;
+  /** Phase 72: crack report-source URL (allowlisted hosts only). */
+  readonly reportUrl?: string;
 }): {
   readonly layout: typeof EDITORIAL_DRAFT_LAYOUT;
   readonly title: string;
@@ -333,6 +336,7 @@ export function buildDraftDocument(input: {
     readonly rawVerdict?: string;
     readonly gameName?: string;
     readonly gamePageUrl?: string;
+    readonly reportUrl?: string;
     readonly evidenceGuard: EvidenceGuardReport;
     readonly candidateDiscovery: CandidateDiscoveryReport;
     readonly candidateAssessment: CandidateAssessmentReport;
@@ -429,6 +433,9 @@ export function buildDraftDocument(input: {
         : {}),
       ...(input.gamePageUrl !== undefined && classifyGamePageUrl(input.gamePageUrl).ok
         ? { gamePageUrl: input.gamePageUrl }
+        : {}),
+      ...(input.reportUrl !== undefined && isCrackReportUrl(input.reportUrl)
+        ? { reportUrl: input.reportUrl }
         : {}),
       evidenceGuard: input.evidenceGuard,
       candidateDiscovery: input.candidateDiscovery,

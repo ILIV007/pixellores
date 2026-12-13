@@ -96,3 +96,50 @@ describe('topic filter — the non-matches that keep it honest', () => {
     expect(classifyEditorial({ title: '' }).lane).toBe('core_gaming');
   });
 });
+
+describe('phase 72 provider filters', () => {
+  const c = (title: string, canonicalUrl: string, excerpt = '') =>
+    classifyEditorial({ title, canonicalUrl, excerpt });
+  it('Nintendo Life news only; ESI major only; TorrentFreak gaming DRM only', () => {
+    expect(
+      c('Spyro Switch 2 game', 'https://www.nintendolife.com/news/2026/12/spyro').lane,
+    ).not.toBe('reject');
+    expect(c('Poll: best box art', 'https://www.nintendolife.com/features/poll').reason).toBe(
+      'provider_not_news',
+    );
+    expect(c('FURIA reach Major final', 'https://esportsinsider.com/2026/12/furia').lane).not.toBe(
+      'reject',
+    );
+    expect(c('Team wins SEA qualifier', 'https://esportsinsider.com/2026/12/q').reason).toBe(
+      'provider_routine_esports',
+    );
+    expect(
+      c('Proton VPN blocklists', 'https://torrentfreak.com/proton', 'VPN piracy blocklist').reason,
+    ).toBe('provider_not_gaming');
+  });
+  it('crack is a full report or nothing; Humble Choice is not free', () => {
+    const full = c(
+      'Game cracked',
+      'https://www.dsogaming.com/news/x-cracked/',
+      'The Denuvo anti-tamper DRM was cracked by the EMPRESS group; status: cracked.',
+    );
+    expect(full.lane).not.toBe('reject');
+    expect(
+      c('Game cracked', 'https://www.dsogaming.com/news/y-cracked/', 'It happened.').reason,
+    ).toBe('crack_incomplete_report');
+    expect(
+      c(
+        'Game cracked',
+        'https://www.dsogaming.com/news/z-cracked/',
+        'Denuvo cracked by EMPRESS group. Free download here.',
+      ).reason,
+    ).toBe('piracy_download');
+    expect(c('Free games in Humble Choice', 'https://www.ign.com/articles/x').lane).toBe('reject');
+    expect(c('Unofficial PC port of a game', 'https://www.dsogaming.com/news/p/').reason).toBe(
+      'unofficial_port_unclear_rights',
+    );
+    expect(
+      c('Mirror Edge mod improves performance', 'https://www.dsogaming.com/mods/m/').lane,
+    ).not.toBe('reject');
+  });
+});

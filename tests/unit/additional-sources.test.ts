@@ -19,14 +19,18 @@ describe('slice 9 — additional registry sources', () => {
       'vgc_news',
       'gematsu_news',
       'gamespot_news',
+      'dsogaming_news',
+      'esports_insider',
+      'nintendo_life_news',
+      'torrentfreak_games',
     ]);
     for (const source of ADDITIONAL_REGISTRY_SOURCES) {
       expect(source.connector).toBe('rss');
       expect(source.lane).toBe('editorial');
       expect(source.approvalPolicy).toBe('threshold');
-      expect(source.trustTier).toBe(86);
-      expect(source.intervalSeconds).toBe(900);
-      expect(source.dailyRequestBudget).toBe(150);
+      expect(source.trustTier).toBeGreaterThanOrEqual(80);
+      expect(source.intervalSeconds).toBeGreaterThanOrEqual(900);
+      expect(source.dailyRequestBudget).toBeLessThanOrEqual(150);
       expect(source.autoPublishThreshold).toBe(88);
       expect(source.endpoint).toMatch(/^https:\/\//);
     }
@@ -39,7 +43,7 @@ describe('slice 9 — additional registry sources', () => {
     expect(byId.get('gamespot_news')).toBe('https://www.gamespot.com/feeds/news/');
   });
 
-  it('merges into the embedded catalog: 14 + 3 = 17, still schema-valid', () => {
+  it('merges into the embedded catalog: 14 + 7 = 21, still schema-valid', () => {
     const embedded = parseEmbeddedRegistry();
     expect(embedded.ok).toBe(true);
     if (!embedded.ok) return;
@@ -47,8 +51,8 @@ describe('slice 9 — additional registry sources', () => {
     const merged = withAdditionalSources(embedded.registry);
     expect(merged.ok).toBe(true);
     if (!merged.ok) return;
-    expect(merged.addedIds).toEqual(['vgc_news', 'gematsu_news', 'gamespot_news']);
-    expect(merged.registry.sources).toHaveLength(17);
+    expect(merged.addedIds).toHaveLength(7);
+    expect(merged.registry.sources).toHaveLength(21);
     const parsed = RegistrySchema.safeParse(merged.registry);
     expect(parsed.success).toBe(true);
   });

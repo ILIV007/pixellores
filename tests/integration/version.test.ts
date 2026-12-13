@@ -36,7 +36,7 @@ describe('GET /version via SELF', () => {
       'environment',
       'schemaVersion',
     ]);
-    expect(body['applicationVersion']).toBe('1.67.0');
+    expect(body['applicationVersion']).toBe('1.68.0');
     expect(body['commit']).toBe('local-dev');
     expect(body['schemaVersion']).toBe(17);
     expect(body['environment']).toBe('development');

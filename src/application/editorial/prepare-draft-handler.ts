@@ -269,6 +269,7 @@ import {
   type RecentStoryRow,
 } from '../../adapters/db/near-dup-store';
 import { extractSourceGamePageUrl } from '../../domain/game-links/game-page-links';
+import { isCompleteCrackReport } from '../../domain/publishing/topic-filter';
 import { randomToken } from '../../domain/admin-post/fingerprint';
 import { buildCandidateAssessmentReport } from '../../domain/editorial/candidate-assessment';
 import { buildCandidateMatchingReport } from '../../domain/editorial/candidate-matching';
@@ -2136,6 +2137,9 @@ export function createEditorialPrepareDraftHandler(
           enrichment,
           externalCorroboration,
           gamePageUrl: extractSourceGamePageUrl(`${excerpt.text}\n${item.raw_json ?? ''}`),
+          reportUrl: isCompleteCrackReport(item.title, excerpt.text, item.canonical_url)
+            ? (item.canonical_url ?? undefined)
+            : undefined,
           entityMentions: resolution.report,
           // R1.17: the bounded relation step's versioned ledger — rides in
           // the SAME fenced draft INSERT (the decision ledger of THIS input).
