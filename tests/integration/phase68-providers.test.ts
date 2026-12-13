@@ -34,6 +34,6 @@ describe('phase68 fresh selection', () => {
     await item('reddit', 'r', NOW - 1000);
     await item('igdb', 'n', NOW - 1000);
     const rows = await listFreshSourceItems(ex, { limit: 25, freshAfterMs: NOW - 48 * 3600e3 });
-    expect(rows.map((r) => r.id)).toEqual(['a0', 'a1', 'a2', 'a3', 'b1']);
+    expect(rows.map((r) => r.id)).toEqual(['b1', 'a7', 'a6', 'a5', 'a4']); // ADR-0100 freshest-first;
   });
 });

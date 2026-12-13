@@ -33,6 +33,13 @@ export function msUntilNextTehranMidnight(nowMs: number): number {
   return remaining > 0 ? remaining : dayMs;
 }
 
+/** ADR-0100: budget-parked jobs resume 07:00 Tehran of the NEXT budget
+ * day (window open), never 00:05 — and never the same budget day, so a
+ * park cannot re-deny and burn an attempt. */
+export function msUntilNextBudgetResume(nowMs: number): number {
+  return msUntilNextTehranMidnight(nowMs) + 7 * 60 * 60 * 1000;
+}
+
 /** Epoch ms of the start of the Tehran calendar day containing nowMs. */
 export function tehranDayStartMs(nowMs: number): number {
   const dayMs = 24 * 60 * 60 * 1000;

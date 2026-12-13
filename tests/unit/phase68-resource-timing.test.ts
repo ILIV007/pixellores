@@ -159,7 +159,7 @@ describe('ADR-0098 selection, neurons, headroom', () => {
       ],
       limit: 5,
     });
-    expect(picked.map((x) => x.id)).toEqual(['a1', 'b1', 'c1', 'a2', 'b2']);
+    expect(picked.map((x) => x.id)).toEqual(['a2', 'b2', 'c1', 'a1', 'b1']);
   });
   it('neuron ceilings total under 50% of free; estimate is positive and model-aware', () => {
     expect(WORKERS_AI_TEXT_DAILY_NEURON_CAP + AI_IMAGE_DAILY_NEURON_CAP).toBeLessThan(5_000);

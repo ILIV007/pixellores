@@ -27,6 +27,7 @@ import type { SafeHttpFailureReason } from '../shared/http/safe-http';
 import { safeHttpReasonToHealthReason } from '../shared/http/safe-http';
 import { parseFeedDocument, type ParsedFeedItem } from './xml/feed-reader';
 import { dedupeImageUrls, isHttpImageUrl } from '../domain/media/image-url';
+import { sha256Hex } from '../shared/ids/idempotency-key';
 import { normalizeRawItem, type NormalizedItemOut } from './normalize';
 import {
   budgetDenialKindOf,
@@ -44,6 +45,11 @@ import {
 interface FeedCursorEntry {
   readonly etag: string | null;
   readonly lastModified: string | null;
+  /** ADR-0100: short hashes of imageless article URLs already seen in
+   * a committed poll (bounded). A re-polled duplicate can never heal
+   * its photo, so re-fetching its og:image only burns the request
+   * budget (VGC: 132/150 by 11:45 on Dec 13, 1+8 per poll). */
+  readonly ogSeen?: readonly string[];
 }
 
 type FeedCursor = Record<string, FeedCursorEntry>;
@@ -59,6 +65,8 @@ type FeedCursor = Record<string, FeedCursorEntry>;
  * stops og:image for the poll only — the feed items still commit.
  */
 const OG_IMAGE_MAX_PER_FEED = 8;
+/** Bounded seen-hash cache per feed (cursor stays well under its cap). */
+const OG_SEEN_MAX = 120;
 /** og:image lives in <head>: 256 KiB is far more than enough. */
 const OG_IMAGE_BYTE_CAP = 256 * 1024;
 const OG_IMAGE_TIMEOUT_MS = 5_000;
@@ -127,6 +135,13 @@ function parseCursor(cursor: string | null): FeedCursor {
           etag: typeof entry.etag === 'string' ? entry.etag.slice(0, 256) : null,
           lastModified:
             typeof entry.lastModified === 'string' ? entry.lastModified.slice(0, 128) : null,
+          ...(Array.isArray(entry.ogSeen)
+            ? {
+                ogSeen: entry.ogSeen
+                  .filter((h): h is string => typeof h === 'string' && /^[0-9a-f]{16}$/.test(h))
+                  .slice(0, OG_SEEN_MAX),
+              }
+            : {}),
         };
       }
     }
@@ -165,18 +180,30 @@ async function resolveOgImages(input: {
   readonly items: readonly ParsedFeedItem[];
   readonly effects: ConnectorFetchInput['effects'];
   readonly requestCount: number;
-}): Promise<{ readonly items: readonly ParsedFeedItem[]; readonly requestCount: number }> {
+  readonly ogSeen: readonly string[];
+}): Promise<{
+  readonly items: readonly ParsedFeedItem[];
+  readonly requestCount: number;
+  readonly ogSeen: readonly string[];
+}> {
   let requestCount = input.requestCount;
   let attempts = 0;
   const items = [...input.items];
+  const seenBefore = new Set(input.ogSeen);
+  const seenNow: string[] = [];
+  let stopped = false;
   for (let index = 0; index < items.length; index += 1) {
-    if (attempts >= OG_IMAGE_MAX_PER_FEED) break;
     const item = items[index]!;
     if (item.imageUrl !== null) continue;
     const articleUrl = item.link ?? item.guidPermalink ?? null;
     if (articleUrl === null) continue;
     const host = endpointHost(articleUrl);
     if (host === null) continue;
+    // ADR-0100: only URLs never seen in a committed poll can gain a
+    // photo; everything imageless this poll is remembered either way.
+    const hash = (await sha256Hex(articleUrl)).slice(0, 16);
+    seenNow.push(hash);
+    if (stopped || seenBefore.has(hash) || attempts >= OG_IMAGE_MAX_PER_FEED) continue;
     attempts += 1;
     let result: Awaited<ReturnType<typeof input.effects.safeFetch>>;
     try {
@@ -192,15 +219,16 @@ async function resolveOgImages(input: {
         allowedHosts: [host],
       });
     } catch {
-      // A transport throw (incl. an authority failure) stops og:image
-      // for this feed — the feed items still commit below.
-      break;
+      // A transport throw stops og:image fetches (items still commit;
+      // the loop only finishes recording seen hashes).
+      stopped = true;
+      continue;
     }
     requestCount += result.requestCount;
     if (!result.ok) {
       // A budget denial stops og:image for the poll; any other
       // failure only skips this article.
-      if (budgetDenialKindOf(result.reason) !== null) break;
+      if (budgetDenialKindOf(result.reason) !== null) stopped = true;
       continue;
     }
     if (result.status !== 200) continue;
@@ -218,7 +246,12 @@ async function resolveOgImages(input: {
       };
     }
   }
-  return { items, requestCount };
+  const current = [...new Set(seenNow)];
+  return {
+    items,
+    requestCount,
+    ogSeen: [...current, ...input.ogSeen.filter((h) => !current.includes(h))].slice(0, OG_SEEN_MAX),
+  };
 }
 
 function feedUrls(config: Record<string, unknown>): string[] {
@@ -377,7 +410,9 @@ export function createRssConnector(): SourceConnector {
           items: parsed.feed.items,
           effects,
           requestCount,
+          ogSeen: entry.ogSeen ?? [],
         });
+        nextCursor[feedUrl] = { ...nextCursor[feedUrl]!, ogSeen: withImages.ogSeen };
         requestCount = withImages.requestCount;
         for (const rawItem of withImages.items) {
           const normalized = await normalizeRawItem({

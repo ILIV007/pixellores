@@ -442,10 +442,8 @@ describe('slice 9 — the wired autonomous chain', () => {
     });
     expect(report).toEqual({
       scanned: 4,
-      // ADR-0088 §2 stage 3: the per-source cap (2) takes the two
-      // oldest survivors (A, B); the free-game item is the third from
-      // the same source, so it is NOT selected this pass — it stays
-      // `new`, unfiltered, and drafts on the next pass.
+      // ADR-0100: the per-source cap (2) takes the two FRESHEST
+      // survivors (B, free-game); A stays `new` for the next pass.
       enqueued: 2,
       alreadyQueued: 0,
       rejected: 0,
@@ -459,10 +457,10 @@ describe('slice 9 — the wired autonomous chain', () => {
       sql: `SELECT id, processing_status FROM source_items ORDER BY published_at ASC`,
     });
     expect(statuses.rows).toEqual([
-      { id: ITEM_A_ID, processing_status: 'queued' },
+      { id: ITEM_A_ID, processing_status: 'new' },
       { id: ITEM_B_ID, processing_status: 'queued' },
       { id: toasterId, processing_status: 'rejected' },
-      { id: freeId, processing_status: 'new' },
+      { id: freeId, processing_status: 'queued' },
     ]);
     // Zero jobs for the toaster — it never reached the queue, so no AI
     // tokens were ever spent on it.
@@ -471,7 +469,7 @@ describe('slice 9 — the wired autonomous chain', () => {
       params: [toasterId],
     });
     expect(toasterJobs.rows[0]?.n).toBe(0);
-    // A second drain pass sees the unselected free-game item (still
+    // A second drain pass sees the unselected item A (still
     // `new`) and enqueues it — it was never filtered, only capped. The
     // toaster never re-enters.
     const second = await enqueueFreshSourceItems({

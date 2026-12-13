@@ -34,6 +34,7 @@
  */
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import {
+  adjustAiNeuronCharge,
   authorizeAiRequestAttempt,
   readAiBudget,
   refundAiRequestAttempt,
@@ -43,9 +44,10 @@ import {
   AI_BUDGET_PRESSURE_RESERVE_UNITS,
   AI_BUDGET_PRESSURE_WARNING_REQUESTS,
   WORKERS_AI_TEXT_DAILY_NEURON_CAP,
+  actualWorkersAiNeurons,
   estimateWorkersAiNeurons,
 } from '../../domain/ai/policy';
-import type { AiProvider } from '../../domain/ai/types';
+import type { AiProvider, AiReportedUsage } from '../../domain/ai/types';
 
 /**
  * The effective cap the AUTONOMOUS chain authorizes against: the hard
@@ -130,22 +132,60 @@ export async function authorizeAutonomousAiAttempt(
     readonly inputChars: number;
     readonly maxOutputTokens: number;
   },
-): Promise<{ kind: 'authorized' | 'denied'; bucketDate: string; neuronDenied?: boolean }> {
+): Promise<{
+  kind: 'authorized' | 'denied';
+  bucketDate: string;
+  neuronDenied?: boolean;
+  neuronEstimate: number;
+}> {
   const attempt = await authorizeAiRequestAttempt(executor, input);
-  if (attempt.kind === 'denied' || input.provider === 'gemini') return attempt;
+  if (attempt.kind === 'denied' || input.provider === 'gemini')
+    return { ...attempt, neuronEstimate: 0 };
+  const neuronEstimate = estimateWorkersAiNeurons(input);
   const neurons = await authorizeAiRequestAttempt(executor, {
     provider: input.provider,
     budgetKey: `${input.provider}-neurons`,
     cap: Number.MAX_SAFE_INTEGER,
     nowMs: input.nowMs,
-    neuronCost: estimateWorkersAiNeurons(input),
+    neuronCost: neuronEstimate,
     neuronCap: WORKERS_AI_TEXT_DAILY_NEURON_CAP,
   });
   if (neurons.kind === 'denied') {
     await refundAiRequestAttempt(executor, { provider: input.provider, nowMs: input.nowMs }).catch(
       () => false,
     );
-    return { kind: 'denied', bucketDate: attempt.bucketDate, neuronDenied: true };
+    return {
+      kind: 'denied',
+      bucketDate: attempt.bucketDate,
+      neuronDenied: true,
+      neuronEstimate: 0,
+    };
   }
-  return attempt;
+  return { ...attempt, neuronEstimate };
+}
+
+/** ADR-0100: best-effort settlement of the conservative pre-charge to
+ * the provider's actual use. No reported usage = estimate stands; a
+ * store failure never fails the run. The 4,400 cap still gates every
+ * pre-charge, so settled text+images stay <50% of free. */
+export async function settleAutonomousAiNeurons(
+  executor: DbExecutor,
+  input: {
+    readonly provider: AiProvider;
+    readonly modelId: string;
+    readonly bucketDate: string;
+    readonly neuronEstimate: number;
+    readonly usage?: AiReportedUsage;
+    readonly nowMs: number;
+  },
+): Promise<void> {
+  if (input.neuronEstimate <= 0) return;
+  const actual = actualWorkersAiNeurons(input);
+  if (actual === null) return;
+  await adjustAiNeuronCharge(executor, {
+    provider: input.provider,
+    bucketDate: input.bucketDate,
+    delta: actual - input.neuronEstimate,
+    nowMs: input.nowMs,
+  }).catch(() => false);
 }

@@ -25,7 +25,7 @@ import {
 import { storyKeyForSnapshot } from '../../src/domain/editorial/identity';
 import { authorizeAiRequestAttempt, readAiBudget } from '../../src/adapters/db/ai-budget-store';
 import { findJobById, claimJob } from '../../src/adapters/db/job-store';
-import { msUntilNextTehranMidnight } from '../../src/shared/time/tehran-day';
+import { msUntilNextBudgetResume } from '../../src/shared/time/tehran-day';
 
 /**
  * Phase 5A integration suite (ADR-0042): the FIRST integrated local path
@@ -925,7 +925,7 @@ describe('scenario 6 — gates and typed failures stay offline', () => {
     expect(job!.last_error).toBe('job_budget_parked');
     // One attempt consumed, two preserved for after the reset.
     expect(job!.attempts).toBe(1);
-    expect(job!.run_after).toBe(NOW + msUntilNextTehranMidnight(NOW) + 5 * 60 * 1000);
+    expect(job!.run_after).toBe(NOW + msUntilNextBudgetResume(NOW));
   });
 
   it('budget pressure (reserve window): PARKS the same way (ADR-0083)', async () => {
@@ -965,7 +965,7 @@ describe('scenario 6 — gates and typed failures stay offline', () => {
     expect(job!.status).toBe('retry_wait');
     expect(job!.last_error).toBe('job_budget_parked');
     expect(job!.attempts).toBe(1);
-    expect(job!.run_after).toBe(NOW + msUntilNextTehranMidnight(NOW) + 5 * 60 * 1000);
+    expect(job!.run_after).toBe(NOW + msUntilNextBudgetResume(NOW));
   });
 
   it('budget store failure: distinct typed retry, zero provider calls', async () => {

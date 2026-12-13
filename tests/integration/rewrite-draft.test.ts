@@ -16,7 +16,7 @@ import { buildCandidateDiscoveryReport } from '../../src/domain/editorial/candid
 import { buildCandidateAssessmentReport } from '../../src/domain/editorial/candidate-assessment';
 import { emptyEntityMentionsReport } from '../../src/domain/editorial/entity-mentions';
 import { disabledEventRelationReport } from '../../src/domain/editorial/event-relation-decision';
-import { tehranBudgetDay, msUntilNextTehranMidnight } from '../../src/shared/time/tehran-day';
+import { tehranBudgetDay, msUntilNextBudgetResume } from '../../src/shared/time/tehran-day';
 
 /**
  * ADR-0070 — the rewrite stage over REAL workerd D1, with the ONLY
@@ -546,7 +546,7 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     });
     const outcome = await harness.runHandler();
     expect(outcome.kind).toBe('retry');
-    expect(outcome.retryAfterMs).toBe(msUntilNextTehranMidnight(NOW));
+    expect(outcome.retryAfterMs).toBe(msUntilNextBudgetResume(NOW));
     // ADR-0097 §4 — the reason code MUST be job_budget_parked: the
     // engine honors a retryAfter floor past its 1h backoff cap ONLY for
     // that code (ADR-0083). With the generic code the midnight deferral
@@ -576,7 +576,7 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     });
     const outcome = await harness.runHandler();
     expect(outcome.kind).toBe('retry');
-    expect(outcome.retryAfterMs).toBe(msUntilNextTehranMidnight(NOW));
+    expect(outcome.retryAfterMs).toBe(msUntilNextBudgetResume(NOW));
     // ADR-0097 §4 — same midnight-floor reason code as the quota path.
     expect(outcome.reasonCode).toBe('job_budget_parked');
     // NO document write: the spent count does not move.

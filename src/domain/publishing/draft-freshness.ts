@@ -30,6 +30,12 @@ import {
 /** The owner-confirmed freshness cutoff: gaming news older than 48h is not news. */
 export const FRESHNESS_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 
+/** ADR-0100: drafting must finish with pipeline headroom (the DLQ's
+ * measured 60m margin, now shared): never spend Exa/AI on an item the
+ * 48h bridge gate will retire minutes later. */
+export const DRAFT_PIPELINE_MARGIN_MS = 60 * 60 * 1000;
+export const DRAFT_MAX_AGE_MS = FRESHNESS_MAX_AGE_MS - DRAFT_PIPELINE_MARGIN_MS;
+
 export type DraftStaleReason = 'stale_source_age' | 'stale_past_date';
 
 export type DraftFreshnessResult =

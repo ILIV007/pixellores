@@ -219,7 +219,8 @@ import {
 } from '../../domain/editorial/event-relation-candidates';
 import { EVENT_RELATION_BOUNDS } from '../../domain/ai/event-relation-policy';
 import { awaitWithDeadline, type DeadlineTimeoutScheduler } from '../../shared/time/deadline-wait';
-import { msUntilNextTehranMidnight } from '../../shared/time/tehran-day';
+import { msUntilNextBudgetResume } from '../../shared/time/tehran-day';
+import { DRAFT_MAX_AGE_MS, isDraftStale } from '../../domain/publishing/draft-freshness';
 import type { EventRelationAttemptObservation } from '../../domain/ai/event-relation-types';
 import {
   buildEventRelationPairBundle,
@@ -608,6 +609,23 @@ export function createEditorialPrepareDraftHandler(
         draftId: stable.draft.id,
       });
       return { kind: 'success' };
+    }
+
+    // ---- 4b. ADR-0100 freshness gate BEFORE any Exa/AI spend: an
+    //          undated item, or one inside the pipeline margin of the
+    //          48h bridge gate (incl. budget-parked jobs resuming stale),
+    //          is terminal here — Dec 13 drafted 7 such items and the
+    //          bridge retired all 7 as stale_source_age.
+    if (
+      isDraftStale({
+        sourcePublishedAtMs: item.published_at_ms,
+        claimDatePhrases: [],
+        nowMs: nowMs(),
+        maxAgeMs: DRAFT_MAX_AGE_MS,
+      }).stale
+    ) {
+      logger?.info('editorial.prepare_draft.stale_source');
+      return { kind: 'permanent', reasonCode: 'editorial_stale_source' };
     }
 
     // ---- 5. Traceable evidence from the item's OWN fields; byte-bounded
@@ -1891,7 +1909,7 @@ export function createEditorialPrepareDraftHandler(
           return {
             kind: 'retry',
             reasonCode: 'job_budget_parked',
-            retryAfterMs: msUntilNextTehranMidnight(nowMs()) + 5 * 60 * 1000,
+            retryAfterMs: msUntilNextBudgetResume(nowMs()),
           };
         }
         if (outcome.kind === 'deferred' && outcome.reason === 'deadline_exceeded') {

@@ -29,7 +29,10 @@ import { listTodayPublished } from '../../adapters/db/publication-outbox-store';
 import { readAiBudget } from '../../adapters/db/ai-budget-store';
 import { applyIntakeFunnel } from './intake-funnel';
 import { selectTopCandidates } from '../../domain/editorial/selection';
-import { FRESHNESS_MAX_AGE_MS } from '../../domain/publishing/draft-freshness';
+import {
+  DRAFT_MAX_AGE_MS,
+  DRAFT_PIPELINE_MARGIN_MS,
+} from '../../domain/publishing/draft-freshness';
 import { categoriesFromRawJson } from '../../domain/publishing/topic-filter';
 import {
   AI_BUDGET_PRESSURE_RESERVE_UNITS,
@@ -110,14 +113,14 @@ export function splitDraftAllowance(allowance: number): {
  * if a later tick ever shows a longer latency, this is the one constant
  * to retune). The 48h gate itself is UNCHANGED (owner decision, PR-B #46).
  */
-export const DLQ_RESURRECT_PIPELINE_MARGIN_MS = 60 * 60 * 1000;
+export const DLQ_RESURRECT_PIPELINE_MARGIN_MS = DRAFT_PIPELINE_MARGIN_MS;
 
 /**
  * The resurrection freshness window: the 48h gate minus pipeline
  * latency. Used in BOTH the candidate scan and the guarded UPDATE fence
  * so the two can never drift apart.
  */
-export const DLQ_RESURRECT_MAX_AGE_MS = FRESHNESS_MAX_AGE_MS - DLQ_RESURRECT_PIPELINE_MARGIN_MS;
+export const DLQ_RESURRECT_MAX_AGE_MS = DRAFT_MAX_AGE_MS;
 
 export interface ResurrectDeadLettersReport {
   /** Dead-letter rows the scan returned (≤ overscan). */

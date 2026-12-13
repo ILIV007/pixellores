@@ -399,6 +399,31 @@ export function estimateWorkersAiNeurons(input: {
   return Math.max(1, Math.ceil(neurons));
 }
 
+/** ADR-0100: actual neurons for settlement — provider-reported
+ * `usage.neurons` when present, else the official rates on the REPORTED
+ * tokens (no full-output bound, no +20%). Null = nothing reported, the
+ * conservative pre-charge stands (Cloudflare bills failed calls too). */
+export function actualWorkersAiNeurons(input: {
+  readonly modelId: string;
+  readonly usage?: {
+    readonly inputTokens?: number;
+    readonly outputTokens?: number;
+    readonly neurons?: number;
+  };
+}): number | null {
+  const usage = input.usage;
+  if (usage === undefined) return null;
+  if (usage.neurons !== undefined) return Math.max(0, Math.ceil(usage.neurons));
+  if (usage.inputTokens === undefined || usage.outputTokens === undefined) return null;
+  const [inRate, outRate] =
+    WORKERS_AI_NEURON_RATES[input.modelId] ??
+    WORKERS_AI_NEURON_RATES['@cf/meta/llama-3.3-70b-instruct-fp8-fast']!;
+  return Math.max(
+    0,
+    Math.ceil((usage.inputTokens * inRate + usage.outputTokens * outRate) / 1_000_000),
+  );
+}
+
 /** All allowlist entries for one provider, in ladder order. */
 export function listModelsForProvider(provider: AiProvider): readonly AiModelRecord[] {
   return AI_MODEL_ALLOWLIST_V2.filter((model) => model.provider === provider);

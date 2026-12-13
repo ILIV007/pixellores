@@ -15,7 +15,7 @@ import { createAiDraftService } from '../../src/application/ai/draft-service';
 import type { AiCallOutcome, AiProviderPort } from '../../src/domain/ai/types';
 import { authorizeAiRequestAttempt, readAiBudget } from '../../src/adapters/db/ai-budget-store';
 import { readFactGuardReport } from '../../src/domain/editorial/fact-guard';
-import { msUntilNextTehranMidnight } from '../../src/shared/time/tehran-day';
+import { msUntilNextBudgetResume } from '../../src/shared/time/tehran-day';
 import { sha256Hex } from '../../src/shared/ids/idempotency-key';
 import {
   handleTelegramWebhook,
@@ -462,7 +462,7 @@ describe('Phase 6.4 — failure paths along the REAL end-to-end chain', () => {
     expect(job?.status).toBe('retry_wait');
     expect(job?.attempts).toBe(1);
     expect(job?.last_error).toBe('job_budget_parked');
-    expect(job?.run_after).toBe(NOW + msUntilNextTehranMidnight(NOW) + 5 * 60 * 1000);
+    expect(job?.run_after).toBe(NOW + msUntilNextBudgetResume(NOW));
     expect(await h.draftRows()).toHaveLength(0);
 
     // The ledger observed the denial honestly (no usage, no success row).

@@ -243,3 +243,24 @@ export async function readAiBudget(
   });
   return row === null ? 0 : row.requests;
 }
+
+/** ADR-0100: settle one neuron pre-charge to actual use (delta may be
+ * negative; floored at 0). Touches only the `<provider>-neurons` row. */
+export async function adjustAiNeuronCharge(
+  executor: DbExecutor,
+  input: {
+    readonly provider: AiProvider;
+    readonly bucketDate: string;
+    readonly delta: number;
+    readonly nowMs: number;
+  },
+): Promise<boolean> {
+  if (input.delta === 0) return true;
+  const meta = await executor.run({
+    sql: `UPDATE budgets
+             SET input_tokens = MAX(0, input_tokens + ?), updated_at = ?
+           WHERE scope = '${AI_BUDGET_SCOPE}' AND budget_key = ? AND bucket_date = ?`,
+    params: [Math.floor(input.delta), input.nowMs, `${input.provider}-neurons`, input.bucketDate],
+  });
+  return meta.changes > 0;
+}
