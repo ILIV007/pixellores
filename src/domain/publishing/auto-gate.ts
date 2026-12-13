@@ -6,7 +6,8 @@ import {
 } from '../admin-post/editorial-post-render';
 import { classifyEditorial } from '../publishing/topic-filter';
 import { jaccardSimilarity, nearDupTitleTokens } from '../editorial/near-dup';
-import { hasCredibleAttribution } from '../editorial/quote-credibility';
+import { isVerbatimCredibleQuote } from '../editorial/quote-credibility';
+import { hasSufficientEvidence } from '../editorial/mapper';
 
 /**
  * THE AUTO-PUBLISH CANDIDATE GATE (`ag2`) — plan slice 3's measurable,
@@ -143,6 +144,10 @@ export const AUTO_GATE_SHORT_MAX_WORDS = 99 as const;
  * where one exists (bounded, stable — never free text).
  */
 export type AutoGateRefusalReason =
+  // Phase 76: stored evidence below the shared 800-char floor, or the
+  // SOURCE item re-classifies as reject (minor screen talk etc.).
+  | 'thin_evidence'
+  | 'off_topic_source'
   | 'document_unreadable'
   | 'composition_not_sendable'
   | 'report_absent'
@@ -261,16 +266,40 @@ function countDistinctClaims(claimTexts: readonly string[], quoteText = ''): num
  * the mapper writes the `quote` field ONLY with credible attribution,
  * so a present, non-empty quote text IS a real quote — no
  * re-validation here. */
-function hasDocumentQuote(document: Record<string, unknown>): boolean {
+function documentExcerpt(document: Record<string, unknown>): string {
+  const report = document['sourceReport'];
+  const text =
+    typeof report === 'object' && report !== null
+      ? (report as Record<string, unknown>)['excerptText']
+      : undefined;
+  return typeof text === 'string' ? text : '';
+}
+function hasDocumentQuote(
+  document: Record<string, unknown>,
+  claimTexts: readonly string[],
+): boolean {
   const quote = document['quote'];
   if (typeof quote !== 'object' || quote === null || Array.isArray(quote)) {
     return false;
   }
   const text = (quote as Record<string, unknown>)['text'];
+  // Phase 76: the SAME verbatim + story-related validator as the
+  // mapper and the renderer — an old stored quote earns nothing here
+  // that it would not earn at creation or render.
   return (
     typeof text === 'string' &&
-    text.trim().length > 0 &&
-    hasCredibleAttribution((quote as Record<string, unknown>)['attribution'] as string | undefined)
+    isVerbatimCredibleQuote(
+      {
+        text,
+        attribution: (quote as Record<string, unknown>)['attribution'] as string | undefined,
+      },
+      documentExcerpt(document),
+      [
+        typeof document['gameName'] === 'string' ? document['gameName'] : '',
+        typeof document['headlineFa'] === 'string' ? document['headlineFa'] : '',
+        ...claimTexts,
+      ].join('\n'),
+    )
   );
 }
 function documentQuoteText(document: Record<string, unknown>): string {
@@ -327,7 +356,21 @@ const DOCUMENT_SHAPE_FAILURES: ReadonlySet<string> = new Set([
  * the verdict. The first failure wins — nothing is repaired, guessed
  * or partially evaluated.
  */
-export function evaluateAutoPublishGate(documentJson: string): AutoGateVerdict {
+/** The SOURCE item behind a draft, when the caller has it (bridge and
+ * scheduler do): re-classified with the CURRENT classifier over the
+ * same stored fields intake judged, so a draft approved under older
+ * rules is judged by today's. */
+export interface AutoGateSource {
+  readonly title: string;
+  readonly excerpt?: string;
+  readonly canonicalUrl?: string | null;
+  readonly categories?: readonly string[];
+}
+
+export function evaluateAutoPublishGate(
+  documentJson: string,
+  source?: AutoGateSource,
+): AutoGateVerdict {
   // 1. THE DOCUMENT RE-READ through the send path's strict reader: the
   //    renderer validates the shape AND the composition caps in ONE pass —
   //    a draft that cannot be rendered can never be AUTO-approved (a doomed
@@ -362,6 +405,27 @@ export function evaluateAutoPublishGate(documentJson: string): AutoGateVerdict {
     return { kind: 'refused', reason: 'document_unreadable', detail: 'malformed_json' };
   }
   const document = parsed as Record<string, unknown>;
+  // Phase 76, before everything else measurable: the shared evidence
+  // floor over the STORED excerpt (an old ready/auto-approved thin
+  // draft is rejected here, however clean its report is), then the
+  // source re-classification when the caller supplied the item.
+  if (!hasSufficientEvidence(documentExcerpt(document))) {
+    return { kind: 'refused', reason: 'thin_evidence', detail: 'evidence_below_floor' };
+  }
+  if (source !== undefined) {
+    // Screen family only: guides/commerce/provider rules keep their
+    // existing lanes and counts; this re-check exists for the minor
+    // interview class approved under older rules.
+    const lane = classifyEditorial(source);
+    if (
+      lane.lane === 'reject' &&
+      ['minor_screen_talk', 'low_interest_screen', 'routine_screen', 'thin_geek_item'].includes(
+        lane.reason,
+      )
+    ) {
+      return { kind: 'refused', reason: 'off_topic_source', detail: lane.reason };
+    }
+  }
   const modelClaims = Array.isArray(document['modelClaims']) ? document['modelClaims'] : [];
   if (modelClaims.length === 0) {
     return { kind: 'refused', reason: 'no_claims', detail: 'document_has_zero_model_claims' };
@@ -477,7 +541,7 @@ export function evaluateAutoPublishGate(documentJson: string): AutoGateVerdict {
   const shortNewsBar = {
     claimCount: modelClaims.length,
     distinctClaimCount,
-    hasQuote: hasDocumentQuote(document),
+    hasQuote: hasDocumentQuote(document, claimTexts),
     summaryText,
   };
   if (modelClaims.length < AUTO_GATE_MIN_CLAIMS) {

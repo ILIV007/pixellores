@@ -71,6 +71,17 @@ function docWithClaims(
       claimType: 'source_report',
       status: 'unverified',
     })),
+    // Phase 76: stored evidence at the shared floor, carrying the
+    // verbatim quote the short-news fixture below relies on.
+    sourceReport: {
+      sourceItemId: 'src-item-1',
+      sourceName: 'Fixture',
+      stance: 'mentions',
+      excerptText:
+        'DCU report. داوید کورنزوت گفت: «من هنوز سوپرمن هستم و منتظر ادامهٔ مسیرم.» ' +
+        'Evidence detail about the release, the studio plan and the people involved. '.repeat(14),
+      truncated: false,
+    },
     ...(factGuard !== undefined ? { factGuard } : {}),
     ...overrides,
   };
@@ -246,6 +257,7 @@ describe('auto-gate ag2 — the fail-closed refusal family', () => {
           status: 'unverified',
         },
       ],
+      sourceReport: { excerptText: 'Evidence detail about the release. '.repeat(30) },
       factGuard: cleanReport(3),
     };
     const verdict = evaluateAutoPublishGate(JSON.stringify(document));

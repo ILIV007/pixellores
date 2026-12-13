@@ -285,8 +285,16 @@ async function seedItem(
     readonly title: string;
     readonly body?: string;
     readonly externalId?: string;
+    /** Phase 76: keep the stub (the thin-evidence regression only). */
+    readonly thin?: boolean;
   },
 ): Promise<string> {
+  // Phase 76: pipeline fixtures carry a full article at the evidence
+  // floor; oversized/at-cap bodies are already long and stay verbatim.
+  const body =
+    input.thin === true || (input.body ?? '').length >= 800
+      ? input.body
+      : `${input.body ?? input.title} ${'جزئیات کامل خبر و زمینهٔ آن در متن آمده است. '.repeat(25)}`;
   const contentHash = await sha256Hex(`${input.id}\u001f${input.title}\u001f${input.body ?? ''}`);
   await executor.run({
     sql: `INSERT INTO source_items (id, source_id, external_id, canonical_url, title, body_excerpt,
@@ -299,7 +307,7 @@ async function seedItem(
       input.externalId ?? `ext-${input.id}`,
       `https://example.com/${input.id}`,
       input.title,
-      input.body ?? null,
+      body ?? null,
       NOW,
       NOW,
       contentHash,
@@ -431,7 +439,7 @@ describe('scenario 1 — one news → story + source_report + evidence + ai_run 
       // ai-policy-v2.5 (ADR-0093): Llama — the v2 gemma/qwen reasoning
       // models return EMPTY content on the v5 prompt.
       model: '@cf/meta/llama-3.1-8b-instruct-fast',
-      prompt_version: 'pixel-news-draft-v6',
+      prompt_version: 'pixel-news-draft-v7',
       status: 'succeeded',
       input_tokens: 42,
       output_tokens: 17,
@@ -997,8 +1005,8 @@ describe('scenario 7 — unusable AI output never becomes a fake success', () =>
     });
     const outcomes = await runPipeline(harness);
     expect(outcomes).toEqual(['ack:retry_scheduled']);
-    // The real ladder tried the primary AND the alternate CF model.
-    expect(harness.providerCalls).toHaveLength(2);
+    // Phase 76: primary + one cheap primary repair + the alternate.
+    expect(harness.providerCalls).toHaveLength(3);
     expect(await rowCount(harness.rawExecutor, 'drafts')).toBe(0);
     expect(await rowCount(harness.rawExecutor, 'stories')).toBe(0);
     const job = await harness.rawExecutor.first<{ status: string; attempts: number }>({
@@ -1631,7 +1639,7 @@ describe('Phase 66 — Exa enrichment + targeted fact-check (ADR-0096)', () => {
         return {
           text:
             'ENRICHED-MARKER ' +
-            'Full article text about the walkthrough mission steps. '.repeat(10),
+            'Full article text about the walkthrough mission steps. '.repeat(25),
           record: {
             source: 'exa_contents' as const,
             fetchedAtMs: NOW,
@@ -1666,6 +1674,7 @@ describe('Phase 66 — Exa enrichment + targeted fact-check (ADR-0096)', () => {
       id: 'item-exa',
       title: 'راهنمای تکمیل مأموریت آزمایشی',
       body: 'راهنمای کوتاه.',
+      thin: true,
     });
     // The draft carries one plain claim + one claim with a number that
     // appears NOWHERE in the (enriched) excerpt — the fact guard flags
@@ -1750,7 +1759,8 @@ describe('Phase 66 — Exa enrichment + targeted fact-check (ADR-0096)', () => {
     const hash = await seedItem(harness.rawExecutor, {
       id: 'item-exa-off',
       title: 'راهنمای تکمیل مأموریت آزمایشی',
-      body: 'راهنمای کوتاه.',
+      // Phase 76: sufficient stored evidence needs no enrichment.
+      body: 'جزئیات کامل مأموریت و مراحل آن در متن خبر آمده است. '.repeat(25),
     });
     const enqueue = await enqueueEditorialPrepareDraft({
       engine: harness.engine,
@@ -1770,5 +1780,43 @@ describe('Phase 66 — Exa enrichment + targeted fact-check (ADR-0096)', () => {
     const document = JSON.parse(draftRow!.document_json) as Record<string, unknown>;
     expect('enrichment' in document).toBe(false);
     expect('externalCorroboration' in document).toBe(false);
+  });
+});
+
+describe('Phase 76 — thin evidence gets zero AI calls', () => {
+  it('msg99 shape: direct and Exa both thin, job dead-letters, provider never called', async () => {
+    const reasons: string[] = [];
+    const service: ExaEnrichmentService = {
+      enrichThinExcerpt: async (input) => {
+        input.logReason?.('direct_thin');
+        input.logReason?.('exa_thin');
+        reasons.push('attempted');
+        return null;
+      },
+      factCheck: async () => null,
+    };
+    const harness = createHarness({ enrichment: { enabled: true, service } });
+    await seedSource(harness.rawExecutor);
+    await seedItem(harness.rawExecutor, {
+      id: 'item-thin76',
+      title: 'Community Awards winners announced for games',
+      body: 'The winners were announced tonight.',
+      thin: true,
+    });
+    const enqueue = await enqueueEditorialPrepareDraft({
+      engine: harness.engine,
+      executor: harness.rawExecutor,
+      sourceItemId: 'item-thin76',
+    });
+    expect(enqueue.kind).toBe('created');
+    expect(await runPipeline(harness)).toEqual(['ack:job_dead_lettered']);
+    expect(reasons).toEqual(['attempted']);
+    expect(harness.providerCalls).toHaveLength(0);
+    expect(await readAiBudget(harness.rawExecutor, { provider: 'workers-ai', nowMs: NOW })).toBe(0);
+    expect(await rowCount(harness.rawExecutor, 'drafts')).toBe(0);
+    const job = await harness.rawExecutor.first<{ last_error: string }>({
+      sql: "SELECT last_error FROM jobs WHERE type = 'editorial.prepare_draft'",
+    });
+    expect(job!.last_error).toBe('editorial_thin_evidence');
   });
 });

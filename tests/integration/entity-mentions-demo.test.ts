@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
 import { fixedClock } from '../../src/shared/time/clock';
 import { createLogger } from '../../src/observability/logger';
@@ -188,7 +189,7 @@ describe('entity mentions demo — offline runner (R1.16 controlled aliases)', (
           `ext-${item.id}`,
           `https://example.com/demo/${item.id}`,
           item.title,
-          item.body,
+          fullArticleBody(item.body, item.title),
           NOW,
           NOW,
           contentHash,

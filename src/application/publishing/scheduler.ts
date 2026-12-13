@@ -131,6 +131,7 @@ import {
   requiresVideoFromRawJson,
 } from '../../domain/media/image-url';
 import { categoriesFromRawJson, classifyEditorial } from '../../domain/publishing/topic-filter';
+import { evaluateAutoPublishGate } from '../../domain/publishing/auto-gate';
 import {
   createRichTextEnvelope,
   type RichTextEnvelope,
@@ -3278,6 +3279,63 @@ export function createPublicationScheduler(deps: {
   }
 
   /**
+   * Phase 76 — the send-time content re-check, AUTO rows only: a draft
+   * auto-approved under older rules re-runs today's gate (evidence
+   * floor) plus the source re-classification, so an old thin composer
+   * or minor-interview row dead-letters before any send. Scoped to the
+   * content refusals: other verdicts were the bridge's call and the
+   * send path keeps its own guards. Human-approved rows never enter
+   * here, and `publishOne` (Send Now) does not call it at all.
+   */
+  async function deadLetterIfAutoContentRejected(input: {
+    readonly row: PublicationRow;
+    readonly generation: number;
+    readonly draft: DraftRead;
+    readonly nowMs: number;
+  }): Promise<ScanDetail | null> {
+    const { row, generation, draft, nowMs } = input;
+    if (
+      draft.status !== 'auto_approved' ||
+      (row.approval_mode !== 'auto' && row.approval_mode !== 'safe_auto')
+    ) {
+      return null;
+    }
+    const reference = (await findStoryReferenceItems(deps.executor, row.story_id, 1))[0];
+    const verdict = evaluateAutoPublishGate(
+      draft.document_json,
+      reference === undefined
+        ? undefined
+        : {
+            title: reference.title,
+            excerpt: reference.body_excerpt ?? undefined,
+            canonicalUrl: reference.canonical_url,
+            categories: categoriesFromRawJson(reference.raw_json),
+          },
+    );
+    const code =
+      verdict.kind === 'refused' &&
+      (verdict.reason === 'thin_evidence' || verdict.reason === 'off_topic_source')
+        ? verdict.reason
+        : verdict.kind === 'requires_review' && verdict.reason === 'off_topic_discount'
+          ? verdict.reason
+          : null;
+    if (code === null) return null;
+    const written = await markClaimedDeadLetter(deps.executor, {
+      publicationId: row.id,
+      generation,
+      errorCode: code,
+      nowMs,
+    });
+    deps.logger.warn('publication.scheduler.auto_content_rejected', {
+      publicationId: row.id,
+      reason: code,
+    });
+    return written.kind === 'written'
+      ? { publicationId: row.id, draftId: row.draft_id, outcome: 'dead_lettered', code }
+      : { publicationId: row.id, draftId: row.draft_id, outcome: 'fence_rejected' };
+  }
+
+  /**
    * ADR-0085 — the owner-ordered immediate send (panel READY Send Now,
    * Manual Post, draft Publish in approval mode). It reuses the tick's
    * own path: claim → eligibility → freshness → `sendClaimed` (cap
@@ -3643,6 +3701,16 @@ export function createPublicationScheduler(deps: {
         });
         if (stale !== null) {
           details.push(stale);
+          continue;
+        }
+        const contentRejected = await deadLetterIfAutoContentRejected({
+          row,
+          generation,
+          draft,
+          nowMs,
+        });
+        if (contentRejected !== null) {
+          details.push(contentRejected);
           continue;
         }
         const decision = await buildPolicyDecision(row, draft, nowMs, poolCategories, poolLayouts, {

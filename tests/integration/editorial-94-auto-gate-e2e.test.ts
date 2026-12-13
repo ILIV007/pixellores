@@ -60,8 +60,10 @@ const NOW_MORNING = 1_700_029_800_000;
 const SOURCE_ID = 'src-e2e-94';
 const ITEM_ID = 'e2e94-item-00000001';
 const ITEM_TITLE = 'استودیوی نمونه از عرضهٔ نسخهٔ تازه خبر داد';
-const ITEM_BODY =
-  'استودیوی نمونه امروز اعلام کرد که نسخهٔ تازهٔ بازی نمونه با بخش داستانی گسترده و بهبود عملکرد منتشر شده است.';
+const ITEM_BODY = (
+  'استودیوی نمونه امروز اعلام کرد که نسخهٔ تازهٔ بازی نمونه با بخش داستانی گسترده و بهبود عملکرد منتشر شده است.' +
+  ' '
+).repeat(9); // Phase 76 full article
 const DESTINATION = '@pixel_channel_e2e94';
 const AUTO_GATE_ACTOR = 'auto_gate:ag2';
 /** The e2e photo (ADR-0086 §5): the seeded source item carries this

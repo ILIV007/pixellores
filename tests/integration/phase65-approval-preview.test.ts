@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
 import { fixedClock } from '../../src/shared/time/clock';
 import { createLogger, type LogSink } from '../../src/observability/logger';
@@ -77,6 +78,8 @@ function eligibleDocument(
     summaryFa: LONG_SUMMARY,
     verdict: 'برداشت پایانی: خبر ارزش دنبال‌کردن دارد.',
     modelClaims: CLAIM_TEXTS.map((text) => ({ text, status: 'unverified' })),
+    // Phase 76 floor: stored evidence is a full article.
+    sourceReport: { sourceItemId: itemId, excerptText: fullArticleBody(EXCERPT) },
     factGuard: report,
     rewrite: REWRITTEN_BLOCK,
     ...(categoryEmoji !== undefined

@@ -195,6 +195,7 @@ describe('R01: conditional HTTP responses through the REAL safe-http port', () =
         ok: false,
         reason: 'redirect_status_not_followable',
         requestCount: 1,
+        httpStatus: status, // Phase 76: numeric status kept
       });
       expect(calls).toHaveLength(1);
     }

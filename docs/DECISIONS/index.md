@@ -141,3 +141,4 @@ ADR is written only when a decision is actually made.
 - [ADR-0104 — Panel completion (Phase 73: real Auto-post, rewrite options, provenance/pacing, yellow pixelly; app 1.69.0 schema 17)](adr-0104-panel-completion.md)
 - [ADR-0105 — Final engineering (Phase 74: Japan queue-place fix, date-first og:image, no-AI dropped, OD-010/015/019 closed; app 1.70.0 schema 17)](adr-0105-final-engineering.md)
 - [ADR-0106 — Neuron settlement (Phase 75: active -fast 8B, zero-use release, article-only fetch, claims per beat; app 1.71.0 schema 17)](adr-0106-neuron-settlement.md)
+- [ADR-0107 — Thin content (Phase 76: shared 800-char evidence floor, direct-fetch-first enrichment, zero-AI thin dead-letter, headline payoff prompt v7, 8B repair, Nintendo Life /feeds/news; app 1.72.0 schema 17)](adr-0107-thin-content.md)

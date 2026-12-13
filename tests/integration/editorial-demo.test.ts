@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import {
   createDbExecutor,
   type DbExecutor,
@@ -109,7 +110,15 @@ describe('editorial demo — offline source→draft runner', () => {
       sql: `INSERT INTO source_items (id, source_id, external_id, canonical_url, title, body_excerpt,
               author, published_at, fetched_at, content_hash, raw_json, processing_status)
             VALUES (?, ?, 'demo-ext-1', 'https://example.com/demo', ?, ?, 'نویسندهٔ دمو', ?, ?, ?, '{}', 'new')`,
-      params: [ITEM_ID, SOURCE_ID, DEMO_TITLE, DEMO_BODY, NOW, NOW, contentHash],
+      params: [
+        ITEM_ID,
+        SOURCE_ID,
+        DEMO_TITLE,
+        fullArticleBody(DEMO_BODY, DEMO_TITLE),
+        NOW,
+        NOW,
+        contentHash,
+      ],
     });
 
     // Artificial provider port: SAME contract, ZERO network. Its Persian

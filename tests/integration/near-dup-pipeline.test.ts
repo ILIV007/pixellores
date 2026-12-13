@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
 import { fixedClock, type MutableClock } from '../../src/shared/time/clock';
 import type { DeadlineTimeoutScheduler } from '../../src/shared/time/deadline-wait';
@@ -94,7 +95,7 @@ async function seedItem(
       `nd06-ext-${input.id}`,
       `https://example.com/nd06/${input.id}`,
       input.title,
-      input.body,
+      fullArticleBody(input.body, input.title),
       NOW,
       NOW,
       contentHash,

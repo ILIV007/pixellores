@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
 import { fixedClock } from '../../src/shared/time/clock';
 import { createLogger } from '../../src/observability/logger';
@@ -148,7 +149,7 @@ async function seedItem(
       `ext-${input.id}`,
       `https://example.com/demo/${input.id}`,
       input.title,
-      input.body,
+      fullArticleBody(input.body, input.title),
       NOW,
       NOW,
       contentHash,

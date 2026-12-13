@@ -1,3 +1,4 @@
+import { fullArticleBody } from './full-article';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from './migrations';
 import { createTelegramIngress } from '../../src/application/telegram-ingress';
@@ -398,7 +399,7 @@ export async function buildPipelineReadyDraft(): Promise<string> {
       PIPELINE_DEMO_ITEM_ID,
       SOURCE_ID,
       PIPELINE_DEMO_TITLE,
-      PIPELINE_DEMO_BODY,
+      fullArticleBody(PIPELINE_DEMO_BODY, PIPELINE_DEMO_TITLE),
       NOW,
       NOW,
       contentHash,

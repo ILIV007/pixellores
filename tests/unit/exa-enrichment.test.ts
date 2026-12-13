@@ -61,7 +61,11 @@ function serviceWith(
   const service = createExaEnrichmentService({
     client: createExaClient(wrapped, 'test-key'),
     cache,
-    ...(safeFetch !== undefined ? { safeFetch } : {}),
+    // Phase 76: direct fetch runs first — default it to an offline
+    // failure so Exa tests never touch the network.
+    safeFetch:
+      safeFetch ??
+      (async () => ({ ok: false as const, reason: 'network_error' as const, requestCount: 0 })),
     // Real clock: the client's wall deadline is measured against
     // Date.now(), so a fixed fake clock would expire it instantly.
     nowMs: () => Date.now(),
@@ -91,7 +95,7 @@ describe('exa enrichment — thin-only + cache', () => {
   });
 
   it('enriches a thin excerpt from /contents and caches it per URL', async () => {
-    const fullText = `Full article text about the mission. `.repeat(20);
+    const fullText = `Full article text about the mission. `.repeat(30);
     const { store, puts } = memoryCache();
     const { service, calls } = serviceWith(
       async () => jsonRes(200, { results: [{ url: URL, text: fullText }] }),
@@ -122,11 +126,11 @@ describe('exa enrichment — thin-only + cache', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('falls back to direct fetch when Exa fails, and does NOT cache the fallback', async () => {
+  it('direct fetch runs FIRST and is not cached; Exa is never called', async () => {
     const { store, puts } = memoryCache();
     const directHtml =
       '<html><head><style>.x{}</style></head><body><h1>Guide</h1><p>' +
-      'Direct article body with all the mission steps. '.repeat(15) +
+      'Direct article body with all the mission steps. '.repeat(25) +
       '</p><script>evil()</script></body></html>';
     const { service, calls } = serviceWith(
       async () => jsonRes(500, { error: 'exa down' }),
@@ -145,7 +149,7 @@ describe('exa enrichment — thin-only + cache', () => {
     expect(outcome?.text).toContain('Direct article body');
     expect(outcome?.text).not.toContain('evil()');
     expect(outcome?.text).not.toContain('<p>');
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(0);
     expect(puts).toHaveLength(0);
   });
 

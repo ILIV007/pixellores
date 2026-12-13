@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleDocumentJson } from '../helpers/full-article';
 import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
 import { createLogger, type LogSink } from '../../src/observability/logger';
 import { bridgeReadyDrafts } from '../../src/application/publishing/auto-publish-bridge';
@@ -37,7 +38,9 @@ interface BackfillFixtureEntry {
   };
 }
 
-const ENTRY = (front5Fixture as readonly BackfillFixtureEntry[])[0]!;
+// Phase 76: excerpt extended to the evidence floor, rest exact.
+const RAW_ENTRY = (front5Fixture as readonly BackfillFixtureEntry[])[0]!;
+const ENTRY = { ...RAW_ENTRY, documentJson: fullArticleDocumentJson(RAW_ENTRY.documentJson) };
 
 async function freshDb(executor: DbExecutor): Promise<void> {
   await applyMigrations(env.DB);

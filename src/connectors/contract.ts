@@ -57,6 +57,13 @@ export interface ConnectorFetchOutput {
   readonly malformedCount: number;
   /** Stable health reason when status === 'failed'. */
   readonly failureReason: SourceHealthReason | null;
+  /** Phase 76: numeric HTTP status behind an http_status_error (or a
+   * 429 rate limit, whose persisted reason is also http_status_error).
+   * A number only — never provider text, headers, or a URL. */
+  readonly failureHttpStatus?: number;
+  /** Phase 76: stable transport reason when no response arrived
+   * (e.g. network_error), so a bare http_status_error stays diagnosable. */
+  readonly failureTransportReason?: SafeHttpFailureReason;
   /**
    * R10 (Round 1.8): the ingestion transport's budget authority refused a
    * unit mid-sequence (`budget_denied` or `budget_source_missing`). The

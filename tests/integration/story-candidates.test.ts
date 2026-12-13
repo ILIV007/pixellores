@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import {
   createDbExecutor,
   type DbExecutor,
@@ -269,7 +270,7 @@ async function seedItem(
       `ext-${input.id}`,
       input.url === undefined ? `https://example.com/${input.id}` : input.url,
       input.title,
-      input.body ?? null,
+      fullArticleBody(input.body, input.title),
       NOW,
       NOW,
       contentHash,

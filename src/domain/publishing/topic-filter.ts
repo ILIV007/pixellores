@@ -87,8 +87,22 @@ const GEEK =
   /\b(marvel|avengers|spider-man|x-men|dc|batman|superman|star wars|dune|godzilla|king kong|harry potter|lord of the rings|invincible|dragon ball|one piece|naruto|jujutsu kaisen|attack on titan|demon slayer|chainsaw man|evangelion|gundam|transformers|alien|predator|terminator|the matrix|percy jackson)\b/i;
 const SCREEN =
   /\b(movie|film|tv series|television series|limited series|animated series|screenplay|cinema|box office|netflix|prime video|hulu|hbo|peacock|anime)\b|disney\+|paramount\+|apple tv\+|فیلم|سریال|انیمه/i;
+// Phase 76: «reveals», a director mention or bare «casting» are NOT a
+// major event on their own — they were the words minor screen items
+// rode in on. An explicit cast/role still counts.
+const EXPLICIT_CASTING = /\b(cast as|will play|set to play|joins?(?: the)? cast as)\b/i;
 const MAJOR_EVENT =
-  /\b(trailer|teaser|reveals?|revealed|first look|release date|premieres?|announced|confirmed|renewed|cancelled|canceled|record|casting|cast as|will play|direct(?:s|or)?)\b|تریلر|تیزر|معرفی شد/i;
+  /\b(trailer|teaser|first look|release date|premieres?|announced|confirmed|renewed|cancelled|canceled|record)\b|تریلر|تیزر|معرفی شد/i;
+/** Screen small talk: an interview/leak/tease/hint/reaction/talk item
+ * needs a STRONG event beside it, or it is not a post (Phase 76). The
+ * noun «teaser» is a released video, not the verb «teases». */
+const WEAK_SCREEN =
+  /\b(interviews?|leaks?|leaked|teases?|teased|teasing|hints?|hinted|reacts?|reacted|reaction|talks|talked|discusses|opens up|breaks silence|rumou?rs?)\b/i;
+const STRONG_SCREEN_EVENT =
+  /\b(trailer|teaser|release date|premiere date|premieres? (?:on|in)|opens (?:on|in theatres|in theaters)|renewed|renewal|cancelled|canceled|records?|record-breaking)\b|تریلر|تیزر/i;
+const isMajorScreenEvent = (text: string) => MAJOR_EVENT.test(text) || EXPLICIT_CASTING.test(text);
+const isStrongScreenEvent = (text: string) =>
+  STRONG_SCREEN_EVENT.test(text) || EXPLICIT_CASTING.test(text);
 
 /** Phase 72: crack news is a FULL report or nothing — named DRM, a named
  * group/scene actor and a status, from a report outlet only. Download
@@ -225,7 +239,7 @@ export function classifyEditorial(input: EditorialClassifierInput): EditorialCla
     SCREEN.test(lead) ||
     screenCategory ||
     (/\bseason \d+\b/i.test(lead) && /\b(premiere|episodes?|finale|first look)\b/i.test(lead)) ||
-    (geekFranchise && MAJOR_EVENT.test(lead) && !gaming);
+    (geekFranchise && (isMajorScreenEvent(lead) || WEAK_SCREEN.test(lead)) && !gaming);
   const routineScreen =
     /\b(recap|ending explained|where to watch|episode guide|review)\b/i.test(subject) ||
     (/\bbox office\b/i.test(lead) && !/\b(record|biggest|highest|billion)\b/i.test(lead));
@@ -253,7 +267,13 @@ export function classifyEditorial(input: EditorialClassifierInput): EditorialCla
 
   if (screen && !gaming) {
     if (routineScreen) return reject('routine_screen', false, false);
-    if (!geekFranchise || !MAJOR_EVENT.test(lead))
+    // Phase 76, screen lane only (games/updates never reach here):
+    // interview/leak/tease/hint/reacts/talks without a trailer, a
+    // release date, explicit casting, a renewal or a record is minor
+    // small talk, however big the franchise is.
+    if (WEAK_SCREEN.test(lead) && !isStrongScreenEvent(lead))
+      return reject('minor_screen_talk', false, false);
+    if (!geekFranchise || !isMajorScreenEvent(lead))
       return reject('low_interest_screen', false, false);
     if (joined.length < 100) return reject('thin_geek_item', false, false);
     return done(

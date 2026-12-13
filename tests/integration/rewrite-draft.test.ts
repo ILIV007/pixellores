@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
 import { fixedClock, type MutableClock } from '../../src/shared/time/clock';
 import { createLogger, type LogSink } from '../../src/observability/logger';
@@ -168,7 +169,7 @@ function buildEligibleRawDraftJson(): string {
     buildDraftDocument({
       sourceItemId: ITEM_ID,
       sourceName: 'منبع رسمی',
-      excerpt: { text: 'متن شاهد آزمایشی', truncated: false },
+      excerpt: { text: fullArticleBody('متن شاهد آزمایشی'), truncated: false },
       semanticDraft: {
         headlineFa: 'تیتر خام',
         summaryFa: LONG_SUMMARY,

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import {
   createDbExecutor,
   type DbExecutor,
@@ -93,7 +94,7 @@ async function seedItem(executor: DbExecutor, item: DemoItem): Promise<void> {
       `ext-${item.id}`,
       item.url,
       item.title,
-      item.body,
+      fullArticleBody(item.body, item.title),
       NOW,
       NOW,
       contentHash,
@@ -410,7 +411,10 @@ describe('candidate matching — the observed relations on the REAL path (flag O
     // The REAL content_hash fingerprint payload: the FULL title+body
     // composition (the same composition the real path digests).
     const staleDigest = await exactContentDigest(
-      buildFullEvidenceText({ title: 'تیتر سیگنال خراب', body_excerpt: 'بدنهٔ سیگنال خراب.' }),
+      buildFullEvidenceText({
+        title: 'تیتر سیگنال خراب',
+        body_excerpt: fullArticleBody('بدنهٔ سیگنال خراب.', 'تیتر سیگنال خراب'),
+      }),
     );
     await harness.rawExecutor.run({
       sql: `INSERT INTO story_fingerprints (story_id, kind, value, created_at)

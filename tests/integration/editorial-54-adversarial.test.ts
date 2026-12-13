@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
+import { fullArticleBody } from '../helpers/full-article';
 import {
   createDbExecutor,
   type DbExecutor,
@@ -107,7 +108,7 @@ async function seedItem(executor: DbExecutor, item: DemoItem): Promise<string> {
       `ext-${item.id}`,
       item.url,
       item.title,
-      item.body,
+      fullArticleBody(item.body, item.title),
       NOW,
       NOW,
       contentHash,
@@ -195,7 +196,10 @@ async function seedExactIdentityStory(
   },
 ): Promise<void> {
   const digest = await exactContentDigest(
-    buildFullEvidenceText({ title: input.targetText.title, body_excerpt: input.targetText.body }),
+    buildFullEvidenceText({
+      title: input.targetText.title,
+      body_excerpt: fullArticleBody(input.targetText.body, input.targetText.title),
+    }),
   );
   await seedCandidateStory(executor, {
     storyId: input.storyId,
@@ -576,7 +580,10 @@ describe('Phase 5.4 adversarial — crash mid-commit with BOTH gates ON', () => 
     expect(anchorRow?.value).toBe(
       exactContentAnchorValue(
         await exactContentDigest(
-          buildFullEvidenceText({ title: arrivingText.title, body_excerpt: arrivingText.body }),
+          buildFullEvidenceText({
+            title: arrivingText.title,
+            body_excerpt: fullArticleBody(arrivingText.body, arrivingText.title),
+          }),
         ),
       ),
     );
@@ -1041,7 +1048,10 @@ describe('Phase 5.4 adversarial — the P1 provenance witness walk (item → dra
       sql: 'SELECT kind, value FROM story_fingerprints WHERE story_id = ? ORDER BY kind',
       params: [storyId],
     });
-    const fullText = buildFullEvidenceText({ title: item.title, body_excerpt: item.body });
+    const fullText = buildFullEvidenceText({
+      title: item.title,
+      body_excerpt: fullArticleBody(item.body, item.title),
+    });
     const contentDigest = await exactContentDigest(fullText);
     const expectedValues = new Set([
       await storyFingerprintValue('url', item.url, storyId),
