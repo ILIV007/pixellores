@@ -2263,3 +2263,9 @@ design; see the Phase 1B section above.)_
       per-provider filters, crack full-report + source link, Humble
       Choice never free. Epic/GamerPower/charts blockers in ADR-0103.
       No migration. Panel/engineering phases remain next.
+
+## Phase 73 — site/panel completion (ADR-0104, app 1.69.0)
+
+- [x] Real web Auto-post switch, safe-auto, CSP/mobile/yellow-pixelly
+      fixes, ready-draft Gemini re-rewrite (closer/Iran/report), bounded
+      provenance/pacing/resources. No migration. Engineering phase next.

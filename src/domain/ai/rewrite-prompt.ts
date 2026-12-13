@@ -228,6 +228,8 @@ export function buildNewsRewriteUserPrompt(input: {
    * (older callers / tests), no shape instruction is added.
    */
   readonly closerShape?: CloserShape;
+  /** ADR-0104 owner toggle; grounded relevance only, never forced facts. */
+  readonly iranAngle?: boolean;
 }): string {
   const claims = input.claimTexts.map((text, index) => `${index + 1}. ${text}`).join('\n');
   const lines = [
@@ -249,6 +251,12 @@ export function buildNewsRewriteUserPrompt(input: {
     lines.push(
       '',
       `شکل پایان‌بندی این پست: ${CLOSER_SHAPE_INSTRUCTIONS[input.closerShape]}. فقط همین یک شکل را به کار ببر؛ شکل‌های دیگر را نیاور.`,
+    );
+  }
+  if (input.iranAngle === true) {
+    lines.push(
+      '',
+      'ادمین زاویهٔ ایران را خواسته: فقط اگر فکت‌های خام واقعاً ربطی به گیمر ایران دارند، یک نکتهٔ کوتاه و مستند اضافه کن؛ قیمت، دسترسی، فیلترینگ یا عرضه در ایران را حدس نزن و اگر ربط مستندی نیست چیزی اضافه نکن.',
     );
   }
   return lines.join('\n');

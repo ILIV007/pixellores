@@ -138,3 +138,4 @@ ADR is written only when a decision is actually made.
 - [ADR-0101 — Trailer video + multi-photo (Phase 70: requiresVideo enforced, direct mp4 only, gallery/dedup/album fallback; app 1.66.0 schema 17)](adr-0101-trailer-video-media.md)
 - [ADR-0102 — Soul/grounding quality (Phase 71: verbatim quote, story event dedup, substance, Persian/render guards; app 1.67.0 schema 17)](adr-0102-soul-grounding-quality.md)
 - [ADR-0103 — Providers/content (Phase 72: DSOGaming/ESI/Nintendo Life/TorrentFreak, crack full report; app 1.68.0 schema 17)](adr-0103-providers-content.md)
+- [ADR-0104 — Panel completion (Phase 73: real Auto-post, rewrite options, provenance/pacing, yellow pixelly; app 1.69.0 schema 17)](adr-0104-panel-completion.md)

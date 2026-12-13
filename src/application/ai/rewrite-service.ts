@@ -131,6 +131,8 @@ const rewriteRequestSchema = z
     summaryFa: z.string().min(1).max(1000),
     claimTexts: z.array(z.string().min(1).max(500)).max(10),
     sourceName: z.string().min(1).max(200),
+    closerShape: z.enum(['ps', 'question', 'reaction', 'context', 'none']).optional(),
+    iranAngle: z.boolean().optional(),
   })
   .strict();
 
@@ -715,13 +717,14 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
     // Rewrite v3 (Phase 65 order 2): this post's closer shape is
     // assigned deterministically from the draft id and passed to the
     // prompt, so the shape varies from post to post by construction.
-    const closerShape = pickCloserShape(draftId);
+    const closerShape = parsedRequest.data.closerShape ?? pickCloserShape(draftId);
     const userPrompt = buildNewsRewriteUserPrompt({
       headlineFa,
       summaryFa,
       claimTexts,
       sourceName,
       closerShape,
+      iranAngle: parsedRequest.data.iranAngle,
     });
     if (encoder.encode(userPrompt).length > AI_BOUNDS.maxInputUtf8Bytes) {
       return { kind: 'deferred', reason: 'input_invalid', attempts: [] };

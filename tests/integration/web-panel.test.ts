@@ -663,3 +663,72 @@ describe('web panel admin management', () => {
     expect(badRole.body.kind).toBe('invalid_role');
   });
 });
+
+describe('phase 73 panel completion (ADR-0104)', () => {
+  beforeEach(async () => {
+    await freshDb();
+    await seedStory('story-73', 'Panel story');
+    await seedDraft({
+      id: 'draft73',
+      storyId: 'story-73',
+      title: 'T',
+      documentJson: DRAFT_DOCUMENT,
+    });
+  });
+  it('auto-post switch preserves mode, rewrite queues a distinct manual job, provenance is bounded', async () => {
+    const cookie = await ownerCookie();
+    const off = await call({
+      method: 'POST',
+      path: '/api/admin/schedule/auto-post',
+      cookie,
+      body: { enabled: false },
+    });
+    expect(off.body).toMatchObject({ kind: 'applied', enabled: false });
+    const dash = await call({ method: 'GET', path: '/api/admin/dashboard', cookie });
+    expect(dash.body.autoPostEnabled).toBe(false);
+    const on = { AI_GEMINI_REWRITE_ENABLED: 'true' };
+    const rw = await call({
+      method: 'POST',
+      path: '/api/admin/drafts/draft73/rewrite',
+      cookie,
+      body: { closerShape: 'question', iranAngle: true },
+      envOverride: on,
+    });
+    expect(rw.body.kind).toBe('rewrite_queued');
+    const bad = await call({
+      method: 'POST',
+      path: '/api/admin/drafts/draft73/rewrite',
+      cookie,
+      body: { closerShape: 'x', iranAngle: true },
+      envOverride: on,
+    });
+    expect(bad.status).toBe(400);
+    const stats = await call({ method: 'GET', path: '/api/admin/stats', cookie });
+    expect(stats.status).toBe(200);
+    const pv = stats.body.provenance as Record<string, unknown>;
+    expect((pv.drafts as unknown[]).length).toBe(1);
+    expect(pv.neuronCaps).toEqual({ text: 4400, image: 580 });
+    const sched = await call({ method: 'GET', path: '/api/admin/schedule', cookie });
+    expect(Array.isArray(sched.body.pacingSlotsMs)).toBe(true);
+  });
+  it('unauthenticated rewrite/auto-post are refused', async () => {
+    expect(
+      (
+        await call({
+          method: 'POST',
+          path: '/api/admin/schedule/auto-post',
+          body: { enabled: false },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await call({
+          method: 'POST',
+          path: '/api/admin/drafts/draft73/rewrite',
+          body: { closerShape: 'none', iranAngle: false },
+        })
+      ).status,
+    ).toBe(401);
+  });
+});

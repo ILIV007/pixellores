@@ -182,8 +182,15 @@ export async function aiRunIdForRewriteAttempt(
  * resolves the SAME job row (`jobs.idempotency_key` UNIQUE), never a
  * second rewrite pipeline for the same draft.
  */
-export async function editorialRewriteDraftIdempotencyKey(draftId: string): Promise<string> {
-  return formatIdempotencyKey('editorial.rewrite_draft', [EDITORIAL_IDENTITY_VERSION, draftId]);
+export async function editorialRewriteDraftIdempotencyKey(
+  draftId: string,
+  manualRequestId?: string,
+): Promise<string> {
+  return formatIdempotencyKey('editorial.rewrite_draft', [
+    EDITORIAL_IDENTITY_VERSION,
+    draftId,
+    ...(manualRequestId === undefined ? [] : ['manual', manualRequestId]),
+  ]);
 }
 
 /**
@@ -192,8 +199,15 @@ export async function editorialRewriteDraftIdempotencyKey(draftId: string): Prom
  * so the prepare-draft handler can create the job row without an id
  * generator — the engine's dispatch scan picks the pending row up).
  */
-export async function rewriteJobIdForDraft(draftId: string): Promise<string> {
-  return prefixedId('edrw', ['rewrite_job', draftId]);
+export async function rewriteJobIdForDraft(
+  draftId: string,
+  manualRequestId?: string,
+): Promise<string> {
+  return prefixedId('edrw', [
+    'rewrite_job',
+    draftId,
+    ...(manualRequestId === undefined ? [] : ['manual', manualRequestId]),
+  ]);
 }
 
 /** Draft version produced by THIS phase (one snapshot → one v1 draft). */

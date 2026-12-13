@@ -39,7 +39,7 @@ export const ADMIN_SHELL_HTML = `<!doctype html>
 
 export const ADMIN_APP_CSS = `
 * { box-sizing: border-box; }
-body { margin: 0; background: #fff8d6; color: #111; font-family: "Courier New", ui-monospace, monospace; font-size: 15px; line-height: 1.5; }
+body { margin: 0; background: #fff3b0; background-image: repeating-conic-gradient(#ffedb0 0 25%, #fff3b0 0 50%); background-size: 16px 16px; color: #111; font-family: "Courier New", ui-monospace, monospace; font-size: 15px; line-height: 1.5; }
 #app { max-width: 720px; margin: 0 auto; padding: 16px 12px 64px; }
 header { background: #ffd400; border: 3px solid #111; box-shadow: 4px 4px 0 #111; padding: 10px 12px; margin-bottom: 12px; }
 header h1 { margin: 0; font-size: 20px; letter-spacing: 2px; text-transform: uppercase; }
@@ -66,6 +66,10 @@ input, select { font: inherit; border: 2px solid #111; padding: 6px 8px; backgro
 .pill { display: inline-block; border: 2px solid #111; padding: 0 6px; font-size: 12px; background: #fff8d6; }
 .pill.on { background: #ffd400; }
 .pill.off { background: #eee; }
+header, .card, nav button, .btn { border-radius: 0; }
+header h1::before { content: "▦ "; }
+.hidden { display: none; } .w80 { width: 80px; } .w180 { width: 180px; }
+.wrap { overflow-wrap: anywhere; } @media (max-width: 560px) { .row { flex-direction: column; } nav button { flex: 1 0 30%; } }
 `;
 
 export const ADMIN_APP_JS = `
@@ -161,11 +165,11 @@ export const ADMIN_APP_JS = `
   }
 
   function dashboardHtml(d) {
-    var botOn = d.mode !== 'paused';
+    var botOn = d.autoPostEnabled;
     var last = d.lastChange ? esc(d.lastChange.action) + ' · ' + fmtTime(d.lastChange.createdAt) : '—';
     return '<div class="card"><h2>Dashboard</h2>' +
-      '<div class="row"><span class="k">Bot</span><span><span class="pill ' + (botOn ? 'on' : 'off') + '">' + (botOn ? 'ON' : 'OFF') + '</span> ' +
-      '<button class="btn small" data-action="toggle-bot" data-mode="' + esc(d.mode) + '">' + (botOn ? 'Turn off' : 'Turn on') + '</button></span></div>' +
+      '<div class="row"><span class="k">Auto-post</span><span><span class="pill ' + (botOn ? 'on' : 'off') + '">' + (botOn ? 'ON' : 'OFF') + '</span> ' +
+      '<button class="btn small" data-action="toggle-bot" data-on="' + (botOn ? '1' : '0') + '">' + (botOn ? 'Turn off' : 'Turn on') + '</button></span></div>' +
       '<div class="row"><span class="k">Mode</span><span>' + esc(d.mode) + '</span></div>' +
       '<div class="row"><span class="k">Cap</span><span>' + d.today.counted + '/' + (d.effectiveCap == null ? '∞' : d.effectiveCap) + ' today</span></div>' +
       '<div class="row"><span class="k">Queue</span><span>' + d.queue.readyDrafts + ' ready · ' + d.queue.pendingPublications + ' pending</span></div>' +
@@ -184,7 +188,10 @@ export const ADMIN_APP_JS = `
         '<span class="muted">' + esc(dft.summary || '') + '</span></span>' +
         '<span><button class="btn small" data-action="preview" data-id="' + esc(dft.id) + '">Preview</button>' +
         '<button class="btn small primary" data-action="approve" data-id="' + esc(dft.id) + '">Approve</button>' +
-        '<button class="btn small danger" data-action="reject" data-id="' + esc(dft.id) + '">Reject</button></span></div>';
+        '<button class="btn small danger" data-action="reject" data-id="' + esc(dft.id) + '">Reject</button><br>' +
+        '<select id="closer-' + esc(dft.id) + '"><option value="none">no closer</option><option value="ps">پ.ن</option><option value="question">question</option><option value="reaction">reaction</option><option value="context">context</option></select> ' +
+        '<label class="small"><input type="checkbox" id="iran-' + esc(dft.id) + '"> Iran angle</label> ' +
+        '<button class="btn small" data-action="rewrite" data-id="' + esc(dft.id) + '">Re-rewrite (Gemini Soul)</button></span></div>';
     });
     html += '<h3>Scheduled (' + q.counts.pending + ')</h3>';
     if (q.publications.length === 0) html += '<p class="muted">Nothing scheduled.</p>';
@@ -195,7 +202,7 @@ export const ADMIN_APP_JS = `
         '<button class="btn small danger" data-action="cancel-pub" data-id="' + esc(p.id) + '">Cancel</button></span></div>';
     });
     html += '<p><button class="btn danger" data-action="clear-queue">Clear queue</button></p></div>';
-    html += '<div class="card" id="preview-card" style="display:none"></div>';
+    html += '<div class="card hidden" id="preview-card"></div>';
     return html;
   }
 
@@ -210,7 +217,8 @@ export const ADMIN_APP_JS = `
       html += '</ul>';
     }
     if (p.verdict) html += '<p>Verdict: ' + esc(p.verdict) + '</p>';
-    if (p.rewriteStatus) html += '<p class="muted">Rewrite: ' + esc(p.rewriteStatus) + '</p>';
+    html += '<p class="muted wrap">Rewrite report: ' + esc(JSON.stringify(p.rewrite || 'not rewritten')) + '</p>';
+    html += '<p class="muted wrap">Provenance: ' + esc(JSON.stringify(p.provenance || {})) + '</p>';
     return html;
   }
 
@@ -237,17 +245,19 @@ export const ADMIN_APP_JS = `
   function scheduleHtml(s) {
     var html = '<div class="card"><h2>Schedule</h2>';
     html += '<div class="row"><span class="k">Mode</span><span>';
-    ['auto', 'paused', 'approval'].forEach(function (m) {
+    ['auto', 'safe-auto', 'approval', 'paused'].forEach(function (m) {
       html += '<button class="btn small' + (s.mode === m ? ' primary' : '') + '" data-action="set-mode" data-mode="' + m + '">' + m + '</button>';
     });
     html += '</span></div>';
-    html += '<div class="row"><span class="k">Cap</span><span><input id="cap-input" type="number" min="1" value="' + s.cap + '" style="width:80px"> ' +
+    html += '<div class="row"><span class="k">Cap</span><span><input id="cap-input" type="number" min="1" value="' + s.cap + '" class="w80"> ' +
       '<button class="btn small" data-action="set-cap">Save</button> ' +
       '<button class="btn small" data-action="set-cap-auto">AUTO (no limit)</button> <span class="muted">effective ' + (s.effectiveCap == null ? '∞' : s.effectiveCap) + '</span></span></div>';
     html += '<div class="row"><span class="k">Event</span><span><span class="pill ' + (s.eventActive ? 'on' : 'off') + '">' + (s.eventActive ? 'ON' : 'OFF') + '</span> ' +
       '<button class="btn small" data-action="toggle-event" data-on="' + (s.eventActive ? '1' : '0') + '">' + (s.eventActive ? 'Turn off' : 'Turn on') + '</button></span></div>';
     html += '<div class="row"><span class="k">Today</span><span>' + s.today.counted + ' counted · ' + s.today.p0Bypass + ' P0 · ' + s.today.owner + ' owner</span></div>';
     html += '<div class="row"><span class="k">Next tick</span><span>~' + s.nextTickInMinutes + ' min</span></div>';
+    html += '<div class="row"><span class="k">Auto-post</span><span>' + (s.autoPostEnabled ? 'ON' : 'OFF') + '</span></div>';
+    html += '<p class="muted wrap">Pacing: ' + (s.pacingSlotsMs.length ? s.pacingSlotsMs.map(fmtTime).join(' · ') : 'unlimited AUTO — backlog gap, no fixed slots') + (s.nextPendingRunAfterMs ? ' · next pending ' + fmtTime(s.nextPendingRunAfterMs) : '') + '</p>';
     html += '<p><button class="btn" data-action="force-tick">Force tick</button></p></div>';
     return html;
   }
@@ -293,6 +303,13 @@ export const ADMIN_APP_JS = `
     s.aiAllTime.forEach(function (r) {
       html += '<div class="row"><span>' + esc(r.provider) + '</span><span>' + r.runs + ' runs · ' + r.outputTokens + ' tokens</span></div>';
     });
+    var pv = s.provenance || {};
+    html += '<h3>Resources today</h3><p class="muted">Neuron caps: text ' + (pv.neuronCaps || {}).text + ' · image ' + (pv.neuronCaps || {}).image + ' (budgets below; D1 rows are Cloudflare analytics, not stored here)</p>';
+    [['Budgets', pv.budgets], ['Recent drafts: gate / rewrite / Exa / quote', pv.drafts], ['Intake (derived lane/filter/trailer reasons)', pv.intake], ['Duplicates', pv.duplicates], ['Quality rejections', pv.quality], ['Media 7d', pv.media], ['Failures (media/trailer/job)', pv.failures]].forEach(function (sec) {
+      html += '<h3>' + sec[0] + '</h3>';
+      if (!sec[1] || sec[1].length === 0) html += '<p class="muted">None recorded.</p>';
+      (sec[1] || []).forEach(function (r) { html += '<p class="small wrap">' + esc(JSON.stringify(r)) + '</p>'; });
+    });
     html += '</div>';
     return html;
   }
@@ -305,7 +322,7 @@ export const ADMIN_APP_JS = `
         '<span>' + (a.manageEnabled && admin.status === 'active' ? '<button class="btn small danger" data-action="remove-admin" data-id="' + admin.telegramUserId + '">Remove</button>' : '') + '</span></div>';
     });
     if (a.manageEnabled) {
-      html += '<p><input id="add-admin-id" type="number" placeholder="Telegram user id" style="width:180px"> ' +
+      html += '<p><input id="add-admin-id" type="number" placeholder="Telegram user id" class="w180"> ' +
         '<select id="add-admin-role"><option value="chief_editor">chief_editor</option><option value="source_manager">source_manager</option><option value="reviewer">reviewer</option></select> ' +
         '<button class="btn small primary" data-action="add-admin">Add</button></p>';
     }
@@ -315,7 +332,7 @@ export const ADMIN_APP_JS = `
 
   function manualHtml(m) {
     var html = '<div class="card"><h2>Manual Post</h2>';
-    html += '<p class="muted">Pick a provider to run its pipeline once.</p>';
+    html += '<p class="muted">Pick a provider: publish its oldest ready draft (approval mode sends the ready post to your PV). Force tick runs the pipeline.</p>';
     html += '<h3>Providers</h3>';
     m.providers.forEach(function (p) {
       html += '<div class="row"><span>' + esc(p.name) + (p.enabled ? '' : ' (off)') + ' · ' + p.readyCount + ' ready</span>' +
@@ -333,11 +350,12 @@ export const ADMIN_APP_JS = `
 
   function providersHtml(p) {
     var html = '<div class="card"><h2>Providers</h2>';
-    html += '<p><button class="btn small" data-action="test-all">Test all sources</button> ' +
-      '<button class="btn small" data-action="health-all">Health check all</button> <span class="muted">' + p.healthy + '/' + p.enabled + ' healthy</span></p>';
+    html += '<p><button class="btn small" data-action="health-all">Refresh health</button> <span class="muted">' + p.healthy + '/' + p.enabled + ' healthy</span></p>';
     p.providers.forEach(function (prov) {
       html += '<div class="row"><span><strong>' + esc(prov.name) + '</strong> <span class="muted">' + esc(prov.connector) + ' · ' + esc(prov.lane) + ' · ' + esc(prov.trustTier) + '</span><br>' +
         '<span class="muted">items ' + prov.itemsTotal + ' · ready ' + prov.readyCount + ' · published ' + prov.publishedCount +
+        ' · every ' + prov.intervalSeconds + 's · budget ' + prov.dailyRequestBudget + '/d · ' + esc(prov.approvalPolicy) + ' · trust ' + esc(prov.trustTier) +
+        (prov.lastSuccessAt ? ' · ok ' + fmtTime(prov.lastSuccessAt) : '') +
         (prov.lastError ? ' · error: ' + esc(prov.lastError) : '') + '</span></span>' +
         '<span><span class="pill ' + (prov.enabled ? 'on' : 'off') + '">' + (prov.enabled ? 'ON' : 'OFF') + '</span> ' +
         '<button class="btn small" data-action="toggle-provider" data-id="' + esc(prov.id) + '" data-on="' + (prov.enabled ? '1' : '0') + '">' + (prov.enabled ? 'Turn off' : 'Turn on') + '</button></span></div>';
@@ -418,6 +436,8 @@ export const ADMIN_APP_JS = `
       if (kind === 'manual_no_drafts') { toast('No drafts'); return; }
       if (kind === 'preview_sent') { toast('Preview sent'); return; }
       if (kind === 'paused') { toast('Paused'); return; }
+      if (kind === 'rewrite_queued') { toast('Rewrite queued'); render(); return; }
+      if (kind === 'rewrite_disabled') { toast('Rewrite off'); return; }
       toast(kind === 'applied' ? 'Saved' : 'Done');
       if (done) done(res.body);
       render();
@@ -434,15 +454,20 @@ export const ADMIN_APP_JS = `
       return;
     }
     if (action === 'toggle-bot') {
-      postAction('/api/admin/schedule/mode', { mode: t.getAttribute('data-mode') === 'paused' ? 'auto' : 'paused' });
+      postAction('/api/admin/schedule/auto-post', { enabled: t.getAttribute('data-on') !== '1' });
       return;
     }
     if (action === 'preview') {
       api('/api/admin/drafts/' + encodeURIComponent(t.getAttribute('data-id'))).then(function (res) {
         if (!res || res.status !== 200) { toast('Failed'); return; }
         var card = $('preview-card');
-        if (card) { card.style.display = 'block'; card.innerHTML = previewHtml(res.body); }
+        if (card) { card.classList.remove('hidden'); card.innerHTML = previewHtml(res.body); }
       });
+      return;
+    }
+    if (action === 'rewrite') {
+      var rid = t.getAttribute('data-id');
+      postAction('/api/admin/drafts/' + encodeURIComponent(rid) + '/rewrite', { closerShape: ($('closer-' + rid) || {}).value || 'none', iranAngle: !!($('iran-' + rid) || {}).checked });
       return;
     }
     if (action === 'approve') { postAction('/api/admin/drafts/' + encodeURIComponent(t.getAttribute('data-id')) + '/approve', {}); return; }

@@ -74,6 +74,15 @@ export type EditorialPrepareDraftPayload = z.infer<typeof EditorialPrepareDraftP
 export const EditorialRewriteDraftPayloadSchema = z
   .object({
     draftId: z.string().regex(/^[A-Za-z0-9_]{1,64}$/),
+    // ADR-0104 owner panel re-rewrite: options only, never text/secrets.
+    manual: z
+      .object({
+        requestId: z.string().regex(/^[a-z0-9]{8,32}$/),
+        closerShape: z.enum(['ps', 'question', 'reaction', 'context', 'none']),
+        iranAngle: z.boolean(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
