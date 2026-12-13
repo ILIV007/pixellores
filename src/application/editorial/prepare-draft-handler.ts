@@ -151,6 +151,7 @@ import type { JobHandler, HandlerOutcome, JobExecutionContext } from '../../doma
 import type { EditorialPrepareDraftPayload } from '../../domain/jobs/payloads';
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import {
+  addSourceItemImage,
   commitEditorialResult,
   commitEditorialReuse,
   findDraftForStory,
@@ -659,6 +660,7 @@ export function createEditorialPrepareDraftHandler(
         if (enriched !== null) {
           excerpt = { text: enriched.text, truncated: true };
           enrichment = enriched.record;
+          if (enriched.imageUrl) await addSourceItemImage(executor, item.id, enriched.imageUrl);
           logger?.debug('editorial.prepare_draft.excerpt_enriched', {
             source: enriched.record.source,
             chars: enriched.record.chars,

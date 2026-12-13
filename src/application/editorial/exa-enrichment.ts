@@ -43,6 +43,7 @@ import { createSafeFetch, type SafeFetchExecutor } from '../../shared/http/safe-
 import type { ExaClient } from '../../adapters/ai/exa-client';
 import { EDITORIAL_EXCERPT_MAX_CHARS } from '../../domain/editorial/mapper';
 import { foldDigitsForNumberMatch } from '../../domain/editorial/fact-guard';
+import { isDirectMp4Url, isHttpImageUrl } from '../../domain/media/image-url';
 import type {
   ExaEnrichmentRecord,
   ExternalCorroborationHit,
@@ -84,6 +85,8 @@ export interface EnrichThinExcerptOutcome {
   /** Bounded enriched excerpt text (≤ EDITORIAL_EXCERPT_MAX_CHARS). */
   readonly text: string;
   readonly record: ExaEnrichmentRecord;
+  /** Phase 70: Exa's article image, when provided and valid. */
+  readonly imageUrl?: string;
 }
 
 export interface ExaEnrichmentService {
@@ -148,9 +151,11 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
     const cacheKey = await contentsCacheKey(input.canonicalUrl);
     const cached = await cacheGet(cacheKey);
     if (cached !== null) {
-      const text = parseCachedContents(cached);
+      const hit = parseCachedContents(cached);
+      const text = hit?.text ?? null;
       if (text !== null && text.length > originalChars) {
         return {
+          ...(hit?.imageUrl ? { imageUrl: hit.imageUrl } : {}),
           text,
           record: { source: 'exa_cache', fetchedAtMs, chars: text.length, originalChars },
         };
@@ -164,9 +169,12 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
     });
     if (outcome.kind === 'ok') {
       const text = pickContentsText(outcome.results[0]);
+      const img = outcome.results[0]?.image;
+      const imageUrl = isHttpImageUrl(img) && !isDirectMp4Url(img) ? img : undefined;
       if (text !== null && text.length > originalChars) {
-        await cachePut(cacheKey, JSON.stringify({ text }));
+        await cachePut(cacheKey, JSON.stringify({ text, ...(imageUrl ? { imageUrl } : {}) }));
         return {
+          ...(imageUrl ? { imageUrl } : {}),
           text,
           record: { source: 'exa_contents', fetchedAtMs, chars: text.length, originalChars },
         };
@@ -256,7 +264,7 @@ function pickContentsText(
 }
 
 /** Parse a cached /contents value; shape-checked, null on anything unexpected. */
-function parseCachedContents(value: string): string | null {
+function parseCachedContents(value: string): { text: string; imageUrl?: string } | null {
   try {
     const parsed: unknown = JSON.parse(value);
     if (parsed === null || typeof parsed !== 'object') {
@@ -266,7 +274,11 @@ function parseCachedContents(value: string): string | null {
     if (typeof text !== 'string' || text.length === 0) {
       return null;
     }
-    return text.slice(0, EDITORIAL_EXCERPT_MAX_CHARS);
+    const img = (parsed as Record<string, unknown>)['imageUrl'];
+    return {
+      text: text.slice(0, EDITORIAL_EXCERPT_MAX_CHARS),
+      ...(isHttpImageUrl(img) ? { imageUrl: img } : {}),
+    };
   } catch {
     return null;
   }

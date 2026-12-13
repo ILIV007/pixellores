@@ -109,6 +109,7 @@ export interface TelegramSentMessage {
    * no usable photo variant — the ledger never requires it.
    */
   readonly photoFileId?: string;
+  readonly videoFileId?: string;
 }
 
 /**
@@ -348,7 +349,7 @@ export interface TelegramSendPhotoBytesRichInput {
 
 export interface TelegramSendVideoRichInput {
   readonly chatId: number | string;
-  /** Telegram file_id of the video (opaque reference, never a URL here). */
+  /** File_id, or (Phase 70) a bounded https direct-video URL Telegram fetches. */
   readonly video: string;
   /** kind must be 'caption'. Absent = the video is sent without a caption. */
   readonly caption?: RichTextEnvelope;
@@ -1183,7 +1184,7 @@ export function createBotApiClient(
     },
 
     async sendVideoRich(input) {
-      const video = requireFileId(input.video);
+      const video = requireMediaReference(input.video);
       const caption =
         input.caption === undefined
           ? undefined
@@ -1200,7 +1201,12 @@ export function createBotApiClient(
               }
             : {}),
         },
-        parseSentMessage,
+        (result) => {
+          const b = parseSentMessage(result);
+          if (b === null || !isRecord(result)) return b;
+          const f = isRecord(result['video']) ? result['video']['file_id'] : undefined;
+          return isBoundedFileIdWire(f) ? { ...b, videoFileId: f } : b;
+        },
       );
     },
 

@@ -52,12 +52,69 @@ export function dedupeImageUrls(urls: readonly string[], max = 4): string[] {
     out: string[] = [];
   for (const url of urls) {
     if (out.length >= max) break;
-    const k = normalizedImageUrlKey(url);
-    if (!isHttpImageUrl(url) || seen.has(k)) continue;
-    seen.add(k);
+    if (!isHttpImageUrl(url)) continue;
+    // Phase 70 cheap identity guard: the same long file name on another
+    // CDN host (og:image vs twitter:image) is one photo. Short names
+    // (a.jpg, 1.jpg) and query-identified images keep URL identity only.
+    let name = '';
+    try {
+      const u = new URL(url);
+      const base = decodeURIComponent(u.pathname.split('/').pop() ?? '').toLowerCase();
+      if (base.length >= 16) name = `name:${base}`;
+    } catch {
+      /* URL key below still applies */
+    }
+    const keys = [normalizedImageUrlKey(url), ...(name ? [name] : [])];
+    if (keys.some((k) => seen.has(k))) continue;
+    keys.forEach((k) => seen.add(k));
     out.push(url);
   }
   return out;
+}
+
+/** Telegram fetches a URL video only up to 20 MB (Bot API sendVideo). */
+export const VIDEO_URL_MAX_BYTES = 20 * 1024 * 1024;
+/**
+ * Phase 70 (ADR-0101): a lawful trailer asset is a DIRECT https .mp4 the
+ * feed/article itself provides. Player pages and YouTube/googlevideo
+ * hosts are never video assets (no downloading/scraping route exists).
+ */
+export function isDirectMp4Url(value: unknown): value is string {
+  if (!isHttpImageUrl(value)) return false;
+  try {
+    const u = new URL(value);
+    return (
+      u.username === '' &&
+      u.password === '' &&
+      u.pathname.toLowerCase().endsWith('.mp4') &&
+      !/(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|googlevideo\.com)$/.test(u.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+function rawRecord(rawJson: unknown): Record<string, unknown> | null {
+  let v: unknown = rawJson;
+  if (typeof v === 'string') {
+    if (!v || v.length > 16_384) return null;
+    try {
+      v = JSON.parse(v);
+    } catch {
+      return null;
+    }
+  }
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+}
+export function extractVideoUrlFromRawJson(rawJson: unknown): string | null {
+  const v = rawRecord(rawJson)?.['videoUrl'];
+  return isDirectMp4Url(v) ? v : null;
+}
+/** Persisted classifier verdict; null = row predates Phase 70. */
+export function requiresVideoFromRawJson(rawJson: unknown): boolean | null {
+  const v = rawRecord(rawJson)?.['requiresVideo'];
+  return typeof v === 'boolean' ? v : null;
 }
 
 /**

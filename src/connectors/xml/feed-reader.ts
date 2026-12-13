@@ -23,7 +23,12 @@
  * selects the field; it never fetches anything.
  */
 import { scanXmlDocument } from './safe-xml';
-import { dedupeImageUrls, isHttpImageUrl } from '../../domain/media/image-url';
+import {
+  dedupeImageUrls,
+  isDirectMp4Url,
+  isHttpImageUrl,
+  VIDEO_URL_MAX_BYTES,
+} from '../../domain/media/image-url';
 
 /** Hard item bound per feed document (ADR-0039 §1). Newer-first order
  * means the cap retains the freshest items; excess entries are ignored
@@ -49,6 +54,8 @@ export interface ParsedFeedItem {
    * one image. `imageUrl` is always the first entry. */
   readonly imageUrls?: readonly string[];
   readonly categories?: readonly string[];
+  /** Phase 70: direct .mp4 the feed provides (enclosure/media/body). */
+  readonly videoUrl?: string;
 }
 
 export interface ParsedFeed {
@@ -74,6 +81,7 @@ interface ItemDraft {
   mediaImages: string[];
   bodyImages: string[];
   categories: string[];
+  videoUrl: string | null;
 }
 
 function freshDraft(): ItemDraft {
@@ -90,6 +98,7 @@ function freshDraft(): ItemDraft {
     mediaImages: [],
     bodyImages: [],
     categories: [],
+    videoUrl: null,
   };
 }
 
@@ -104,8 +113,28 @@ const RSS_MEDIA_FIELDS = new Set(['enclosure', 'content', 'thumbnail']);
 /** First `<img src="...">` in body HTML (ADR-0079 fallback). */
 const ENCODED_IMG_SRC = /<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 
-function takeImageUrl(draft: ItemDraft, url: string | null): void {
-  if (url !== null && isHttpImageUrl(url)) draft.mediaImages.push(url);
+function takeImageUrl(
+  draft: ItemDraft,
+  url: string | null,
+  attrs: Readonly<Record<string, string>> = {},
+): void {
+  if (url === null) return;
+  const type = (attrs['type'] ?? '').toLowerCase();
+  const length = Number(attrs['length'] ?? attrs['fileSize'] ?? '');
+  // Phase 70: a video enclosure is a video, never a photo. Only a
+  // direct .mp4 within Telegram's URL bound (when the feed declares a
+  // size) and not declared another type qualifies.
+  if (type.startsWith('video/') || attrs['medium'] === 'video' || isDirectMp4Url(url)) {
+    if (
+      draft.videoUrl === null &&
+      isDirectMp4Url(url) &&
+      (!type || type === 'video/mp4') &&
+      !(Number.isFinite(length) && length > VIDEO_URL_MAX_BYTES)
+    )
+      draft.videoUrl = url;
+    return;
+  }
+  if (isHttpImageUrl(url) && (!type || type.startsWith('image/'))) draft.mediaImages.push(url);
 }
 
 /** Record body <img> URLs (bounded candidates; deduped at finish). */
@@ -116,7 +145,17 @@ function takeEncodedImageUrl(draft: ItemDraft, bodyHtml: string): void {
     if (attempts >= 20) return;
     attempts += 1;
     const url = (match[1] ?? match[2] ?? '').replaceAll('&amp;', '&');
-    if (isHttpImageUrl(url)) draft.bodyImages.push(url);
+    if (isHttpImageUrl(url) && !isDirectMp4Url(url)) draft.bodyImages.push(url);
+  }
+  if (draft.videoUrl === null) {
+    const v = /<(?:video|source)\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+    for (const m of bodyHtml.matchAll(v)) {
+      const url = (m[1] ?? m[2] ?? '').replaceAll('&amp;', '&');
+      if (isDirectMp4Url(url)) {
+        draft.videoUrl = url;
+        break;
+      }
+    }
   }
 }
 
@@ -231,7 +270,7 @@ export function parseFeedDocument(xml: string): FeedParseResult {
           if (href !== null) {
             // An enclosure link is the item IMAGE, never the article link.
             if (rel === 'enclosure') {
-              takeImageUrl(draft, href);
+              takeImageUrl(draft, href, attrs);
             } else {
               draft.links.push({ rel, href });
             }
@@ -307,7 +346,7 @@ export function parseFeedDocument(xml: string): FeedParseResult {
             const rel = event.attributes['rel'] ?? null;
             if (href !== null) {
               if (rel === 'enclosure') {
-                takeImageUrl(draft, href);
+                takeImageUrl(draft, href, event.attributes);
               } else {
                 draft.links.push({ rel, href });
               }
@@ -316,7 +355,7 @@ export function parseFeedDocument(xml: string): FeedParseResult {
             const c = event.attributes['term'] ?? event.attributes['label'] ?? '';
             if (c && draft.categories.length < 12) draft.categories.push(c.slice(0, 80));
           } else if (kind === 'rss' && RSS_MEDIA_FIELDS.has(event.name)) {
-            takeImageUrl(draft, event.attributes['url'] ?? null);
+            takeImageUrl(draft, event.attributes['url'] ?? null, event.attributes);
           }
         }
         continue;
@@ -343,7 +382,7 @@ export function parseFeedDocument(xml: string): FeedParseResult {
       // A non-self-closing RSS media element carries its image URL on
       // the OPEN event (its children, if any, are nested media fields).
       if (inItem && draft !== null && kind === 'rss' && RSS_MEDIA_FIELDS.has(event.name)) {
-        takeImageUrl(draft, event.attributes['url'] ?? null);
+        takeImageUrl(draft, event.attributes['url'] ?? null, event.attributes);
       }
       const captureTarget: 'item' | 'feed' | null = inItem
         ? 'item'
@@ -430,5 +469,6 @@ function finishItem(draft: ItemDraft): ParsedFeedItem {
     imageUrl: images[0] ?? null,
     ...(images.length > 1 ? { imageUrls: images } : {}),
     ...(draft.categories.length ? { categories: [...new Set(draft.categories)] } : {}),
+    ...(draft.videoUrl ? { videoUrl: draft.videoUrl } : {}),
   };
 }

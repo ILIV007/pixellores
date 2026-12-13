@@ -135,3 +135,4 @@ ADR is written only when a decision is actually made.
 - [ADR-0099 — Editorial lanes replace binary topic filtering (Phase 68 owner correction: core gaming, industry, bounded interesting geek culture, reject; real-signal score, gaming-first per-pass mix, no new AI/query; trailer video still Phase 69)](adr-0099-editorial-lanes.md)
 
 - [ADR-0100 — Low-output fix (Phase 69: freshest-first, freshness gate before Exa/AI, neuron settlement to reported use, 07:00 budget resume, RSS og:image seen-cache; app 1.65.0 schema 17)](adr-0100-low-output-freshness-neuron-settlement.md)
+- [ADR-0101 — Trailer video + multi-photo (Phase 70: requiresVideo enforced, direct mp4 only, gallery/dedup/album fallback; app 1.66.0 schema 17)](adr-0101-trailer-video-media.md)

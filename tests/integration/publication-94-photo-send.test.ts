@@ -998,4 +998,92 @@ describe('publication-94 multi-photo from ONE source item (Order 6)', () => {
       { media_asset_id: 'asset-multi-5-3', ordinal: 2 },
     ]);
   });
+
+  it('Phase 70: trailer without lawful video dead-letters, never photo/text', async () => {
+    await insertStory('tr1');
+    await insertDraft('d-tr1', 'tr1');
+    await insertSourceItem('item-tr1', 'tr1', IMAGE_URL, 'https://example.com/game-trailer');
+    await executor.run({
+      sql: `UPDATE source_items SET title='Game trailer revealed', raw_json=? WHERE id='item-tr1'`,
+      params: [JSON.stringify({ imageUrl: IMAGE_URL, requiresVideo: true })],
+    });
+    const t = makeTransport();
+    await enqueue('tr1');
+    const r = await buildScheduler({
+      ...t.transport,
+      sendVideoRich: async () => ({ messageId: 300 }),
+    }).scanDuePublications();
+    expect(r.details[0]).toMatchObject({ outcome: 'dead_lettered', code: 'trailer_video_missing' });
+    expect(t.photoCalls).toHaveLength(0);
+    expect(t.messageCalls).toHaveLength(0);
+  });
+  it('Phase 70: trailer with direct mp4 sends video with caption', async () => {
+    await insertStory('tr2');
+    await insertDraft('d-tr2', 'tr2');
+    await insertSourceItem('item-tr2', 'tr2', IMAGE_URL, 'https://example.com/game-trailer');
+    await executor.run({
+      sql: `UPDATE source_items SET raw_json=? WHERE id='item-tr2'`,
+      params: [
+        JSON.stringify({
+          imageUrl: IMAGE_URL,
+          requiresVideo: true,
+          videoUrl: 'https://cdn.example.com/t.mp4',
+        }),
+      ],
+    });
+    const t = makeTransport();
+    const videos: string[] = [];
+    await enqueue('tr2');
+    const r = await buildScheduler({
+      ...t.transport,
+      sendVideoRich: async (i) => {
+        videos.push(i.video);
+        return { messageId: 301, videoFileId: 'vf1' };
+      },
+    }).scanDuePublications();
+    expect(r.details[0]).toMatchObject({ outcome: 'sent' });
+    expect(videos).toEqual(['https://cdn.example.com/t.mp4']);
+    expect(t.photoCalls).toHaveLength(0);
+  });
+  it('Phase 70: invalid album photo falls back to a usable single photo', async () => {
+    await insertOneItemThreePhotos('multi-bad');
+    const t = makeTransport();
+    const bad = () => {
+      const e = new Error('x') as Error & { code: string };
+      e.name = 'TelegramApiError';
+      e.code = 'telegram_bad_request';
+      throw e;
+    };
+    await enqueue('multi-bad');
+    const r = await buildScheduler({
+      ...t.transport,
+      sendMediaGroupRich: async () => bad(),
+      sendPhotoRich: async (i) =>
+        i.photo === IMAGE_URL ? bad() : { messageId: 302, photoFileId: 'f2' },
+    }).scanDuePublications();
+    expect(r.details[0]).toMatchObject({ outcome: 'sent' });
+    expect(await listPublicationMessages(executor, 'pub-multi-bad')).toHaveLength(1);
+  });
+  it('Phase 70: cross-item same image ?w=640 is one photo', async () => {
+    await insertStory('dup1');
+    await insertDraft('d-dup1', 'dup1');
+    await insertSourceItem(
+      'item-dup1',
+      'dup1',
+      'https://cdn.example.com/hero-shot-2026.jpg',
+      'https://example.com/a',
+    );
+    await insertSourceItem(
+      'item-dup2',
+      'dup1',
+      'https://cdn.example.com/hero-shot-2026.jpg?w=640',
+      'https://example.com/b',
+    );
+    const t = makeTransport();
+    await enqueue('dup1');
+    const r = await buildScheduler(t.transport).scanDuePublications();
+    expect(r.details[0]).toMatchObject({ outcome: 'sent' });
+    expect(t.mediaGroupCalls).toHaveLength(0);
+    expect(t.photoCalls).toHaveLength(1);
+  });
 });

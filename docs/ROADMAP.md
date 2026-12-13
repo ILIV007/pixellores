@@ -2244,3 +2244,9 @@ design; see the Phase 1B section above.)_
 - [x] Freshest-first selection, freshness gate before Exa/AI, neuron
       settlement to reported use, 07:00 budget resume, RSS og:image
       seen-cache. No migration. Trailer/media phase remains next.
+
+## Phase 70 — trailer video + multi-photo (ADR-0101, app 1.66.0)
+
+- [x] requiresVideo persisted/enforced (enqueue + send), direct-mp4
+      sendVideo only, JSON-LD/Exa/feed gallery, cross-item dedup,
+      invalid-album fallback. No migration/R2. YouTube-only held.

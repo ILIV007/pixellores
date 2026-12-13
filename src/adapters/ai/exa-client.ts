@@ -57,6 +57,7 @@ export interface ExaContentResult {
   readonly highlights?: readonly string[];
   /** Per-URL status as reported by Exa (e.g. 'success' / an error tag). */
   readonly status?: string;
+  readonly image?: string;
 }
 
 /** One ranked hit from /search (highlights only — no full text). */
@@ -285,6 +286,7 @@ export function parseContentsBody(bodyText: string): readonly ExaContentResult[]
         ? { highlights: asStringArray(item['highlights']) }
         : {}),
       ...(asString(item['status']) !== undefined ? { status: asString(item['status']) } : {}),
+      ...(asString(item['image']) !== undefined ? { image: asString(item['image']) } : {}),
     });
   }
   return results;

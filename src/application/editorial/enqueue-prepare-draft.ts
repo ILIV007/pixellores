@@ -22,6 +22,7 @@ import { findEditorialSourceItem } from '../../adapters/db/editorial-store';
 import type { JobsEngine, CreateDurableJobResult } from '../jobs/engine';
 import { editorialPrepareDraftIdempotencyKey } from '../../domain/editorial/identity';
 import { categoriesFromRawJson, classifyEditorial } from '../../domain/publishing/topic-filter';
+import { extractVideoUrlFromRawJson, requiresVideoFromRawJson } from '../../domain/media/image-url';
 
 export interface EnqueueEditorialPrepareDraftInput {
   readonly engine: JobsEngine;
@@ -38,7 +39,8 @@ export type EnqueueEditorialPrepareDraftResult =
         | 'invalid_input'
         | 'off_topic_discount'
         | 'off_topic_entertainment'
-        | 'signal_only';
+        | 'signal_only'
+        | 'trailer_video_missing';
     };
 
 export async function enqueueEditorialPrepareDraft(
@@ -70,6 +72,13 @@ export async function enqueueEditorialPrepareDraft(
   if (topic.lane === 'reject') {
     return { kind: 'rejected', reason: 'off_topic_entertainment' };
   }
+  // Phase 70: a trailer subject without a lawful direct video asset
+  // never spends Exa/AI (send boundary re-checks older/DLQ rows).
+  if (
+    (requiresVideoFromRawJson(item.raw_json) ?? topic.requiresVideo) &&
+    extractVideoUrlFromRawJson(item.raw_json) === null
+  )
+    return { kind: 'rejected', reason: 'trailer_video_missing' };
   const idempotencyKey = await editorialPrepareDraftIdempotencyKey(item.id, item.content_hash);
   const result: CreateDurableJobResult = await input.engine.createDurableJob({
     type: 'editorial.prepare_draft',
