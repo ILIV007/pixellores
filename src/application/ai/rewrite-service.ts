@@ -114,6 +114,7 @@ import {
   checkRewritePreservesNumbers,
   checkRewriteSpelling,
   checkRewriteVerdictRepetition,
+  resolveCategoryEmoji,
 } from '../../domain/ai/rewrite-guard';
 import { GAMING_CATEGORIES, type GamingCategory } from '../../domain/inbound/classifier';
 import type {
@@ -746,6 +747,10 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
           value: {
             ...parsed.rewrite,
             summaryFa: stripTrailingPostscript(parsed.rewrite.summaryFa, closerShape),
+            categoryEmoji: resolveCategoryEmoji(
+              parsed.rewrite.categoryEmoji,
+              `${headlineFa} ${summaryFa} ${claimTexts.join(' ')}`,
+            ) as typeof parsed.rewrite.categoryEmoji,
           },
         };
       },

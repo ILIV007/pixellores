@@ -22,7 +22,12 @@ import {
   classifyEditorial,
   type EditorialClassification,
 } from '../../domain/publishing/topic-filter';
-import { classifyNearDupScore, scoreNearDup } from '../../domain/editorial/near-dup';
+import {
+  classifyNearDupScore,
+  sameStoryEvent,
+  scoreNearDup,
+  STORY_EVENT_WINDOW_MS,
+} from '../../domain/editorial/near-dup';
 import { buildEntityMentionPhrases } from '../../domain/editorial/entity-mentions';
 import { compareSelectionRank } from '../../domain/editorial/selection';
 import {
@@ -196,7 +201,11 @@ export async function applyIntakeFunnel(input: {
         candidateTitle: b.row.title,
         candidateEntityIds: b.entityIds,
       });
-      const disposition = classifyNearDupScore(score);
+      const disposition =
+        Math.abs(a.row.publishedAtMs - b.row.publishedAtMs) <= STORY_EVENT_WINDOW_MS &&
+        sameStoryEvent(a.row.title, b.row.title)
+          ? 'merged_as_update'
+          : classifyNearDupScore(score);
       if (disposition === 'merged_as_update') {
         dropped.add(b.row.key);
         result.dedupedNearDup += 1;

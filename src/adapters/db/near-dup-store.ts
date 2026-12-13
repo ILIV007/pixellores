@@ -25,6 +25,7 @@ export interface RecentStoryRow {
   readonly id: string;
   readonly workingHeadline: string | null;
   readonly contentType: string;
+  readonly firstSeenAtMs?: number;
 }
 
 /** Statuses that can never be a merge target (already dead-ended). */
@@ -46,7 +47,7 @@ export async function findRecentStories(
 ): Promise<readonly RecentStoryRow[]> {
   const placeholders = NON_MERGEABLE_STORY_STATUSES.map(() => '?').join(', ');
   const { rows } = await executor.query<RecentStoryRow>({
-    sql: `SELECT id, working_headline AS workingHeadline, content_type AS contentType FROM stories
+    sql: `SELECT id, working_headline AS workingHeadline, content_type AS contentType, first_seen_at AS firstSeenAtMs FROM stories
            WHERE first_seen_at >= ?
              AND status NOT IN (${placeholders})
            ORDER BY last_evidence_at DESC

@@ -51,7 +51,7 @@ const LONG_SUMMARY =
 const REWRITTEN_BLOCK = {
   status: 'rewritten',
   model: 'gemini',
-  promptVersion: 'pixel-news-rewrite-v4',
+  promptVersion: 'pixel-news-rewrite-v5',
   soulVersion: 'v1',
   attempts: 1,
   rewrittenAtMs: NOW,

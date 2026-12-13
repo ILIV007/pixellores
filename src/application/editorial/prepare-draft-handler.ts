@@ -251,7 +251,9 @@ import {
   NEAR_DUP_CANDIDATE_LIMIT,
   NEAR_DUP_WINDOW_MS,
   classifyNearDupScore,
+  sameStoryEvent,
   scoreNearDup,
+  STORY_EVENT_WINDOW_MS,
   type NearDupScore,
 } from '../../domain/editorial/near-dup';
 import {
@@ -266,6 +268,7 @@ import {
   type QualityRejectionRow,
   type RecentStoryRow,
 } from '../../adapters/db/near-dup-store';
+import { extractSourceGamePageUrl } from '../../domain/game-links/game-page-links';
 import { randomToken } from '../../domain/admin-post/fingerprint';
 import { buildCandidateAssessmentReport } from '../../domain/editorial/candidate-assessment';
 import { buildCandidateMatchingReport } from '../../domain/editorial/candidate-matching';
@@ -447,6 +450,18 @@ export function firstUnwitnessedNumberClaim(
       continue;
     }
     return { claimText: draftClaim.text, tokens: finding.tokens };
+  }
+  // Phase 71: heavy numeric/legal/rumor claims get the same ONE cached
+  // Exa search even when lexically grounded (msgs 52/72/82/83/94).
+  // Observation only: a search miss never blocks a grounded draft.
+  for (const claim of claims) {
+    const heavy = claim.text.match(
+      /\b(lawsuit|shareholder|fraud|resign(?:ed|s)?|scandal|rumou?r|leak(?:ed|s)?|billion|million)\b|شکایت|سهامدار|استعفا|رسوایی|شایعه|میلیارد|میلیون|\d+(?:\.\d+)?\s*%/i,
+    );
+    if (heavy) {
+      const numbers = claim.text.match(/\d[\d,.]*/g) ?? [];
+      return { claimText: claim.text, tokens: numbers.length ? numbers.slice(0, 4) : [heavy[0]] };
+    }
   }
   return null;
 }
@@ -1201,6 +1216,8 @@ export function createEditorialPrepareDraftHandler(
         return { kind: 'retry', reasonCode: 'job_handler_retryable_error' };
       }
       let best: { readonly story: RecentStoryRow; readonly score: NearDupScore } | null = null;
+      let eventMatch: { readonly story: RecentStoryRow; readonly score: NearDupScore } | null =
+        null;
       for (const candidate of recent) {
         if (candidate.workingHeadline === null) {
           continue;
@@ -1215,9 +1232,20 @@ export function createEditorialPrepareDraftHandler(
         if (best === null || score.combined > best.score.combined) {
           best = { story: candidate, score };
         }
+        // Phase 71: entity+event within 72h beats low title Jaccard.
+        if (
+          eventMatch === null &&
+          candidate.firstSeenAtMs !== undefined &&
+          nowMs() - candidate.firstSeenAtMs <= STORY_EVENT_WINDOW_MS &&
+          sameStoryEvent(item.title, candidate.workingHeadline)
+        ) {
+          eventMatch = { story: candidate, score };
+        }
       }
+      if (eventMatch !== null) best = eventMatch;
       if (best !== null) {
-        const disposition = classifyNearDupScore(best.score);
+        const disposition =
+          eventMatch !== null ? 'merged_as_update' : classifyNearDupScore(best.score);
         if (disposition !== 'distinct') {
           try {
             // Idempotent redelivery: a ledger row for this (item, story)
@@ -2107,6 +2135,7 @@ export function createEditorialPrepareDraftHandler(
           // enrichment gate, absent otherwise.
           enrichment,
           externalCorroboration,
+          gamePageUrl: extractSourceGamePageUrl(`${excerpt.text}\n${item.raw_json ?? ''}`),
           entityMentions: resolution.report,
           // R1.17: the bounded relation step's versioned ledger — rides in
           // the SAME fenced draft INSERT (the decision ledger of THIS input).

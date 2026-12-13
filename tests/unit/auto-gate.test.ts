@@ -197,7 +197,7 @@ describe('auto-gate ag2 — the fail-closed refusal family', () => {
     // 2 stored claims, the report only evaluated claim 0.
     const twoClaims = [
       GROUNDED_CLAIM_A,
-      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
+      { text: 'تاریخ عرضهٔ بازی برای پاییز تأیید شد.', evidenceIds: ['ev-1'] },
     ];
     const verdict = evaluateAutoPublishGate(docWithClaims(twoClaims, cleanReport(1)));
     expect(verdict.kind).toBe('refused');
@@ -291,7 +291,7 @@ describe('auto-gate ag2 — the measurable review family', () => {
   it('requires_review isolates the offending claim and never flags the grounded ones', () => {
     const twoClaims = [
       GROUNDED_CLAIM_A,
-      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
+      { text: 'تاریخ عرضهٔ بازی برای پاییز تأیید شد.', evidenceIds: ['ev-1'] },
     ];
     const verdict = evaluateAutoPublishGate(
       docWithClaims(twoClaims, reportWithNumberFinding(2, 1)),
@@ -320,8 +320,8 @@ describe('auto-gate ag2 — the eligible family', () => {
     // document carries three grounded claims, not one.
     const threeClaims = [
       GROUNDED_CLAIM_A,
-      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
-      { text: 'ادعای سوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-2'] },
+      { text: 'تاریخ عرضهٔ بازی برای پاییز تأیید شد.', evidenceIds: ['ev-1'] },
+      { text: 'نسخهٔ رایانه هم‌زمان با کنسول می‌آید.', evidenceIds: ['ev-2'] },
     ];
     const verdict = evaluateAutoPublishGate(docWithClaims(threeClaims, cleanReport(3)));
     expect(verdict.kind).toBe('eligible_auto');
@@ -335,8 +335,8 @@ describe('auto-gate ag2 — the eligible family', () => {
   it('eligible_auto over multiple fully grounded claims', () => {
     const threeClaims = [
       GROUNDED_CLAIM_A,
-      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
-      { text: 'ادعای سوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-2'] },
+      { text: 'تاریخ عرضهٔ بازی برای پاییز تأیید شد.', evidenceIds: ['ev-1'] },
+      { text: 'نسخهٔ رایانه هم‌زمان با کنسول می‌آید.', evidenceIds: ['ev-2'] },
     ];
     const verdict = evaluateAutoPublishGate(docWithClaims(threeClaims, cleanReport(3)));
     expect(verdict.kind).toBe('eligible_auto');
@@ -368,7 +368,7 @@ describe('auto-gate ag2 — the substance minimum (ADR-0079 §3.7a)', () => {
   it('a 2-claim draft with a clean report goes to human review too', () => {
     const twoClaims = [
       GROUNDED_CLAIM_A,
-      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
+      { text: 'تاریخ عرضهٔ بازی برای پاییز تأیید شد.', evidenceIds: ['ev-1'] },
     ];
     const verdict = evaluateAutoPublishGate(docWithClaims(twoClaims, cleanReport(2)));
     expect(verdict.kind).toBe('requires_review');
@@ -380,8 +380,8 @@ describe('auto-gate ag2 — the substance minimum (ADR-0079 §3.7a)', () => {
   it('a 3-claim draft passes the substance rule (other rules unchanged)', () => {
     const threeClaims = [
       GROUNDED_CLAIM_A,
-      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
-      { text: 'ادعای سوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-2'] },
+      { text: 'تاریخ عرضهٔ بازی برای پاییز تأیید شد.', evidenceIds: ['ev-1'] },
+      { text: 'نسخهٔ رایانه هم‌زمان با کنسول می‌آید.', evidenceIds: ['ev-2'] },
     ];
     const verdict = evaluateAutoPublishGate(docWithClaims(threeClaims, cleanReport(3)));
     expect(verdict.kind).toBe('eligible_auto');
@@ -409,8 +409,8 @@ describe('auto-gate ag2 — the substance minimum (ADR-0079 §3.7a)', () => {
 describe('auto-gate ag2 — the substance depth, the verdict, the topic (ADR-0086)', () => {
   const THREE_DISTINCT_CLAIMS = [
     GROUNDED_CLAIM_A,
-    { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
-    { text: 'ادعای سوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-2'] },
+    { text: 'تاریخ عرضهٔ بازی برای پاییز تأیید شد.', evidenceIds: ['ev-1'] },
+    { text: 'نسخهٔ رایانه هم‌زمان با کنسول می‌آید.', evidenceIds: ['ev-2'] },
   ];
 
   it('the summary floor pins the fixture: LONG_SUMMARY is 5 sentences and 113 words', () => {
@@ -543,7 +543,7 @@ describe('auto-gate ag2 — SHORT NEWS (ADR-0092 §2)', () => {
   it('a 2-distinct-claim grounded draft with a real brief is eligible_short', () => {
     const twoClaims = [
       GROUNDED_CLAIM_A,
-      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
+      { text: 'تاریخ عرضهٔ بازی برای پاییز تأیید شد.', evidenceIds: ['ev-1'] },
     ];
     const verdict = evaluateAutoPublishGate(
       docWithClaims(twoClaims, cleanReport(2), { summaryFa: SHORT_SUMMARY }),
@@ -557,8 +557,8 @@ describe('auto-gate ag2 — SHORT NEWS (ADR-0092 §2)', () => {
   it('a 3-claim grounded draft with a brief body is eligible_short, not insufficient_summary', () => {
     const threeClaims = [
       GROUNDED_CLAIM_A,
-      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
-      { text: 'ادعای سوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-2'] },
+      { text: 'تاریخ عرضهٔ بازی برای پاییز تأیید شد.', evidenceIds: ['ev-1'] },
+      { text: 'نسخهٔ رایانه هم‌زمان با کنسول می‌آید.', evidenceIds: ['ev-2'] },
     ];
     const verdict = evaluateAutoPublishGate(
       docWithClaims(threeClaims, cleanReport(3), { summaryFa: SHORT_SUMMARY }),
@@ -569,8 +569,8 @@ describe('auto-gate ag2 — SHORT NEWS (ADR-0092 §2)', () => {
   it('a fragment is NOT short news: a 3-claim draft with a <15-word body still goes to human review (insufficient_summary)', () => {
     const threeClaims = [
       GROUNDED_CLAIM_A,
-      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
-      { text: 'ادعای سوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-2'] },
+      { text: 'تاریخ عرضهٔ بازی برای پاییز تأیید شد.', evidenceIds: ['ev-1'] },
+      { text: 'نسخهٔ رایانه هم‌زمان با کنسول می‌آید.', evidenceIds: ['ev-2'] },
     ];
     const verdict = evaluateAutoPublishGate(
       docWithClaims(threeClaims, cleanReport(3), {
@@ -609,7 +609,7 @@ describe('auto-gate ag2 — SHORT NEWS (ADR-0092 §2)', () => {
   it('short news needs NO verdict: a 2-claim brief without one is still eligible_short', () => {
     const twoClaims = [
       GROUNDED_CLAIM_A,
-      { text: 'ادعای دوم آزمون بر پایهٔ شواهد ثبت‌شده ارائه شد.', evidenceIds: ['ev-1'] },
+      { text: 'تاریخ عرضهٔ بازی برای پاییز تأیید شد.', evidenceIds: ['ev-1'] },
     ];
     const verdict = evaluateAutoPublishGate(
       docWithClaims(twoClaims, cleanReport(2), {

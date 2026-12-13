@@ -123,7 +123,15 @@ export function checkInboundRewritePreservesNumbers(input: {
  * legitimate words. Seeded with the live msg-44 typo «بازیکنرای»
  * (correct: «بازیکن‌های»); extend with observed typos only.
  */
-export const PERSIAN_SPELLING_DENYLIST: readonly string[] = ['بازیکنرای'];
+export const PERSIAN_SPELLING_DENYLIST: readonly string[] = [
+  'بازیکنرای',
+  'می‌آاد',
+  'یادآوردی',
+  'کدم یکی',
+  'ششتا',
+  'معتقدست',
+  'باید دید',
+];
 
 /** Fold Arabic letters and strip ZWNJ/ZWJ so a typo matches in any script variant. */
 function foldForSpellingCheck(text: string): string {
@@ -153,7 +161,24 @@ export function checkRewriteSpelling(input: {
       return { ok: false, code: 'spelling_denied', token: entry };
     }
   }
+  // Phase 71: a token mixing Persian and Latin letters is a broken name
+  // («فULTON», msg 70) — refuse the attempt, never publish it.
+  const raw = `${input.headlineFa}\n${input.summaryFa}\n${input.verdictFa}`;
+  if (raw.split(/\s+/).some((w) => /[\u0600-\u06FF]/.test(w) && /[A-Za-z]/.test(w))) {
+    return { ok: false, code: 'spelling_denied', token: 'mixed_script_name' };
+  }
   return { ok: true };
+}
+
+/** Phase 71: 🚨 only when the raw facts are truly decisive; a routine
+ * announcement/trailer/port is downgraded deterministically. */
+export function resolveCategoryEmoji(emoji: string, rawText: string): string {
+  if (emoji !== '🚨') return emoji;
+  return /تعطیل|لغو شد|رکورد|تعدیل نیرو|اخراج|تأخیر بزرگ|shut(?:s|ting)? down|closure|cancelled|canceled|record|layoffs?/i.test(
+    rawText,
+  )
+    ? emoji
+    : '🔵';
 }
 
 // ---------------------------------------------------------------------------

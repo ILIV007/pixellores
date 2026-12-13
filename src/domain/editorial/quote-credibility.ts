@@ -19,6 +19,8 @@ const ANONYMOUS_SUBSTRINGS: readonly RegExp[] = [
   /most[- ]upvoted/i,
   /top[- ](review|comment)/i,
   /anonymous/i,
+  /\b(insider|leaker|sources?|rumou?r|reportedly|allegedly|unconfirmed)\b/i,
+  /منبع ناشناس|شایعه/,
 ];
 
 /**
@@ -50,4 +52,50 @@ export function hasCredibleAttribution(attribution: string | undefined): boolean
     return false;
   }
   return true;
+}
+
+/** Phase 71: a stored quote must be DIRECT evidence, not a paraphrase.
+ * The quote text occurs (case/space/punctuation-folded) inside quote
+ * marks in the evidence, the named speaker occurs beside that span, a
+ * speech verb is nearby, and the neighbourhood carries no rumor/leak
+ * marker (msg 82: an unconfirmed claim attributed to Sony; msg 63:
+ * third-person reporter prose). Any doubt drops the quote only. */
+const foldQuote = (t: string) =>
+  t
+    .toLowerCase()
+    .replace(/[\u2018\u2019']/g, "'")
+    .replace(/[^\p{L}\p{N}']+/gu, ' ')
+    .trim();
+export function isVerbatimCredibleQuote(
+  quote: { readonly text: string; readonly attribution?: string },
+  evidence: string,
+): boolean {
+  if (!hasCredibleAttribution(quote.attribution)) return false;
+  const wanted = foldQuote(quote.text);
+  if (wanted.split(' ').filter(Boolean).length < 3) return false;
+  const spans = [
+    ...evidence.matchAll(/"([^"\n]{8,600})"|\u201c([^\u201d\n]{8,600})\u201d|«([^»\n]{8,600})»/g),
+  ];
+  const speaker = foldQuote(quote.attribution ?? '');
+  const surname =
+    speaker
+      .split(' ')
+      .filter((w) => w.length >= 3)
+      .at(-1) ?? speaker;
+  return spans.some((m) => {
+    const span = foldQuote(m[1] ?? m[2] ?? m[3] ?? '');
+    if (!span.includes(wanted) && !wanted.includes(span)) return false;
+    const at = m.index ?? 0;
+    const near = evidence.slice(Math.max(0, at - 260), at + m[0].length + 260);
+    const nearFolded = foldQuote(near);
+    return (
+      (nearFolded.includes(speaker) || nearFolded.includes(surname)) &&
+      /\b(said|says|told|wrote|posted|stated|added|explained|confirmed|announced|shared|noted)\b|گفت|نوشت|اعلام کرد/i.test(
+        near,
+      ) &&
+      !/\b(rumou?r|reportedly|allegedly|unconfirmed|leak(?:ed|s)?|sources? claim|insider)\b|شایعه|تأییدنشده/i.test(
+        near,
+      )
+    );
+  });
 }

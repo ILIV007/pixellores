@@ -40,7 +40,7 @@
 import type { SoulCategoryEmoji, SoulTrustLabel } from './types';
 
 /** Version marker for the shipped rewrite prompt contract. */
-export const AI_REWRITE_PROMPT_VERSION = 'pixel-news-rewrite-v4';
+export const AI_REWRITE_PROMPT_VERSION = 'pixel-news-rewrite-v5';
 
 /** Soul version encoded by this prompt version (see module header). */
 export const AI_REWRITE_SOUL_VERSION = 'v1';
@@ -202,6 +202,9 @@ export function buildNewsRewriteSystemPrompt(): string {
     '   پایان‌بندی اضافه‌ای. «پ.ن» استثناست، نه پیش‌فرض؛ شکلِ این پست',
     '   در پیام کاربر گفته شده و فقط همان را به کار ببر — ساختار پست‌ها',
     '   نباید قابل‌پیش‌بینی شود.',
+    '9. عبارت قالبی «باید دید» را هرگز ننویس؛ نام آدم و بازی را یا کامل',
+    '   لاتین بنویس یا کامل فارسی، هرگز مخلوط در یک کلمه؛ یک نام را در',
+    '   کل پست یکدست نگه دار و خط مستقل نام بازی ننویس.',
   ].join('\n');
 }
 

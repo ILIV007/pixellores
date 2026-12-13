@@ -145,7 +145,11 @@ export function classifyEditorial(input: EditorialClassifierInput): EditorialCla
   )
     return reject('piracy_download');
   if (/\b(nsfw|pornographic|explicit sex|nude leak)\b/i.test(lead)) return reject('nsfw');
-  if (/\b(unverified leak|personal data leak|doxx(?:ed|ing)?|home address leak)\b/i.test(lead))
+  if (
+    /\b(unverified leak|personal data leak|doxx(?:ed|ing)?|home address leak|source code leak|full game (?:leaked|leak)|playable build leaked|ending leaked|leaked ending)\b/i.test(
+      lead,
+    )
+  )
     return reject('unsafe_leak');
   if (/\b(red carpet|celebrity gossip|breakup|divorce|death threats?|gate crasher)\b/i.test(lead))
     return reject('celebrity_gossip');

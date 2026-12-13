@@ -2250,3 +2250,9 @@ design; see the Phase 1B section above.)_
 - [x] requiresVideo persisted/enforced (enqueue + send), direct-mp4
       sendVideo only, JSON-LD/Exa/feed gallery, cross-item dedup,
       invalid-album fallback. No migration/R2. YouTube-only held.
+
+## Phase 71 — Soul/grounding/content quality (ADR-0102, app 1.67.0)
+
+- [x] Verbatim quote, entity+event story dedup, distinct-fact substance,
+      heavy-claim Exa check, Persian/bidi/figures/spoiler/🚨/link guards.
+      No migration. Provider/panel phases remain next.
