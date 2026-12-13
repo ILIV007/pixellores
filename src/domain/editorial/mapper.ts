@@ -505,6 +505,9 @@ export interface EditorialDraftRewriteBlock {
   readonly failedAtMs?: number;
   /** Stable failure reason code (failed only). */
   readonly reason?: string;
+  readonly closerShape?: string;
+  readonly iranAngle?: boolean;
+  readonly manual?: boolean;
 }
 
 /**
@@ -747,6 +750,9 @@ export function applyRewriteToDocument(
     readonly soulVersion: string;
     readonly attempts: number;
     readonly rewrittenAtMs: number;
+    readonly closerShape?: string;
+    readonly iranAngle?: boolean;
+    readonly manual?: boolean;
   },
 ): StoredDraftDocument {
   return {
@@ -770,6 +776,9 @@ export function applyRewriteToDocument(
       soulVersion: rewrite.soulVersion,
       attempts: rewrite.attempts,
       rewrittenAtMs: rewrite.rewrittenAtMs,
+      ...(rewrite.closerShape === undefined ? {} : { closerShape: rewrite.closerShape }),
+      ...(rewrite.iranAngle === undefined ? {} : { iranAngle: rewrite.iranAngle }),
+      ...(rewrite.manual === undefined ? {} : { manual: rewrite.manual }),
     },
   };
 }
@@ -787,6 +796,9 @@ export function markRewritePendingOnDocument(
     readonly promptVersion: string;
     readonly soulVersion: string;
     readonly attempts: number;
+    readonly closerShape?: string;
+    readonly iranAngle?: boolean;
+    readonly manual?: boolean;
   },
 ): StoredDraftDocument {
   return {
@@ -797,6 +809,9 @@ export function markRewritePendingOnDocument(
       promptVersion: pending.promptVersion,
       soulVersion: pending.soulVersion,
       attempts: pending.attempts,
+      ...(pending.closerShape === undefined ? {} : { closerShape: pending.closerShape }),
+      ...(pending.iranAngle === undefined ? {} : { iranAngle: pending.iranAngle }),
+      ...(pending.manual === undefined ? {} : { manual: pending.manual }),
     },
   };
 }
@@ -815,6 +830,9 @@ export function markRewriteFailedOnDocument(
     readonly soulVersion: string;
     readonly attempts: number;
     readonly failedAtMs: number;
+    readonly closerShape?: string;
+    readonly iranAngle?: boolean;
+    readonly manual?: boolean;
   },
 ): StoredDraftDocument {
   return {
@@ -827,6 +845,9 @@ export function markRewriteFailedOnDocument(
       attempts: failure.attempts,
       failedAtMs: failure.failedAtMs,
       reason: failure.reason,
+      ...(failure.closerShape === undefined ? {} : { closerShape: failure.closerShape }),
+      ...(failure.iranAngle === undefined ? {} : { iranAngle: failure.iranAngle }),
+      ...(failure.manual === undefined ? {} : { manual: failure.manual }),
     },
   };
 }

@@ -53,15 +53,26 @@ export async function enqueueRewriteDraftForDraft(input: {
   readonly draftId: string;
   readonly nowMs: number;
   readonly logger?: Logger;
+  readonly manual?: {
+    readonly requestId: string;
+    readonly closerShape: 'ps' | 'question' | 'reaction' | 'context' | 'none';
+    readonly iranAngle: boolean;
+  };
 }): Promise<EnqueueRewriteDraftResult> {
-  const canonical = canonicalizeJson({ draftId: input.draftId });
+  const canonical = canonicalizeJson({
+    draftId: input.draftId,
+    ...(input.manual === undefined ? {} : { manual: input.manual }),
+  });
   const check = parseJobPayload('editorial.rewrite_draft', canonical);
   if (!check.ok) {
     input.logger?.warn('editorial.rewrite_enqueue.payload_invalid');
     return { kind: 'rejected', reason: 'payload_invalid' };
   }
-  const idempotencyKey = await editorialRewriteDraftIdempotencyKey(input.draftId);
-  const jobId = await rewriteJobIdForDraft(input.draftId);
+  const idempotencyKey = await editorialRewriteDraftIdempotencyKey(
+    input.draftId,
+    input.manual?.requestId,
+  );
+  const jobId = await rewriteJobIdForDraft(input.draftId, input.manual?.requestId);
   try {
     const result = await createJob(
       input.executor,

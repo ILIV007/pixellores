@@ -272,11 +272,30 @@ export function createEditorialRewriteDraftHandler(
     // ---- 4. Idempotency / terminal states: already rewritten (a retry
     // after a successful commit) or already failed (never retried
     // automatically) complete with zero work.
-    if (parsed.alreadyRewritten) {
+    // ADR-0104: an explicit panel re-rewrite is READY-only (an approved
+    // draft may race its send) and may replace a rewritten/failed result,
+    // always from the preserved raw text. Automatic jobs are unchanged.
+    const manual = payload.manual;
+    if (manual !== undefined && draft.status !== 'ready') return { kind: 'success' };
+    const attemptsSpent =
+      manual !== undefined && (parsed.alreadyRewritten || parsed.alreadyFailed)
+        ? 0
+        : parsed.attemptsSpent;
+    const headlineFa =
+      manual === undefined
+        ? parsed.headlineFa
+        : (parsed.document.rawHeadlineFa ?? parsed.headlineFa);
+    const summaryFa =
+      manual === undefined ? parsed.summaryFa : (parsed.document.rawSummaryFa ?? parsed.summaryFa);
+    const report =
+      manual === undefined
+        ? {}
+        : { closerShape: manual.closerShape, iranAngle: manual.iranAngle, manual: true };
+    if (manual === undefined && parsed.alreadyRewritten) {
       logger?.info('editorial.rewrite_draft.already_rewritten');
       return { kind: 'success' };
     }
-    if (parsed.alreadyFailed) {
+    if (manual === undefined && parsed.alreadyFailed) {
       logger?.info('editorial.rewrite_draft.already_failed');
       return { kind: 'success' };
     }
@@ -295,13 +314,14 @@ export function createEditorialRewriteDraftHandler(
     // budget without a failed marking (a crash between invocations, or
     // a hand-written block). Mark it failed — no provider call, no
     // fabricated run — and complete.
-    if (parsed.attemptsSpent >= AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT) {
+    if (attemptsSpent >= AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT) {
       const corrected = markRewriteFailedOnDocument(parsed.document, {
         reason: 'rewrite_attempts_exhausted',
         promptVersion: AI_REWRITE_PROMPT_VERSION,
         soulVersion: AI_REWRITE_SOUL_VERSION,
-        attempts: parsed.attemptsSpent,
+        attempts: attemptsSpent,
         failedAtMs: nowMs(),
+        ...report,
       });
       const commit = await commitRewriteResult(executor, {
         jobId,
@@ -325,8 +345,8 @@ export function createEditorialRewriteDraftHandler(
     const inputHash = await sha256Hex(
       JSON.stringify({
         draftId: draft.id,
-        headlineFa: parsed.headlineFa,
-        summaryFa: parsed.summaryFa,
+        headlineFa,
+        summaryFa,
         claimTexts: parsed.claimTexts,
         sourceName: parsed.sourceName,
       }),
@@ -334,10 +354,13 @@ export function createEditorialRewriteDraftHandler(
     const rewriteStartedAtMs = nowMs();
     const outcome = await rewriteService.rewriteNewsDraft({
       draftId: draft.id,
-      headlineFa: parsed.headlineFa,
-      summaryFa: parsed.summaryFa,
+      headlineFa,
+      summaryFa,
       claimTexts: parsed.claimTexts,
       sourceName: parsed.sourceName,
+      ...(manual === undefined
+        ? {}
+        : { closerShape: manual.closerShape, iranAngle: manual.iranAngle }),
     });
     const rewriteFinishedAtMs = nowMs();
     const observed = observeRewriteRun(outcome, rewriteStartedAtMs, rewriteFinishedAtMs);
@@ -375,8 +398,9 @@ export function createEditorialRewriteDraftHandler(
         model: outcome.modelId,
         promptVersion: AI_REWRITE_PROMPT_VERSION,
         soulVersion: AI_REWRITE_SOUL_VERSION,
-        attempts: parsed.attemptsSpent + 1,
+        attempts: attemptsSpent + 1,
         rewrittenAtMs: rewriteFinishedAtMs,
+        ...report,
       });
       const commit = await commitRewriteResult(executor, {
         jobId,
@@ -395,7 +419,7 @@ export function createEditorialRewriteDraftHandler(
       logger?.info('editorial.rewrite_draft.rewritten', {
         draftId: draft.id,
         model: outcome.modelId,
-        attempts: parsed.attemptsSpent + 1,
+        attempts: attemptsSpent + 1,
       });
       return { kind: 'success' };
     }
@@ -407,8 +431,9 @@ export function createEditorialRewriteDraftHandler(
         reason: 'provider_safety_refusal',
         promptVersion: AI_REWRITE_PROMPT_VERSION,
         soulVersion: AI_REWRITE_SOUL_VERSION,
-        attempts: parsed.attemptsSpent + 1,
+        attempts: attemptsSpent + 1,
         failedAtMs: rewriteFinishedAtMs,
+        ...report,
       });
       const commit = await commitRewriteResult(executor, {
         jobId,
@@ -458,7 +483,7 @@ export function createEditorialRewriteDraftHandler(
     // retry with the engine's bounded retry, so the next generation
     // runs rewrite attempt #2. A spent budget completes the job: the
     // draft is excluded from auto-publish until a human reviews it.
-    const spent = parsed.attemptsSpent + 1;
+    const spent = attemptsSpent + 1;
     const exhausted = spent >= AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT;
     const nextDocument = exhausted
       ? markRewriteFailedOnDocument(parsed.document, {
@@ -467,11 +492,13 @@ export function createEditorialRewriteDraftHandler(
           soulVersion: AI_REWRITE_SOUL_VERSION,
           attempts: spent,
           failedAtMs: rewriteFinishedAtMs,
+          ...report,
         })
       : markRewritePendingOnDocument(parsed.document, {
           promptVersion: AI_REWRITE_PROMPT_VERSION,
           soulVersion: AI_REWRITE_SOUL_VERSION,
           attempts: spent,
+          ...report,
         });
     const commit = await commitRewriteResult(executor, {
       jobId,

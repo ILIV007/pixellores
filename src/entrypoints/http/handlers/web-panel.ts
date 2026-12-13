@@ -636,6 +636,38 @@ export async function handleWebPanel(
     logMutation('schedule.mode', outcome.kind);
     return jsonResponse(200, outcome);
   }
+  if (method === 'POST' && resource === 'drafts' && id !== undefined && action === 'rewrite') {
+    const body = await readJsonBody(request);
+    const shapes = ['ps', 'question', 'reaction', 'context', 'none'] as const;
+    if (
+      !isValidId(id) ||
+      body === null ||
+      !shapes.includes(body.closerShape as never) ||
+      typeof body.iranAngle !== 'boolean'
+    ) {
+      throw new AppError('bad_request');
+    }
+    const outcome = await service.rewriteDraft({
+      telegramUserId: identity.userId,
+      role: identity.role,
+      draftId: decodeURIComponent(id),
+      closerShape: body.closerShape as (typeof shapes)[number],
+      iranAngle: body.iranAngle,
+    });
+    logMutation('drafts.rewrite', outcome.kind);
+    return jsonResponse(200, outcome);
+  }
+  if (method === 'POST' && resource === 'schedule' && id === 'auto-post') {
+    const body = await readJsonBody(request);
+    if (body === null || typeof body.enabled !== 'boolean') throw new AppError('bad_request');
+    const outcome = await service.setAutoPost({
+      telegramUserId: identity.userId,
+      role: identity.role,
+      enabled: body.enabled,
+    });
+    logMutation('schedule.auto_post', outcome.kind);
+    return jsonResponse(200, outcome);
+  }
   if (method === 'POST' && resource === 'schedule' && id === 'cap') {
     const body = await readJsonBody(request);
     if (body === null) {

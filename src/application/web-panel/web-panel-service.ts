@@ -73,6 +73,7 @@ import {
   setAutoCap,
   setDailyCap,
   setEventMode,
+  setAutoPostEnabled,
   setPublishMode,
   type TodayCounts,
 } from '../../adapters/db/publishing-settings-store';
@@ -127,12 +128,24 @@ import type {
 import {
   AUTO_CAP_FLOOR,
   effectiveDailyCap,
+  canChangePublishingSettings,
+  dailyPublishSlots,
   isPublishMode,
+  publishWindowStartMs,
   tehranDateOf,
   type PublishMode,
 } from '../../domain/publishing/publishing-settings';
 import type { ChannelPostRefType, RetentionRule } from '../../domain/publishing/post-management';
-import { msUntilNextTehranMidnight } from '../../shared/time/tehran-day';
+import { msUntilNextTehranMidnight, tehranBudgetDay } from '../../shared/time/tehran-day';
+import { readPanelProvenance } from '../../adapters/db/panel-provenance-store';
+import { enqueueRewriteDraftForDraft } from '../editorial/enqueue-rewrite-draft';
+import { categoriesFromRawJson, classifyEditorial } from '../../domain/publishing/topic-filter';
+import {
+  evaluateProviderFilter,
+  parseProviderFilterConfig,
+} from '../../domain/publishing/provider-filter';
+import { WORKERS_AI_TEXT_DAILY_NEURON_CAP } from '../../domain/ai/policy';
+import { AI_IMAGE_DAILY_NEURON_CAP } from '../../domain/ai/image-policy';
 import { randomToken } from '../../domain/admin-post/fingerprint';
 
 /** The bridge tick cadence (wrangler.jsonc triggers: every 5 minutes). */
@@ -200,6 +213,7 @@ export interface DashboardData {
   /** ADR-0097 §5 — null when AUTO is unlimited (no cap); JSON has no Infinity. */
   readonly effectiveCap: number | null;
   readonly eventActive: boolean;
+  readonly autoPostEnabled: boolean;
   readonly eventStartedAtMs: number | null;
   readonly today: TodayCounts;
   readonly queue: { readonly readyDrafts: number; readonly pendingPublications: number };
@@ -251,6 +265,8 @@ export interface DraftPreview {
   readonly gameName: string | null;
   readonly soulForm: { readonly categoryEmoji: string; readonly trustLabel: string } | null;
   readonly rewriteStatus: string | null;
+  readonly rewrite: Record<string, unknown> | null;
+  readonly provenance: Record<string, unknown>;
 }
 
 export interface PostsData {
@@ -277,6 +293,10 @@ export interface ScheduleData {
   readonly eventStartedAtMs: number | null;
   readonly today: TodayCounts;
   readonly cancellable: number;
+  readonly autoPostEnabled: boolean;
+  /** Capped-day slots only; [] = unlimited AUTO (backlog gap, no slots). */
+  readonly pacingSlotsMs: readonly number[];
+  readonly nextPendingRunAfterMs: number | null;
   readonly nextTickInMinutes: number;
 }
 
@@ -308,6 +328,16 @@ export interface StatsData {
   readonly publicationsByStatus: PublicationStatusCounts;
   readonly aiAllTime: readonly AiRunsByProviderRow[];
   readonly providers: { readonly enabled: number; readonly total: number };
+  readonly provenance: {
+    readonly drafts: readonly Record<string, unknown>[];
+    readonly intake: readonly Record<string, unknown>[];
+    readonly duplicates: readonly Record<string, unknown>[];
+    readonly quality: readonly Record<string, unknown>[];
+    readonly media: readonly Record<string, unknown>[];
+    readonly failures: readonly Record<string, unknown>[];
+    readonly budgets: readonly Record<string, unknown>[];
+    readonly neuronCaps: { readonly text: number; readonly image: number };
+  };
 }
 
 export interface AdminsData {
@@ -614,6 +644,23 @@ export interface WebPanelService {
     | { readonly kind: 'no_destination' }
     | { readonly kind: 'denied' }
   >;
+  rewriteDraft(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly draftId: string;
+    readonly closerShape: 'ps' | 'question' | 'reaction' | 'context' | 'none';
+    readonly iranAngle: boolean;
+  }): Promise<
+    | { readonly kind: 'rewrite_queued'; readonly jobId: string }
+    | {
+        readonly kind: 'denied' | 'not_found' | 'not_ready' | 'rewrite_disabled' | 'enqueue_failed';
+      }
+  >;
+  setAutoPost(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly enabled: boolean;
+  }): Promise<{ readonly kind: 'applied' | 'no_change' | 'denied'; readonly enabled?: boolean }>;
   getSchedule(): Promise<ScheduleData>;
   setMode(input: {
     readonly telegramUserId: number;
@@ -752,6 +799,41 @@ export function parseDraftDocument(
     gameName: asNonEmptyString(doc.gameName),
     soulForm,
     rewriteStatus: rewriteObject === null ? null : asNonEmptyString(rewriteObject.status),
+    rewrite:
+      rewriteObject === null
+        ? null
+        : Object.fromEntries(
+            [
+              'status',
+              'model',
+              'promptVersion',
+              'soulVersion',
+              'attempts',
+              'rewrittenAtMs',
+              'failedAtMs',
+              'reason',
+              'closerShape',
+              'iranAngle',
+              'manual',
+            ]
+              .filter((k) => rewriteObject[k] !== undefined)
+              .map((k) => [k, rewriteObject[k]]),
+          ),
+    provenance: {
+      exa: asObject(doc.enrichment),
+      factCheck:
+        asObject(doc.externalCorroboration) === null
+          ? null
+          : {
+              source: asObject(doc.externalCorroboration)?.source ?? null,
+              results: Array.isArray(asObject(doc.externalCorroboration)?.results)
+                ? (asObject(doc.externalCorroboration)?.results as unknown[]).length
+                : 0,
+              matchedTokens: asObject(doc.externalCorroboration)?.matchedTokens ?? [],
+            },
+      quote: quote === null ? null : { attribution: quote.attribution },
+      factGuard: doc.factGuard === undefined ? null : 'recorded',
+    },
   };
 }
 
@@ -1157,6 +1239,7 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
         cap: settings.cap.cap,
         effectiveCap: effectiveCapOrNull(effectiveDailyCap(settings.cap, today.tehranDate)),
         eventActive: settings.event?.active ?? false,
+        autoPostEnabled: settings.autoPost,
         eventStartedAtMs: settings.event?.active === true ? settings.event.startedAtMs : null,
         today,
         queue: { readyDrafts: draftCounts.ready, pendingPublications: publicationCounts.pending },
@@ -1367,6 +1450,7 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       }
       const providers = await listProvidersWithHealth(executor);
       const provider = providers.find((row) => row.id === input.sourceId);
+      if (provider?.enabled === false) return { kind: 'manual_no_items' };
       const draft = await findOldestReadyDraftBySource(executor, { sourceId: input.sourceId });
       if (draft === null) {
         return { kind: 'manual_no_items' };
@@ -1609,6 +1693,38 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       });
     },
 
+    async rewriteDraft(input) {
+      if (!canChangePublishingSettings(input.role)) return { kind: 'denied' as const };
+      if (!aiFlags.geminiRewriteEnabled) return { kind: 'rewrite_disabled' as const };
+      const draft = await getDraftById(executor, input.draftId);
+      if (draft === null) return { kind: 'not_found' as const };
+      if (draft.status !== 'ready') return { kind: 'not_ready' as const };
+      const outcome = await enqueueRewriteDraftForDraft({
+        executor,
+        draftId: input.draftId,
+        nowMs: clock.now(),
+        logger,
+        manual: {
+          requestId: randomToken().replaceAll('-', '').slice(0, 16),
+          closerShape: input.closerShape,
+          iranAngle: input.iranAngle,
+        },
+      });
+      return outcome.kind === 'rejected' || outcome.kind === 'conflict'
+        ? { kind: 'enqueue_failed' as const }
+        : { kind: 'rewrite_queued' as const, jobId: outcome.jobId };
+    },
+
+    async setAutoPost(input) {
+      if (!canChangePublishingSettings(input.role)) return { kind: 'denied' as const };
+      const outcome = await setAutoPostEnabled(executor, {
+        enabled: input.enabled,
+        actorId: input.telegramUserId,
+        nowMs: clock.now(),
+      });
+      return { kind: outcome.kind, enabled: outcome.enabled };
+    },
+
     async getSchedule(): Promise<ScheduleData> {
       const nowMs = clock.now();
       const [settings, today, cancellable] = await Promise.all([
@@ -1624,6 +1740,14 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
         eventStartedAtMs: settings.event?.active === true ? settings.event.startedAtMs : null,
         today,
         cancellable: cancellable.length,
+        autoPostEnabled: settings.autoPost,
+        pacingSlotsMs: Number.isFinite(effectiveDailyCap(settings.cap, today.tehranDate))
+          ? dailyPublishSlots(
+              effectiveDailyCap(settings.cap, today.tehranDate),
+              publishWindowStartMs(nowMs),
+            )
+          : [],
+        nextPendingRunAfterMs: cancellable[0]?.run_after ?? null,
         nextTickInMinutes: WEB_PANEL_NEXT_TICK_MINUTES,
       };
     },
@@ -1722,15 +1846,74 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
     },
 
     async getStats(): Promise<StatsData> {
-      const [totals, draftsByStatus, publicationsByStatus, aiAllTime, providers] =
+      const nowMs = clock.now();
+      const [totals, draftsByStatus, publicationsByStatus, aiAllTime, providers, rows] =
         await Promise.all([
           countEditorialTotals(executor),
           countDraftsByStatus(executor),
           countPublicationsByStatus(executor),
           countAiRunsByProvider(executor, {}),
           providerSummary(),
+          readPanelProvenance(executor, { nowMs, bucketDate: tehranBudgetDay(nowMs) }),
         ]);
-      return { totals, draftsByStatus, publicationsByStatus, aiAllTime, providers };
+      const str = (v: unknown) => (typeof v === 'string' ? v : '');
+      return {
+        totals,
+        draftsByStatus,
+        publicationsByStatus,
+        aiAllTime,
+        providers,
+        provenance: {
+          drafts: rows.drafts.map((d) => {
+            const doc = parseDraftDocument(str(d.document_json));
+            return {
+              id: d.id,
+              status: d.status,
+              title: d.title,
+              contentType: d.content_type,
+              gate: d.last_outcome,
+              gateReason: d.last_failure_reason,
+              rewrite: doc.rewrite,
+              ...doc.provenance,
+            };
+          }),
+          intake: rows.items.map((i) => {
+            const c = classifyEditorial({
+              title: str(i.title),
+              excerpt: str(i.body_excerpt),
+              canonicalUrl: str(i.canonical_url) || null,
+              categories: categoriesFromRawJson(str(i.raw_json)),
+              trustTier: Number(i.trust_tier),
+              hasPhoto: i.has_photo === 1,
+              nowMs,
+              publishedAtMs: typeof i.published_at === 'number' ? i.published_at : undefined,
+            });
+            const pf = evaluateProviderFilter({
+              trustTier: Number(i.trust_tier),
+              hasPhoto: i.has_photo === 1,
+              coverageSources: 1,
+              evidenceChars: str(i.body_excerpt).length,
+              config: parseProviderFilterConfig(str(i.config_json)),
+            });
+            return {
+              title: i.title,
+              source: i.source_name,
+              status: i.processing_status,
+              lane: c.lane,
+              reason: c.reason,
+              requiresVideo: c.requiresVideo,
+              providerFilter: pf.pass ? 'pass' : pf.reason,
+              derived: true,
+            };
+          }),
+          duplicates: rows.merges,
+          quality: rows.quality,
+          media: rows.media,
+          failures: rows.failures,
+          budgets: rows.budgets,
+          neuronCaps: { text: WORKERS_AI_TEXT_DAILY_NEURON_CAP, image: AI_IMAGE_DAILY_NEURON_CAP },
+        },
+      };
     },
 
     async getAdmins(): Promise<AdminsData> {
@@ -1813,12 +1996,14 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
         countReadyDraftsByContentType(executor),
       ]);
       return {
-        providers: providers.map((provider) => ({
-          id: provider.id,
-          name: provider.name,
-          enabled: provider.enabled,
-          readyCount: provider.readyCount,
-        })),
+        providers: providers
+          .filter((provider) => provider.enabled)
+          .map((provider) => ({
+            id: provider.id,
+            name: provider.name,
+            enabled: provider.enabled,
+            readyCount: provider.readyCount,
+          })),
         categories: categories.map((category) => ({
           contentType: category.contentType,
           count: category.count,
