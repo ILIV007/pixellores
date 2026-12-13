@@ -193,3 +193,40 @@ export function classifyNearDupScore(score: NearDupScore): NearDupDisposition {
   }
   return 'distinct';
 }
+
+/** Phase 71 story key without a catalog: same distinctive title entity
+ * token(s) + same event class inside 72h = same story, even when outlet
+ * wording keeps Jaccard low (Ananta 56/64, Ghost 75/78). Distinctive =
+ * non-stopword/event token len>=4; two shared, or one len>=6. shortcut:
+ * a same-game same-event genuine follow-up within 72h merges as update. */
+export const STORY_EVENT_WINDOW_MS = 72 * 3600_000;
+const EVENTS: readonly (readonly [string, RegExp])[] = [
+  ['trailer', /\b(trailer|teaser)\b/],
+  ['release', /\b(release|launches|launch|out now|comes to|arrives)\b/],
+  ['delay', /\b(delay|delayed|postponed)\b/],
+  ['cancel', /\b(cancel|cancelled|canceled|shut|closure|closes)\b/],
+  ['layoff', /\b(layoff|layoffs|job cuts|cuts jobs)\b/],
+  ['sales', /\b(sales|sold|copies|million units)\b/],
+  ['reveal', /\b(reveal|revealed|announced|announces|unveiled|first look)\b/],
+  ['update', /\b(update|patch|dlc|expansion|season)\b/],
+  ['rumor', /\b(rumor|rumour|leak|leaked|reportedly)\b/],
+];
+const STOP = new Set(
+  'the a an and or of to in on for with is are was will has have its it this that new game games gaming video official first look at by from as be get gets coming now early access date announced reveals showcase watch gets drops tomorrow today details here next week january february march april june july august september october november december playstation xbox nintendo sony microsoft steam console studio update available'.split(
+    ' ',
+  ),
+);
+export function sameStoryEvent(a: string, b: string): boolean {
+  const event = (t: string) => EVENTS.find(([, r]) => r.test(t.toLowerCase()))?.[0];
+  const ea = event(a);
+  if (!ea || ea !== event(b)) return false;
+  const toks = (t: string) =>
+    new Set(
+      [...nearDupTitleTokens(t)].filter(
+        (w) =>
+          w.length >= 4 && !STOP.has(w) && !EVENTS.some(([, r]) => r.test(w)) && !/^\d+$/.test(w),
+      ),
+    );
+  const shared = [...toks(a)].filter((w) => toks(b).has(w));
+  return shared.length >= 2 || shared.some((w) => w.length >= 6);
+}

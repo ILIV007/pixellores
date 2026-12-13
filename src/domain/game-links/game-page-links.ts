@@ -170,3 +170,13 @@ export function classifyOfferKind(discountPercentage: unknown): 'free' | 'discou
   }
   return discountPercentage === 0 ? 'free' : 'discount';
 }
+
+/** Phase 71: first allowlisted store URL the SOURCE itself provided
+ * (verbatim in excerpt/raw fields). Never constructed or searched. */
+export function extractSourceGamePageUrl(text: string): string | undefined {
+  for (const m of text.slice(0, 65536).matchAll(/https:\/\/[^\s"'<>\\)\]]+/g)) {
+    const url = m[0].replace(/[.,;]+$/, '');
+    if (classifyGamePageUrl(url).ok) return url;
+  }
+  return undefined;
+}

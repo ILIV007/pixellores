@@ -1,9 +1,12 @@
 import { readFactGuardReport, type FactGuardClaimResult } from '../editorial/fact-guard';
 import {
   renderEditorialPostText,
+  splitTrailingPostscript,
   type EditorialPostRenderFailureReason,
 } from '../admin-post/editorial-post-render';
 import { classifyEditorial } from '../publishing/topic-filter';
+import { jaccardSimilarity, nearDupTitleTokens } from '../editorial/near-dup';
+import { hasCredibleAttribution } from '../editorial/quote-credibility';
 
 /**
  * THE AUTO-PUBLISH CANDIDATE GATE (`ag2`) — plan slice 3's measurable,
@@ -234,8 +237,24 @@ function normalizeClaimText(text: string): string {
 }
 
 /** Distinct claim count over normalized claim texts. */
-function countDistinctClaims(claimTexts: readonly string[]): number {
-  return new Set(claimTexts.map((text) => normalizeClaimText(text))).size;
+function countDistinctClaims(claimTexts: readonly string[], quoteText = ''): number {
+  // Phase 71: near-identical rewordings are ONE fact, and a claim that
+  // merely repeats the quote adds no substance (msgs 51/65/68/71).
+  const kept: ReadonlySet<string>[] = [];
+  const quote = nearDupTitleTokens(quoteText);
+  for (const text of claimTexts) {
+    if (normalizeClaimText(text).length === 0) continue;
+    const tokens = nearDupTitleTokens(text);
+    if (quote.size > 0 && jaccardSimilarity(tokens, quote) >= 0.6) continue;
+    const nums = (s: ReadonlySet<string>) =>
+      [...s]
+        .filter((w) => /^\d/.test(w))
+        .sort()
+        .join(',');
+    if (!kept.some((k) => nums(k) === nums(tokens) && jaccardSimilarity(tokens, k) >= 0.6))
+      kept.push(tokens);
+  }
+  return kept.length;
 }
 
 /** Whether the stored document carries a real quote (ADR-0086 §6):
@@ -248,7 +267,19 @@ function hasDocumentQuote(document: Record<string, unknown>): boolean {
     return false;
   }
   const text = (quote as Record<string, unknown>)['text'];
-  return typeof text === 'string' && text.trim().length > 0;
+  return (
+    typeof text === 'string' &&
+    text.trim().length > 0 &&
+    hasCredibleAttribution((quote as Record<string, unknown>)['attribution'] as string | undefined)
+  );
+}
+function documentQuoteText(document: Record<string, unknown>): string {
+  const q = document['quote'];
+  return typeof q === 'object' &&
+    q !== null &&
+    typeof (q as Record<string, unknown>)['text'] === 'string'
+    ? ((q as Record<string, unknown>)['text'] as string)
+    : '';
 }
 
 /**
@@ -438,8 +469,11 @@ export function evaluateAutoPublishGate(documentJson: string): AutoGateVerdict {
   // ADR-0092 §2: before returning `insufficient_claims`, check the
   // SHORT-NEWS bar — a brief with ≥2 distinct facts (or a real quote)
   // and a real summary is eligible as short news, not a thin main post.
-  const summaryText = typeof document['summaryFa'] === 'string' ? document['summaryFa'] : '';
-  const distinctClaimCount = countDistinctClaims(claimTexts);
+  // Phase 71: substance counts the body alone — a پ.ن never pads it.
+  const summaryText = splitTrailingPostscript(
+    typeof document['summaryFa'] === 'string' ? document['summaryFa'] : '',
+  ).body;
+  const distinctClaimCount = countDistinctClaims(claimTexts, documentQuoteText(document));
   const shortNewsBar = {
     claimCount: modelClaims.length,
     distinctClaimCount,

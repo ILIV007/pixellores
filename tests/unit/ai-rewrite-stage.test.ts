@@ -64,7 +64,7 @@ describe('rewrite prompt v4 (ADR-0070 §3, ADR-0086 §3, Phase 65 orders 1–2, 
     const second = buildNewsRewriteSystemPrompt();
     expect(first).toBe(second);
     expect(first).toContain(AI_REWRITE_PROMPT_VERSION);
-    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v4');
+    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v5');
     expect(AI_REWRITE_SOUL_VERSION).toBe('v1');
   });
 
@@ -798,7 +798,7 @@ describe('mapper: soulForm optional + rewrite block (ADR-0070 §4)', () => {
       categoryEmoji: '🔵',
       trustLabel: '#گزارش‌شده',
       model: 'gemini-3.5-flash-lite',
-      promptVersion: 'pixel-news-rewrite-v4',
+      promptVersion: 'pixel-news-rewrite-v5',
       soulVersion: 'v1',
       attempts: 1,
       rewrittenAtMs: 1_700_000_000_000,
@@ -1046,7 +1046,7 @@ describe('rewrite service (ADR-0070 §3)', () => {
       expect(outcome.attempts).toHaveLength(1);
       expect(outcome.attempts[0]?.modelId).toBe('gemini-3.5-flash-lite');
       expect(outcome.attempts[0]?.outcome).toBe('succeeded');
-      expect(outcome.attempts[0]?.promptVersion).toBe('pixel-news-rewrite-v4');
+      expect(outcome.attempts[0]?.promptVersion).toBe('pixel-news-rewrite-v5');
     }
     expect(port.calls).toHaveLength(1);
     expect(port.calls[0]?.maxOutputTokens).toBe(AI_REWRITE_MAX_OUTPUT_TOKENS);

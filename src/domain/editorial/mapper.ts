@@ -32,7 +32,8 @@ import type { FactGuardReport } from './fact-guard';
 import type { ExaEnrichmentRecord, ExternalCorroborationRecord } from './exa-records';
 import type { EntityMentionsReport } from './entity-mentions';
 import type { EventRelationDecisionReport } from './event-relation-decision';
-import { hasCredibleAttribution } from './quote-credibility';
+import { isVerbatimCredibleQuote } from './quote-credibility';
+import { classifyGamePageUrl } from '../game-links/game-page-links';
 
 /** Fixed draft layout id for this phase's renderer contract. */
 export const EDITORIAL_DRAFT_LAYOUT = 'news_v1' as const;
@@ -287,6 +288,8 @@ export function buildDraftDocument(input: {
    * reported missing number/date tokens; absent = the key is not
    * written. Observations only, never a truth verdict. */
   readonly externalCorroboration?: ExternalCorroborationRecord;
+  /** Phase 71: allowlisted store URL verbatim from the source, if any. */
+  readonly gamePageUrl?: string;
 }): {
   readonly layout: typeof EDITORIAL_DRAFT_LAYOUT;
   readonly title: string;
@@ -329,6 +332,7 @@ export function buildDraftDocument(input: {
      * only, written ONLY by the rewrite commit (like rawHeadlineFa). */
     readonly rawVerdict?: string;
     readonly gameName?: string;
+    readonly gamePageUrl?: string;
     readonly evidenceGuard: EvidenceGuardReport;
     readonly candidateDiscovery: CandidateDiscoveryReport;
     readonly candidateAssessment: CandidateAssessmentReport;
@@ -414,7 +418,7 @@ export function buildDraftDocument(input: {
         ? { figures: input.semanticDraft.figures }
         : {}),
       ...(input.semanticDraft.quote !== undefined &&
-      hasCredibleAttribution(input.semanticDraft.quote.attribution)
+      isVerbatimCredibleQuote(input.semanticDraft.quote, input.excerpt.text)
         ? { quote: input.semanticDraft.quote }
         : {}),
       ...(input.semanticDraft.verdict !== undefined
@@ -422,6 +426,9 @@ export function buildDraftDocument(input: {
         : {}),
       ...(input.semanticDraft.gameName !== undefined
         ? { gameName: input.semanticDraft.gameName }
+        : {}),
+      ...(input.gamePageUrl !== undefined && classifyGamePageUrl(input.gamePageUrl).ok
+        ? { gamePageUrl: input.gamePageUrl }
         : {}),
       evidenceGuard: input.evidenceGuard,
       candidateDiscovery: input.candidateDiscovery,
@@ -479,7 +486,7 @@ export interface EditorialDraftRewriteBlock {
   readonly status: 'rewritten' | 'failed' | 'pending';
   /** Provider that authored the final text ('gemini' — never Workers AI). */
   readonly model: string;
-  /** Rewrite prompt version (pixel-news-rewrite-v4, Phase 66). */
+  /** Rewrite prompt version (pixel-news-rewrite-v5, Phase 66). */
   readonly promptVersion: string;
   /** Soul version the rewrite prompt encodes (v1). */
   readonly soulVersion: string;

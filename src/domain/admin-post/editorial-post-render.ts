@@ -134,6 +134,7 @@ import {
 } from '../telegram/rich-text-envelope';
 import { SOUL_CATEGORY_EMOJIS } from '../ai/types';
 import { hasCredibleAttribution } from '../editorial/quote-credibility';
+import { classifyGamePageUrl } from '../game-links/game-page-links';
 
 /** Fixed Persian labels — stable authored constants, never user content. */
 export const EDITORIAL_POST_LABELS = {
@@ -217,7 +218,9 @@ const PDI = '\u2069';
  */
 const LATIN_SEGMENT =
   "[$A-Za-z0-9@][A-Za-z0-9@:/?#._~%+&=;,$'-]*[A-Za-z0-9@/?#._~%+&=;$-]|[$A-Za-z0-9@]";
-const LATIN_RUN = new RegExp(`(?:${LATIN_SEGMENT})(?: +(?:${LATIN_SEGMENT}))*`, 'g');
+// Phase 71: ':' and '&' BETWEEN Latin segments stay inside the one
+// isolation («Ghost of Tsushima: Legends», «Ratchet & Clank»).
+const LATIN_RUN = new RegExp(`(?:${LATIN_SEGMENT})(?:(?: *[:&] *| +)(?:${LATIN_SEGMENT}))*`, 'g');
 const HAS_PERSIAN = /[\u0600-\u06FF]/;
 const HAS_LATIN = /[A-Za-z0-9$@]/;
 
@@ -553,6 +556,7 @@ interface ParsedEditorialDocument {
   readonly verdict: string | undefined;
   readonly gameName: string | undefined;
   readonly gamePageUrl: string | undefined;
+  readonly excerpt: string;
 }
 
 type ParseResult =
@@ -592,11 +596,14 @@ function parseEditorialDocument(documentJson: string): ParseResult {
   // The source attribution is STORED provenance only: its shape is still
   // validated (a malformed document fails), but it is NEVER rendered into
   // the post (owner order 2026-11-22: no source in posts at all).
+  let excerptText = '';
   const sourceReport = parsed['sourceReport'];
   if (sourceReport !== undefined) {
     if (!isPlainObject(sourceReport)) {
       return { ok: false, reason: 'malformed_document' };
     }
+    excerptText =
+      typeof sourceReport['excerptText'] === 'string' ? sourceReport['excerptText'] : '';
     const rawSourceName = sourceReport['sourceName'];
     if (rawSourceName !== undefined && typeof rawSourceName !== 'string') {
       return { ok: false, reason: 'malformed_document' };
@@ -646,27 +653,63 @@ function parseEditorialDocument(documentJson: string): ParseResult {
       verdict: verdict ?? undefined,
       gameName,
       gamePageUrl: gameName !== undefined ? (gamePageUrl ?? undefined) : undefined,
+      excerpt: excerptText,
     },
   };
 }
+
+/** Phase 71: one consistent name + no standalone game line in prose. */
+function normalizeGameName(text: string, gameName: string | undefined): string {
+  if (!gameName) return text;
+  let out = text
+    .split('\n')
+    .filter((l) => l.trim() !== gameName)
+    .join('\n');
+  if (/\bGTA\b|Grand Theft Auto/i.test(gameName)) {
+    out = out
+      .replace(/\b(?:GTA\s*(?:6|VI)|Grand Theft Auto\s*(?:6|VI))\b/gi, gameName)
+      .replace(/جی[\u200c-]?تی[\u200c-]?ای(?:\s*(?:6|۶|شش))?/g, gameName);
+  }
+  return out;
+}
+const SPOILER =
+  /\b(spoiler|ending|final boss|plot twist|story leak|leaked story)\b|اسپویل|پایان داستان|لو رفتن داستان/i;
 
 function buildTitleBlock(document: ParsedEditorialDocument): RenderBlock {
   // ADR-0086 §1 (owner order 2026-11-28 16:16): NO standalone game-name
   // line at all — bold title only. The stored `gameName` is validated
   // in parseEditorialDocument but never rendered.
-  const headline = isolateLatinSpan(foldDigitsToLatin(document.headline));
+  const raw = normalizeGameName(document.headline, document.gameName);
+  const headline = isolateLatinSpan(foldDigitsToLatin(raw));
+  const spoiler = SPOILER.test(`${document.headline}\n${document.summary}\n${document.excerpt}`)
+    ? '⚠️ اسپویلر | '
+    : '';
   const titleLine =
-    document.categoryEmoji !== undefined ? `${document.categoryEmoji} ${headline}` : headline;
+    document.categoryEmoji !== undefined
+      ? `${document.categoryEmoji} ${spoiler}${headline}`
+      : `${spoiler}${headline}`;
   const entities: RichTextEntity[] = [{ type: 'bold', offset: 0, length: titleLine.length }];
   return { role: 'title', text: titleLine, entities };
 }
 
-function buildBodyBlock(summary: string): RenderBlock {
-  return {
-    role: 'body',
-    text: isolateLatinSpan(foldDigitsToLatin(summary)),
-    entities: [],
-  };
+function buildBodyBlock(summary: string, document: ParsedEditorialDocument): RenderBlock {
+  const text = isolateLatinSpan(foldDigitsToLatin(normalizeGameName(summary, document.gameName)));
+  // Phase 71: inline link ONLY an allowlisted source-provided store URL,
+  // on the game name's first body occurrence — no source line, no line
+  // of its own, nothing invented.
+  const at = document.gameName ? text.indexOf(document.gameName) : -1;
+  const entities: RichTextEntity[] =
+    at >= 0 && document.gamePageUrl && classifyGamePageUrl(document.gamePageUrl).ok
+      ? [
+          {
+            type: 'text_link',
+            offset: at,
+            length: document.gameName!.length,
+            url: document.gamePageUrl,
+          },
+        ]
+      : [];
+  return { role: 'body', text, entities };
 }
 
 /** Strip ONE layer of outer quote marks (Persian «» or straight/curly ""). */
@@ -769,7 +812,7 @@ function buildBlocks(document: ParsedEditorialDocument): RenderBlock[] {
   // after it). The stored summary is untouched.
   const { body, postscript } = splitTrailingPostscript(document.summary);
   if (body.length > 0) {
-    blocks.push(buildBodyBlock(body));
+    blocks.push(buildBodyBlock(body, document));
   }
   if (document.quote !== undefined) {
     blocks.push(buildQuoteBlock(document.quote));
@@ -781,7 +824,17 @@ function buildBlocks(document: ParsedEditorialDocument): RenderBlock[] {
   // are not-significant. Until the prompt-v4 mapper writes marked
   // figures, NO post has a figures block — the owner's decision for
   // ordinary posts (better no block than a junk block).
-  const figures = (document.figures ?? []).filter((figure) => figure.significance === 'headline');
+  // Phase 71: numeric only, once, and never a number the prose already
+  // states (msgs 50/53/72/83/89).
+  const prose = foldDigitsToLatin(`${document.headline} ${document.summary}`);
+  const seenValues = new Set<string>();
+  const figures = (document.figures ?? []).filter((figure) => {
+    const value = foldDigitsToLatin(figure.value);
+    const digits = value.match(/\d[\d,.]*/)?.[0];
+    if (figure.significance !== 'headline' || !digits || seenValues.has(digits)) return false;
+    seenValues.add(digits);
+    return !prose.includes(digits);
+  });
   if (figures.length > 0) {
     blocks.push(buildFiguresBlock(figures));
   }
