@@ -237,7 +237,15 @@ async function resolveOgImages(input: {
   const seenBefore = new Set(input.ogSeen);
   const seenNow: string[] = [];
   let stopped = false;
-  for (let index = 0; index < items.length; index += 1) {
+  // ADR-0105: newest by the item's own date, never assumed feed order
+  // (a shuffled/pinned feed must not spend the cap on old items).
+  // Undated/unparseable last; feed order breaks ties. Output order unchanged.
+  const at = (i: number) => {
+    const t = Date.parse(items[i]!.publishedRaw ?? '');
+    return Number.isNaN(t) ? -Infinity : t;
+  };
+  const order = items.map((_, i) => i).sort((a, b) => at(b) - at(a) || a - b);
+  for (const index of order) {
     const item = items[index]!;
     const trailer = classifyEditorial({
       title: item.title ?? '',

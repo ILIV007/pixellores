@@ -369,8 +369,9 @@ export async function findPublicationById(
 /**
  * The due scan: pending/retry_wait rows whose run_after has elapsed and
  * whose (absent) lease has expired, highest priority first, then the
- * earliest due. The index idx_publications_due(status, run_after,
- * priority DESC) serves the shape.
+ * oldest ENQUEUE (ADR-0105: run_after is a mutable deferral slot, so
+ * ordering by it let newer rows jump a deferred row every tick — the
+ * Dec 7 Japan delay). The due index bounds the set; sorting it is tiny.
  */
 export async function listDuePublications(
   executor: DbExecutor,
@@ -382,7 +383,7 @@ export async function listDuePublications(
           WHERE status IN ('pending', 'retry_wait')
             AND run_after <= ?
             AND (lease_until IS NULL OR lease_until < ?)
-          ORDER BY priority DESC, run_after ASC
+          ORDER BY priority DESC, created_at ASC, id ASC
           LIMIT ?`,
     params: [input.nowMs, input.nowMs, limit],
   });

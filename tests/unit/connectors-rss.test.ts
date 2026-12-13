@@ -459,6 +459,35 @@ describe('rss connector — og:image (ADR-0068)', () => {
     expect(mock.calls[1]?.url).toBe('https://blog.playstation.com/article/1');
   });
 
+  it('newest by DATE wins even when the feed order is shuffled (ADR-0105)', async () => {
+    // 10 imageless items, oldest first in the XML: feed-order fetching
+    // would spend the cap-8 on the 8 oldest; date order must not.
+    const items = Array.from({ length: 10 }, (_, i) => {
+      const hour = String(i).padStart(2, '0');
+      return `<item><title>Item ${i}</title><link>https://blog.playstation.com/article/${i}</link><guid isPermaLink="false">ps-${i}</guid><pubDate>Mon, 06 Oct 2025 ${hour}:00:00 +0000</pubDate></item>`;
+    }).join('\n');
+    const feed = `<?xml version="1.0"?><rss version="2.0"><channel><title>PS Blog</title>\n${items}\n</channel></rss>`;
+    const mock = createFetchMock([
+      { status: 200, headers: { 'content-type': 'application/rss+xml' }, bodyText: feed },
+      ...Array.from({ length: 8 }, (_, i) => ({
+        status: 200,
+        bodyText: articleWithOg(`https://cdn.example.com/${i}.jpg`),
+      })),
+    ]);
+    const result = await rssConnector().fetch({
+      ...fetchInput,
+      effects: connectorEffects(mock.fetchFn),
+    });
+    expect(result.status).toBe('changed');
+    if (result.status === 'changed') {
+      expect(result.items[0]?.imageUrl).toBeNull(); // oldest two lose
+      expect(result.items[1]?.imageUrl).toBeNull();
+      expect(result.items[9]?.imageUrl).toBe('https://cdn.example.com/0.jpg'); // freshest fetched first
+      expect(result.items[2]?.imageUrl).toBe('https://cdn.example.com/7.jpg');
+    }
+    expect(mock.calls[1]?.url).toBe('https://blog.playstation.com/article/9');
+  });
+
   it('carries ALL of one article page images on the item (Order 6)', async () => {
     // One article fetch, three usable images: the item keeps all
     // three (imageUrls) with the first as the legacy imageUrl — and

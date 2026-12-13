@@ -897,7 +897,7 @@ describe('publishing-82 scheduler: the policy defers and the scan order', () => 
     expect(row?.run_after).toBe(dueAt);
   });
 
-  it('the due scan orders by priority DESC then run_after ASC and honors the scan limit', async () => {
+  it('the due scan orders by priority DESC then oldest enqueue and honors the scan limit', async () => {
     await insertStory('so1');
     await insertDraft('d-p0', 'so1', { status: 'auto_approved' });
     await insertDraft('d-p1', 'so1', { status: 'auto_approved' });
@@ -944,6 +944,31 @@ describe('publishing-82 scheduler: the policy defers and the scan order', () => 
     expect(report.details[0]).toMatchObject({ publicationId: 'ord-p0', outcome: 'sent' });
     expect(report.details[1]).toMatchObject({ publicationId: 'ord-p1', outcome: 'deferred_time' });
     expect(report.details.map((detail) => detail.publicationId)).not.toContain('ord-p3');
+  });
+  it('a deferred row keeps its queue place: oldest enqueue beats a newer row with earlier run_after (ADR-0105 Japan)', async () => {
+    await insertStory('so2');
+    await insertDraft('d-old', 'so2', { status: 'auto_approved' });
+    await insertDraft('d-new', 'so2', { status: 'auto_approved' });
+    for (const [id, draft, at] of [
+      ['ord-old', 'd-old', clock.now() - 7_200_000],
+      ['ord-new', 'd-new', clock.now() - 60_000],
+    ] as const) {
+      await enqueuePublication(executor, {
+        publicationId: id,
+        draftId: draft,
+        destination: DESTINATION,
+        priorityScore: 80,
+        approvalMode: 'auto',
+        nowMs: at,
+      });
+    }
+    // The old row was deferred to a slot AFTER the new row's run_after.
+    await executor.run({
+      sql: `UPDATE publications SET run_after = ? WHERE id = 'ord-old'`,
+      params: [clock.now() - 1_000],
+    });
+    const due = await listDuePublications(executor, { nowMs: clock.now(), limit: 10 });
+    expect(due.map((r) => r.id)).toEqual(['ord-old', 'ord-new']);
   });
 });
 

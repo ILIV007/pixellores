@@ -1025,10 +1025,10 @@ export function createPublicationScheduler(deps: {
 
   /**
    * ADR-0079 §3.5c — the P1 source-priority tiebreak. The store's
-   * ORDER BY (priority DESC, run_after ASC) still governs which rows
+   * ORDER BY (priority DESC, created_at ASC) still governs which rows
    * enter the scan window; WITHIN the window, two P1 rows on the same
    * priority score order by their source's trust priority (PS Blog 80
-   * above editorial 60), then run_after ASC. The tiebreak applies ONLY
+   * above editorial 60), then oldest enqueue (ADR-0105). The tiebreak applies ONLY
    * within P1: the send priority class encodes WHEN a post may send,
    * and copying source priority into other classes' order would demote
    * them by trust instead of by class. A row with no mapped source
@@ -1049,7 +1049,7 @@ export function createPublicationScheduler(deps: {
         const bSource = sources.get(b.story_id)?.sourcePriority ?? -1;
         if (aSource !== bSource) return bSource - aSource;
       }
-      if (a.run_after !== b.run_after) return a.run_after - b.run_after;
+      if (a.created_at !== b.created_at) return a.created_at - b.created_at; // ADR-0105
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
   }
