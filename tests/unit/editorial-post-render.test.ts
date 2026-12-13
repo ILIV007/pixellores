@@ -790,3 +790,18 @@ describe('v3 — renderEditorialPostCaption (photo send, 1024-unit cap)', () => 
     expect(first).toEqual(second);
   });
 });
+
+describe('phase 72 crack report link', () => {
+  it('renders only an allowlisted report URL, before the footer', () => {
+    const ok = renderEditorialPostText(
+      gtaDocumentJson({ reportUrl: 'https://www.dsogaming.com/news/x-cracked/' }),
+    );
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.text).toContain('گزارش منبع');
+      expect(JSON.stringify(ok.envelope)).toContain('dsogaming.com/news/x-cracked');
+    }
+    const bad = renderEditorialPostText(gtaDocumentJson({ reportUrl: 'https://example.com/dl' }));
+    expect(bad.ok && bad.text).not.toContain('گزارش منبع');
+  });
+});

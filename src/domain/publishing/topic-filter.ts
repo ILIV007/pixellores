@@ -90,6 +90,34 @@ const SCREEN =
 const MAJOR_EVENT =
   /\b(trailer|teaser|reveals?|revealed|first look|release date|premieres?|announced|confirmed|renewed|cancelled|canceled|record|casting|cast as|will play|direct(?:s|or)?)\b|تریلر|تیزر|معرفی شد/i;
 
+/** Phase 72: crack news is a FULL report or nothing — named DRM, a named
+ * group/scene actor and a status, from a report outlet only. Download
+ * language is already hard-rejected above; links are stripped at ingest. */
+export function isCrackReportUrl(raw: string | null | undefined): boolean {
+  try {
+    const u = new URL(raw ?? '');
+    return u.protocol === 'https:' && /(^|\.)(dsogaming\.com|torrentfreak\.com)$/.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+export function isCompleteCrackReport(
+  title: string,
+  text: string,
+  url: string | null | undefined,
+): boolean {
+  const all = `${title}\n${text}`;
+  return (
+    isCrackReportUrl(url) &&
+    /\bcrack(?:ed|ing|s)?\b/i.test(all) &&
+    /\b(denuvo|drm|anti[- ]tamper|enigma|securom|vmprotect)\b/i.test(all) &&
+    /\b(cracked by|group|empress|skidrow|codex|plaza|razor1911|flt|tenoke|voices38|scene)\b/i.test(
+      all,
+    ) &&
+    /\b(cracked|bypassed|removed|defeated|broken)\b/i.test(all)
+  );
+}
+
 export function classifyEditorial(input: EditorialClassifierInput): EditorialClassification {
   const url = (() => {
     try {
@@ -139,7 +167,7 @@ export function classifyEditorial(input: EditorialClassifierInput): EditorialCla
   )
     return reject('guide_walkthrough');
   if (
-    /\b(free download|download (?:the )?(?:cracked|full) game|torrent|fitgirl|dodi repacks?|pirated copy)\b/i.test(
+    /\b(free download|download (?:the )?(?:cracked|full) game|torrent (?:download|link)|magnet link|fitgirl|dodi repacks?|pirated copy)\b/i.test(
       lead,
     )
   )
@@ -153,6 +181,37 @@ export function classifyEditorial(input: EditorialClassifierInput): EditorialCla
     return reject('unsafe_leak');
   if (/\b(red carpet|celebrity gossip|breakup|divorce|death threats?|gate crasher)\b/i.test(lead))
     return reject('celebrity_gossip');
+
+  // Phase 72 per-provider filters (host is real stored signal; absent URL
+  // = bridge re-check of a Persian draft, already judged at intake).
+  const host = url?.hostname.replace(/^www\./, '') ?? '';
+  if (/\bhumble choice\b/i.test(lead)) return reject('paid_subscription_not_free', true);
+  if (host === 'nintendolife.com' && !url!.pathname.startsWith('/news/'))
+    return reject('provider_not_news', false, false);
+  if (
+    host === 'esportsinsider.com' &&
+    (/\bqualifiers?\b/i.test(subject) ||
+      !/\b(major|worlds|world championship|grand final|champions?|record|prize pool|franchise|acquisition|layoffs?)\b/i.test(
+        lead,
+      ))
+  )
+    return reject('provider_routine_esports', false, false);
+  if (
+    host === 'torrentfreak.com' &&
+    !(
+      /\b(game|gaming|denuvo|nintendo|playstation|xbox|steam)\b/i.test(lead) &&
+      /\b(crack|denuvo|drm|anti[- ]tamper|emulator|rom|piracy)\b/i.test(lead)
+    )
+  )
+    return reject('provider_not_gaming', false, false);
+  if (host === 'dsogaming.com' && /\bunofficial (?:pc )?port\b/i.test(lead))
+    return reject('unofficial_port_unclear_rights', false, false);
+  if (
+    url &&
+    /\bcrack(?:ed|ing|s)?\b/i.test(subject) &&
+    !isCompleteCrackReport(title, joined, input.canonicalUrl)
+  )
+    return reject('crack_incomplete_report');
 
   const screenCategory = cats.some((c) =>
     /^(movies?|tv|television|film|entertainment|anime)$/.test(c),

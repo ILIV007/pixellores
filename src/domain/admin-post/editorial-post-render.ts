@@ -135,6 +135,7 @@ import {
 import { SOUL_CATEGORY_EMOJIS } from '../ai/types';
 import { hasCredibleAttribution } from '../editorial/quote-credibility';
 import { classifyGamePageUrl } from '../game-links/game-page-links';
+import { isCrackReportUrl } from '../publishing/topic-filter';
 
 /** Fixed Persian labels — stable authored constants, never user content. */
 export const EDITORIAL_POST_LABELS = {
@@ -538,7 +539,8 @@ export function splitTrailingPostscript(summary: string): {
 // Block composition
 // ---------------------------------------------------------------------------
 
-type BlockRole = 'title' | 'body' | 'quote' | 'figures' | 'verdict' | 'postscript' | 'footer';
+type BlockRole =
+  'title' | 'body' | 'quote' | 'figures' | 'verdict' | 'report' | 'postscript' | 'footer';
 
 interface RenderBlock {
   readonly role: BlockRole;
@@ -556,6 +558,7 @@ interface ParsedEditorialDocument {
   readonly verdict: string | undefined;
   readonly gameName: string | undefined;
   readonly gamePageUrl: string | undefined;
+  readonly reportUrl: string | undefined;
   readonly excerpt: string;
 }
 
@@ -653,6 +656,10 @@ function parseEditorialDocument(documentJson: string): ParseResult {
       verdict: verdict ?? undefined,
       gameName,
       gamePageUrl: gameName !== undefined ? (gamePageUrl ?? undefined) : undefined,
+      reportUrl:
+        typeof parsed['reportUrl'] === 'string' && isCrackReportUrl(parsed['reportUrl'])
+          ? parsed['reportUrl']
+          : undefined,
       excerpt: excerptText,
     },
   };
@@ -841,6 +848,16 @@ function buildBlocks(document: ParsedEditorialDocument): RenderBlock[] {
   if (document.verdict !== undefined) {
     blocks.push(buildVerdictBlock(document.verdict));
   }
+  if (document.reportUrl !== undefined) {
+    // Phase 72: the ONE source link the owner ordered (crack full report);
+    // never a download link, allowlisted report hosts only.
+    const label = 'گزارش منبع';
+    blocks.push({
+      role: 'report',
+      text: label,
+      entities: [{ type: 'text_link', offset: 0, length: label.length, url: document.reportUrl }],
+    });
+  }
   if (postscript !== undefined) {
     blocks.push(buildPostscriptBlock(postscript));
   }
@@ -901,6 +918,7 @@ const CAPTION_ROLE_PRIORITY: Readonly<Record<BlockRole, number>> = {
   // Phase 65 order 7: the postscript is kept AFTER the verdict — a
   // postscript that would push the caption over budget is trimmed with
   // the rest, never silently dropped ahead of the verdict.
+  report: 1,
   postscript: 5,
   footer: 6,
 };
