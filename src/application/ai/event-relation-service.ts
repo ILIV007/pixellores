@@ -45,11 +45,7 @@ import type { Clock } from '../../shared/time/clock';
 import { awaitWithDeadline, type DeadlineTimeoutScheduler } from '../../shared/time/deadline-wait';
 import type { Logger } from '../../observability/logger';
 import type { DbExecutor } from '../../adapters/db/db-executor';
-import {
-  authorizeAiRequestAttempt,
-  recordAiUsage,
-  refundAiRequestAttempt,
-} from '../../adapters/db/ai-budget-store';
+import { recordAiUsage, refundAiRequestAttempt } from '../../adapters/db/ai-budget-store';
 import {
   checkAiCircuitBreaker,
   recordAiCircuitBreakerFailure,
@@ -57,6 +53,7 @@ import {
 } from './ai-circuit-breaker';
 import { buildAiCandidateLadder } from './ai-ladder';
 import {
+  authorizeAutonomousAiAttempt,
   classifyAiBudgetDenial,
   effectiveAutonomousCap,
   noteBudgetPressureWarning,
@@ -453,12 +450,15 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
       try {
         const authWaitStartedAtMs = deps.clock.now();
         const authorizationWait = await awaitWithDeadline(
-          authorizeAiRequestAttempt(deps.executor, {
+          authorizeAutonomousAiAttempt(deps.executor, {
             provider: candidate.provider,
             // ai-policy-v2.3: the autonomous chain authorizes against the
             // EFFECTIVE cap (hard cap − reserve) — the shared reserve.
             cap: effectiveAutonomousCap(AI_DAILY_REQUEST_ATTEMPT_CAPS[candidate.provider]),
             nowMs: authWaitStartedAtMs,
+            modelId: candidate.modelId,
+            inputChars: messages.reduce((n, m) => n + m.content.length, 0),
+            maxOutputTokens: EVENT_RELATION_BOUNDS.maxOutputTokens,
           }),
           context.deadlineAtMs,
           authWaitStartedAtMs,
@@ -475,11 +475,13 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
           // denial INSIDE the reserve window is the early, retryable
           // `budget_pressure` instead (ambiguity falls to HARD).
           context.skippedProviders.add(candidate.provider);
-          const denialKind = await classifyAiBudgetDenial(deps.executor, {
-            provider: candidate.provider,
-            hardCap: AI_DAILY_REQUEST_ATTEMPT_CAPS[candidate.provider],
-            nowMs: deps.clock.now(),
-          });
+          const denialKind = authorization.neuronDenied
+            ? ('reserve' as const)
+            : await classifyAiBudgetDenial(deps.executor, {
+                provider: candidate.provider,
+                hardCap: AI_DAILY_REQUEST_ATTEMPT_CAPS[candidate.provider],
+                nowMs: deps.clock.now(),
+              });
           return deferred(denialKind === 'hard' ? 'budget_denied' : 'budget_pressure');
         }
         bucketDate = authorization.bucketDate;

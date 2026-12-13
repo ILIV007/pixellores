@@ -50,19 +50,19 @@ beforeEach(async () => {
   // are pending; on later tests this is an idempotent no-op. Either way
   // the database ends at version 14.
   const upgrade = await applyMigrations(db);
-  expect(upgrade.finalVersion).toBe(16);
+  expect(upgrade.finalVersion).toBe(17);
 });
 
 describe('slice 9 — migration 0011: autonomous soul stamp (schema 10 → 11)', () => {
   it('lands at version 14 with the 0014 migration id on a fresh schema-v10 database (0011 + 0012 + 0013 + 0014 pending)', async () => {
     const rerun = await applyMigrations(db);
     expect(rerun.applied).toEqual([]);
-    expect(rerun.finalVersion).toBe(16);
-    expect(await appliedSchemaVersion()).toBe(16);
+    expect(rerun.finalVersion).toBe(17);
+    expect(await appliedSchemaVersion()).toBe(17);
     const idRow = await executor.first<{ value: string }>({
       sql: `SELECT value FROM schema_metadata WHERE key = 'migration_id'`,
     });
-    expect(idRow?.value).toBe('0016_gate_outcome_deferred');
+    expect(idRow?.value).toBe('0017_resource_indexes');
   });
 
   it('accepts NULL and positive soul_version on publications, refuses 0/negative', async () => {

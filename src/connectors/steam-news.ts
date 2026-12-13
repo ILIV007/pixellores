@@ -72,6 +72,8 @@ interface SteamNewsItem {
   author?: string;
   contents?: string;
   feedlabel?: string;
+  feedname?: string;
+  is_external_url?: boolean;
   date: number;
 }
 
@@ -213,6 +215,7 @@ export function createSteamNewsConnector(): SourceConnector {
           continue;
         }
         for (const newsItem of newsItems.slice(0, maxItemsPerApp)) {
+          if (newsItem.is_external_url === true) continue; // official Steam posts only
           const normalized = await normalizeRawItem({
             connector: 'steam-news',
             sourceId,

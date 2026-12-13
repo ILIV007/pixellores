@@ -241,12 +241,15 @@ export function createGithubReleasesConnector(): SourceConnector {
             raw: {
               id: releaseId,
               link: typeof release.html_url === 'string' ? release.html_url : null,
-              title:
-                typeof release.name === 'string' && release.name !== ''
-                  ? release.name
-                  : typeof release.tag_name === 'string'
-                    ? release.tag_name
-                    : null,
+              title: (() => {
+                const t =
+                  typeof release.name === 'string' && release.name !== ''
+                    ? release.name
+                    : typeof release.tag_name === 'string'
+                      ? release.tag_name
+                      : null;
+                return t === null ? null : `${repo}: ${t}`;
+              })(),
               bodyText: typeof release.body === 'string' ? release.body : null,
               author: typeof release.author?.login === 'string' ? release.author.login : null,
               publishedRaw:

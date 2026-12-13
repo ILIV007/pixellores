@@ -184,12 +184,13 @@ export function createImageGenerationService(
       deps.logger.warn('ai.image.circuit_breaker_check_failed');
     }
 
-    const refundAttempt = async (neurons: number): Promise<void> => {
+    const refundAttempt = async (_neurons: number): Promise<void> => {
       try {
         await refundAiRequestAttempt(deps.executor, {
           provider: 'workers-ai',
           budgetKey: AI_IMAGE_BUDGET_KEY,
-          neuronCost: neurons,
+          // ADR-0098: neurons are NOT refunded (CF bills failed calls too).
+          neuronCost: 0,
           nowMs: deps.clock.now(),
         });
       } catch {

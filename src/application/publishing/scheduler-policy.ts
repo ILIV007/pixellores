@@ -109,6 +109,10 @@ function bandFor(input: {
     if (input.priorityClass === 'P1') {
       return { minMs: P1_LATENCY_BAND_MIN_MS, maxMs: P1_LATENCY_BAND_MAX_MS };
     }
+    // ADR-0098: P2/P3 still get a jitter (first-post window offset).
+    if (input.priorityClass !== 'P0') {
+      return { minMs: NORMAL_GAP_BAND_MIN_MS, maxMs: NORMAL_GAP_BAND_MAX_MS };
+    }
     return null;
   }
   if (input.priorityClass === 'P0' && !input.related) {

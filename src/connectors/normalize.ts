@@ -8,7 +8,7 @@
  * is NOT this module's concern.
  */
 import { INGESTION_LIMITS } from '../domain/source/source-registry';
-import { isHttpImageUrl } from '../domain/media/image-url';
+import { dedupeImageUrls } from '../domain/media/image-url';
 import { sha256Hex } from '../shared/ids/idempotency-key';
 
 /** Reviewed tracking-parameter denylist (ADR-0039 §5 — strip NOTHING else). */
@@ -228,6 +228,7 @@ export function buildRawProvenance(fields: {
   /** Order 6 — every usable article-page image URL (distinct, at
    * most 4, first entry === imageUrl); absent unless > 1 image. */
   readonly imageUrls?: readonly string[] | null;
+  readonly categories?: readonly string[] | null;
 }): Record<string, unknown> {
   const provenance: Record<string, unknown> = {
     connector: fields.connector,
@@ -259,6 +260,12 @@ export function buildRawProvenance(fields: {
       provenance.imageUrls = stored;
     }
   }
+  if (fields.categories) {
+    const cats = [
+      ...new Set(fields.categories.map((c) => truncateBounded(c.trim(), 80)).filter(Boolean)),
+    ].slice(0, 12);
+    if (cats.length) provenance.categories = cats;
+  }
   // Enforce the byte bound defensively (structured fields stay far below).
   if (JSON.stringify(provenance).length > INGESTION_LIMITS.rawJsonMaxBytes) {
     delete provenance.imageUrls;
@@ -286,6 +293,7 @@ export async function normalizeRawItem(input: {
     readonly imageUrl?: string | null;
     /** Order 6 — every usable article-page image URL (validated upstream). */
     readonly imageUrls?: readonly string[] | null;
+    readonly categories?: readonly string[] | null;
   };
   readonly stripDownloads: boolean;
   readonly nowMs: number;
@@ -315,16 +323,7 @@ export async function normalizeRawItem(input: {
       : raw.imageUrl !== undefined && raw.imageUrl !== null
         ? [raw.imageUrl]
         : [];
-  const validatedImageUrls: string[] = [];
-  {
-    const seen = new Set<string>();
-    for (const candidate of imageCandidates) {
-      if (validatedImageUrls.length >= 4) break;
-      if (!isHttpImageUrl(candidate) || seen.has(candidate)) continue;
-      seen.add(candidate);
-      validatedImageUrls.push(candidate);
-    }
-  }
+  const validatedImageUrls = dedupeImageUrls(imageCandidates, 4);
   const validatedImageUrl: string | null = validatedImageUrls[0] ?? null;
 
   let bodyText = raw.bodyText === null ? '' : htmlToPlainText(raw.bodyText);
@@ -379,6 +378,7 @@ export async function normalizeRawItem(input: {
         originLabel: input.originLabel,
         imageUrl: validatedImageUrl,
         imageUrls: validatedImageUrls.length > 1 ? validatedImageUrls : null,
+        categories: raw.categories,
       }),
       imageUrl: validatedImageUrl,
       imageUrls: validatedImageUrls,

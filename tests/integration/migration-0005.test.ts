@@ -181,6 +181,7 @@ async function rebuildSchema3State(): Promise<void> {
   // column name). The index goes FIRST: SQLite refuses DROP COLUMN
   // while an index still references the column.
   await db.exec('DROP INDEX IF EXISTS idx_jobs_dlq_resurrect');
+  await db.exec('DROP INDEX IF EXISTS idx_jobs_type_resurrected'); // 0017
   const jobColumns = await db.prepare(`PRAGMA table_info('jobs')`).all<{ name: string }>();
   for (const column of ['resurrect_count', 'resurrected_at_ms']) {
     if (jobColumns.results.some((row) => row['name'] === column)) {
@@ -245,14 +246,15 @@ describe('migration 0004+0005+0006+0007+0008+0009+0010+0011+0012+0013+0014+0015 
       '0014_dlq_resurrection',
       '0015_gate_outcome_eligible_short',
       '0016_gate_outcome_deferred',
+      '0017_resource_indexes',
     ]);
-    expect(result.finalVersion).toBe(16);
+    expect(result.finalVersion).toBe(17);
 
     // The metadata records the FINAL step of the linear chain — and the
     // final step PROVES every earlier step ran (strict continuity).
     const metadata = await metadataByKey();
-    expect(metadata.get('schema_version')).toBe('16');
-    expect(metadata.get('migration_id')).toBe('0016_gate_outcome_deferred');
+    expect(metadata.get('schema_version')).toBe('17');
+    expect(metadata.get('migration_id')).toBe('0017_resource_indexes');
 
     // BOTH capabilities are now physically present — the sequential SQL
     // apply (the real Wrangler order) leaves 0004's changes visible:
@@ -309,9 +311,10 @@ describe('migration 0004+0005+0006+0007+0008+0009+0010+0011+0012+0013+0014+0015 
       '0014_dlq_resurrection',
       '0015_gate_outcome_eligible_short',
       '0016_gate_outcome_deferred',
+      '0017_resource_indexes',
     ]);
-    expect(result.finalVersion).toBe(16);
-    expect((await metadataByKey()).get('schema_version')).toBe('16');
+    expect(result.finalVersion).toBe(17);
+    expect((await metadataByKey()).get('schema_version')).toBe('17');
     expect(await hasColumn('source_state', 'poll_owner_job_id')).toBe(true);
     expect(await tableNamesLike('admin_post_%')).toHaveLength(5);
   });
@@ -320,7 +323,7 @@ describe('migration 0004+0005+0006+0007+0008+0009+0010+0011+0012+0013+0014+0015 
     await applyMigrations(db);
     const second = await applyMigrations(db);
     expect(second.applied).toEqual([]);
-    expect(second.finalVersion).toBe(16);
+    expect(second.finalVersion).toBe(17);
   });
 
   it('creates the guarded indexes (ownership + partial UNIQUE primary publication per version)', async () => {
@@ -462,12 +465,12 @@ describe('migration 0004+0005 — schema capability detection at every linear st
     });
   });
 
-  it('resolves ALL capabilities at schema 16 (0016 id, linear final state)', async () => {
+  it('resolves ALL capabilities at schema 17 (0017 id, linear final state)', async () => {
     await applyMigrations(db);
     const capability = await resolveSchemaCapability(executor());
     expect(capability).toEqual({
-      kind: 'known_v16_gate_outcome_deferred',
-      appliedSchemaVersion: 16,
+      kind: 'known_v17_resource_indexes',
+      appliedSchemaVersion: 17,
     });
   });
 
@@ -587,7 +590,7 @@ describe('migration 0004+0005 — failure atomicity and rollback on real D1', ()
     // Recovery: drop the colliding table and the chain completes to 16.
     await db.exec('DROP TABLE admin_post_drafts');
     const recovery = await applyMigrations(db);
-    expect(recovery.finalVersion).toBe(16);
-    expect((await metadataByKey()).get('schema_version')).toBe('16');
+    expect(recovery.finalVersion).toBe(17);
+    expect((await metadataByKey()).get('schema_version')).toBe('17');
   });
 });

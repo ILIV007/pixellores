@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:test';
 import { applyMigrations } from '../helpers/migrations';
 import worker from '../../src/entrypoints/worker';
@@ -37,7 +37,11 @@ import { resolveJobsEngine } from '../../src/application/jobs/engine-env';
 
 const NOW = 1_700_000_000_000;
 
+afterEach(() => vi.restoreAllMocks());
+
 beforeEach(async () => {
+  // ADR-0098: entrypoints are quiet-hours gated — pin noon Tehran.
+  vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 12, 8, 30));
   await applyMigrations(env.DB);
   await env.DB.prepare('DELETE FROM jobs').run();
   await env.DB.prepare("DELETE FROM settings WHERE key LIKE 'jobs_maintenance:%'").run();

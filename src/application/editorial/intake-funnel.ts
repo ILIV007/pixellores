@@ -18,7 +18,10 @@
  */
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import { findEntityMentionMatches } from '../../adapters/db/editorial-store';
-import { classifyTopicText } from '../../domain/publishing/topic-filter';
+import {
+  classifyEditorial,
+  type EditorialClassification,
+} from '../../domain/publishing/topic-filter';
 import { classifyNearDupScore, scoreNearDup } from '../../domain/editorial/near-dup';
 import { buildEntityMentionPhrases } from '../../domain/editorial/entity-mentions';
 import { compareSelectionRank } from '../../domain/editorial/selection';
@@ -54,6 +57,9 @@ export interface FunnelInputRow {
   readonly hasPhoto?: boolean;
   /** The source's raw config_json (the providerFilter lives under it). */
   readonly configJson?: string | null;
+  readonly canonicalUrl?: string | null;
+  readonly categories?: readonly string[];
+  readonly editorial?: EditorialClassification;
 }
 
 export interface IntakeFunnelResult {
@@ -78,6 +84,7 @@ export interface IntakeFunnelResult {
 export async function applyIntakeFunnel(input: {
   readonly executor: DbExecutor;
   readonly candidates: readonly FunnelInputRow[];
+  readonly nowMs?: number;
 }): Promise<IntakeFunnelResult> {
   const result: {
     kept: FunnelInputRow[];
@@ -107,21 +114,27 @@ export async function applyIntakeFunnel(input: {
   // title + excerpt. The verdict is deterministic on stored bytes.
   const stage1: FunnelInputRow[] = [];
   for (const row of input.candidates) {
-    const topic = classifyTopicText({
+    const topic = classifyEditorial({
       title: row.title,
       excerpt: row.excerpt ?? undefined,
+      canonicalUrl: row.canonicalUrl,
+      categories: row.categories,
+      trustTier: row.trustTier,
+      hasPhoto: row.hasPhoto,
+      publishedAtMs: row.publishedAtMs,
+      nowMs: input.nowMs,
     });
-    if (topic.kind === 'off_topic_discount') {
+    if (topic.lane === 'reject' && topic.commerce) {
       result.droppedDeal += 1;
       result.droppedDealKeys.push(row.key);
       continue;
     }
-    if (topic.kind === 'off_topic_entertainment') {
+    if (topic.lane === 'reject') {
       result.droppedEntertainment += 1;
       result.droppedEntertainmentKeys.push(row.key);
       continue;
     }
-    stage1.push(row);
+    stage1.push({ ...row, editorial: topic });
   }
   if (stage1.length === 0) {
     return result;
@@ -246,7 +259,20 @@ export async function applyIntakeFunnel(input: {
       result.filteredProviderKeys.push(row.key);
       continue;
     }
-    stage3.push(row);
+    stage3.push({
+      ...row,
+      editorial: classifyEditorial({
+        title: row.title,
+        excerpt: row.excerpt ?? undefined,
+        canonicalUrl: row.canonicalUrl,
+        categories: row.categories,
+        trustTier: row.trustTier,
+        hasPhoto: row.hasPhoto,
+        coverageSources: coverageByKey.get(row.key)?.size ?? 0,
+        publishedAtMs: row.publishedAtMs,
+        nowMs: input.nowMs,
+      }),
+    });
   }
   result.kept = stage3;
   return result;

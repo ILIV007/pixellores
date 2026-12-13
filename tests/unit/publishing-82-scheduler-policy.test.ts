@@ -251,7 +251,7 @@ describe('publishing-82 scheduler policy: the deterministic per-candidate jitter
     }
   });
 
-  it('a first send with no previous send carries jitter 0 (the gap rule yields zero anyway)', () => {
+  it('a first P2 still carries jitter (window offset, ADR-0098); P0 carries 0', () => {
     expect(
       deriveDeterministicJitterMs({
         candidateId: 'pub-first',
@@ -259,7 +259,7 @@ describe('publishing-82 scheduler policy: the deterministic per-candidate jitter
         hasPreviousSend: false,
         related: false,
       }),
-    ).toBe(0);
+    ).toBeGreaterThanOrEqual(25 * 60_000);
     expect(
       deriveDeterministicJitterMs({
         candidateId: 'pub-first',

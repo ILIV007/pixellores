@@ -859,7 +859,7 @@ describe('publishing-82 scheduler: the policy defers and the scan order', () => 
     expect(heroDetail?.dueAtMs).toBe(clock.now()); // schedules
   });
 
-  it('a quiet-hours P2 defers to the EXACT next active window start (time-resolvable)', async () => {
+  it('a quiet-hours P2 defers into the owner window (time-resolvable)', async () => {
     clock = fixedClock(NOW_QUIET); // Tehran 03:00 — quiet
     await insertStory('s13');
     await insertDraft('d13', 's13');
@@ -887,9 +887,9 @@ describe('publishing-82 scheduler: the policy defers and the scan order', () => 
     if (!detail) throw new Error('the defer detail must exist');
     const dueAt = detail.dueAtMs;
     if (dueAt === undefined) throw new Error('a time-resolvable defer carries dueAtMs');
-    // The next active window start after 03:00 Tehran is morning_scan 09:30
-    // — 6.5 hours later exactly.
-    expect(dueAt).toBe(clock.now() + 6.5 * 3_600_000);
+    // ADR-0098: owner window opens 07:00 (4h later), first post jittered <20m.
+    expect(dueAt).toBeGreaterThanOrEqual(clock.now() + 4 * 3_600_000);
+    expect(dueAt).toBeLessThan(clock.now() + 4 * 3_600_000 + 20 * 60_000);
     const row = await findPublicationById(executor, 'pub-window');
     expect(row?.status).toBe('pending');
     expect(row?.attempts).toBe(0);

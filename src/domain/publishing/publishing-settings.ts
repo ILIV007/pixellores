@@ -371,12 +371,45 @@ function mulberry32(seed: number): () => number {
 export function dailyPublishSlots(cap: number, windowStartMs: number): readonly number[] {
   const count = Math.min(Math.max(0, Math.floor(cap)), MAX_PACING_SLOTS);
   const rand = mulberry32(fnv1a32(`${windowStartMs}:${cap}`));
-  const slots = Array.from(
-    { length: count },
-    () => windowStartMs + Math.floor(rand() * PUBLISH_WINDOW_MS),
+  // ADR-0098 stratified: one random slot per equal stratum — uniform
+  // random could cluster half the cap into an hour and leave gaps.
+  return Array.from({ length: count }, (_, index) =>
+    Math.floor(windowStartMs + ((index + rand()) * PUBLISH_WINDOW_MS) / count),
   );
-  slots.sort((a, b) => a - b);
-  return slots;
+}
+
+/** ADR-0098 owner window: [07:00, 02:00 next day) Tehran, P1/P2/P3. */
+export function isInPublishWindow(nowMs: number): boolean {
+  return nowMs < publishWindowStartMs(nowMs) + PUBLISH_WINDOW_MS;
+}
+
+/** Start of the window containing nowMs, or the next one when outside. */
+export function currentOrNextPublishWindowStartMs(nowMs: number): number {
+  const start = publishWindowStartMs(nowMs);
+  return isInPublishWindow(nowMs) ? start : start + 24 * 60 * 60 * 1000;
+}
+
+/**
+ * ADR-0098 backlog-aware P2/P3 gap, NO count cap: Q due-waiting rows,
+ * R minutes left in the window. Q < 3 keeps the base anti-robot gap;
+ * otherwise G = clamp(R / (Q + 4), 25, 75) minutes (the +4 leaves room
+ * for news still arriving), with deterministic channel-slot jitter of
+ * +/-10% derived from the candidate jitter, floored at 25 minutes.
+ * Carryover is honest: what does not fit today stays queued tomorrow
+ * (freshness gates still apply), never a burst at the window end.
+ */
+export function backlogPacingGapMs(input: {
+  readonly nowMs: number;
+  readonly waitingCount: number;
+  readonly baseGapMs: number;
+  readonly jitterMs: number;
+}): number {
+  if (input.waitingCount < 3) return input.baseGapMs;
+  const start = currentOrNextPublishWindowStartMs(input.nowMs);
+  const remainingMinutes = (start + PUBLISH_WINDOW_MS - Math.max(input.nowMs, start)) / 60_000;
+  const gapMinutes = Math.min(75, Math.max(25, remainingMinutes / (input.waitingCount + 4)));
+  const position = Math.min(1, Math.max(0, (input.jitterMs - 25 * 60_000) / (20 * 60_000)));
+  return Math.max(25 * 60_000, Math.round(gapMinutes * 60_000 * (0.9 + position * 0.2)));
 }
 
 /**

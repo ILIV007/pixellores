@@ -45,19 +45,19 @@ async function appliedSchemaVersion(): Promise<number> {
 beforeEach(async () => {
   await applyMigrations(db, V13_ONLY);
   const upgrade = await applyMigrations(db);
-  expect(upgrade.finalVersion).toBe(16);
+  expect(upgrade.finalVersion).toBe(17);
 });
 
 describe('ADR-0088 — migration 0014: DLQ resurrection counters (schema 13 → 14)', () => {
   it('applies 0014 + 0015 as the only pending steps on a fresh schema-v13 database', async () => {
     const rerun = await applyMigrations(db);
     expect(rerun.applied).toEqual([]);
-    expect(rerun.finalVersion).toBe(16);
-    expect(await appliedSchemaVersion()).toBe(16);
+    expect(rerun.finalVersion).toBe(17);
+    expect(await appliedSchemaVersion()).toBe(17);
     const idRow = await executor.first<{ value: string }>({
       sql: `SELECT value FROM schema_metadata WHERE key = 'migration_id'`,
     });
-    expect(idRow?.value).toBe('0016_gate_outcome_deferred');
+    expect(idRow?.value).toBe('0017_resource_indexes');
   });
 
   it('adds resurrect_count (default 0, CHECK >= 0) and resurrected_at_ms (NULL)', async () => {
@@ -82,11 +82,11 @@ describe('ADR-0088 — migration 0014: DLQ resurrection counters (schema 13 → 
     ).rejects.toThrow();
   });
 
-  it('resolves the v16 capability (0014 present underneath the 0016 final state)', async () => {
+  it('resolves the v17 capability (0014 present underneath the 0017 final state)', async () => {
     const capability = await resolveSchemaCapability(executor);
-    expect(capability.kind).toBe('known_v16_gate_outcome_deferred');
-    if (capability.kind === 'known_v16_gate_outcome_deferred') {
-      expect(capability.appliedSchemaVersion).toBe(16);
+    expect(capability.kind).toBe('known_v17_resource_indexes');
+    if (capability.kind === 'known_v17_resource_indexes') {
+      expect(capability.appliedSchemaVersion).toBe(17);
     }
   });
 });

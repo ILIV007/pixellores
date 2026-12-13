@@ -1,68 +1,111 @@
 import { describe, expect, it } from 'vitest';
-import { classifyTopicText } from '../../src/domain/publishing/topic-filter';
+import { classifyEditorial } from '../../src/domain/publishing/topic-filter';
+import { selectTopCandidates } from '../../src/domain/editorial/selection';
 
-/**
- * ADR-0088 §2 stage 1 — entertainment-vertical off-topic rules.
- * Narrow by construction: a bare season/episode NEVER matches (a
- * game's Season 2 is gaming news). Only a recap OF a season/episode,
- * a red-carpet premiere, or a box-office figure matches. The existing
- * deal rules are untouched (covered by topic-filter.test.ts).
- */
+/** ADR-0099 fixtures: audit + live IGN shapes, after blanket screen rejection. */
+const long = 'The report includes the date, the people involved and what changed for fans. ';
+const cases: readonly [string, string, string][] = [
+  [
+    'Avengers: Doomsday Fans Stunned After Marvel Actually Uses MF DOOM Song in Official Teaser',
+    'Marvel has released a new Avengers: Doomsday teaser. ' + long,
+    'geek_culture',
+  ],
+  [
+    'Sonic Movie Trailer Reveals a New Villain',
+    'Paramount released the trailer and confirmed the release date. ' + long,
+    'geek_culture',
+  ],
+  ['Bad Day Review', 'A Netflix comedy review with Cameron Diaz. ' + long, 'reject'],
+  [
+    'Invincible Season 5 Images Show First Look Before 2027 Premiere',
+    'The animated series returns with a new arc and cast. ' + long,
+    'geek_culture',
+  ],
+  [
+    'Small Town Season 2 Premiere Date',
+    'A television series returns next month. ' + long,
+    'reject',
+  ],
+  ['Get a 36V Adult Electric Bike for $212 Shipped', long, 'reject'],
+  ['The Best Gaming Gift Guide for Christmas', long, 'reject'],
+  ['Actor Faces Death Threats After Film Interview', long, 'reject'],
+  ['The Wheel of Time Book Gets a New Edition', long, 'reject'],
+  [
+    'Fallout Season 2 Trailer Reveals New Vegas',
+    'Prime Video confirmed the premiere and returning cast. ' + long,
+    'geek_culture',
+  ],
+  [
+    'Demon Slayer Anime Trailer Confirms Release Date',
+    'The new film opens this summer with the returning cast. ' + long,
+    'geek_culture',
+  ],
+  ['GTA 6 Gameplay Trailer Breaks Records', long, 'core_gaming'],
+  ['Game Sales Hit 5 Million', long, 'industry'],
+  ['Free Game of the Week Is Yours to Keep', long, 'core_gaming'],
+  ['GTA 6 Walkthrough: How to Get the $40,000', long, 'reject'],
+  ['Marvel Trailer', '', 'reject'],
+  ['Percy Jackson Season 3 Episodes 5 and 6 Recap and Review', long, 'reject'],
+  ['This Weekend Box Office: Superhero Film Tops Charts', long, 'reject'],
+  ['Dispatch Season 2 Confirmed by AdHoc Studio in New Teaser', long, 'core_gaming'],
+  ['Official PlayStation Podcast Episode 554: Hard Mode', long, 'core_gaming'],
+  ['Professor Layton Review So Far', long, 'core_gaming'],
+  ['Injustice 3 Trailer: Every Hero in the DC Game', long, 'core_gaming'],
+  ['Fallout Game Update Adds Armor From the TV Series', long, 'core_gaming'],
+  ['Studio Layoffs Hit 200 Developers', long, 'industry'],
+  ['Download the Cracked Game Free Download', long, 'reject'],
+];
 
-describe('topic filter — entertainment vertical (ADR-0088)', () => {
-  it('drops a TV episode recap', () => {
-    expect(
-      classifyTopicText({
-        title: 'Percy Jackson and the Olympians Season 3, Episodes 5 & 6 Recap and Review',
-      }),
-    ).toEqual({ kind: 'off_topic_entertainment', matched: 'tv_recap' });
-  });
-
-  it('drops a red-carpet premiere story', () => {
-    expect(
-      classifyTopicText({
-        title: 'Infamous Red Carpet Gate Crasher Rushes Thor Actor at Avengers Event',
-      }),
-    ).toEqual({ kind: 'off_topic_entertainment', matched: 'red_carpet' });
-  });
-
-  it('drops a box-office story', () => {
-    expect(
-      classifyTopicText({ title: 'This weekend box office: superhero film tops charts' }),
-    ).toEqual({ kind: 'off_topic_entertainment', matched: 'box_office' });
-  });
-
-  it('keeps a game Season 2 announcement (season alone is not a signal)', () => {
-    expect(classifyTopicText({ title: 'Dispatch Season 2 announced' })).toEqual({
-      kind: 'ok',
+describe('editorial classifier lanes (ADR-0099)', () => {
+  it.each(cases)('%s', (title, excerpt, lane) => {
+    const result = classifyEditorial({
+      title,
+      excerpt,
+      canonicalUrl: 'https://www.ign.com/articles/example',
+      trustTier: 80,
+      hasPhoto: true,
     });
-    expect(
-      classifyTopicText({ title: 'Dispatch Season 2 Confirmed by AdHoc Studio in New Teaser' }),
-    ).toEqual({ kind: 'ok' });
+    expect(result.lane).toBe(lane);
+    expect(result.reason).toBeTruthy();
+    if (lane !== 'reject') expect(result.score).toBeGreaterThan(50);
   });
-
-  it('keeps a gaming podcast episode', () => {
-    expect(
-      classifyTopicText({ title: 'Official PlayStation Podcast Episode 554: Hard Mode' }),
-    ).toEqual({ kind: 'ok' });
-  });
-
-  it('keeps a recap without a season/episode marker (a year-in-review is gaming)', () => {
-    expect(
-      classifyTopicText({ title: 'GTA 6 year in review: a recap of everything we learned' }),
-    ).toEqual({ kind: 'ok' });
-  });
-
-  it('keeps the deal rules ahead of entertainment (first match wins)', () => {
-    // Matches a deal rule AND two entertainment rules (red carpet, box
-    // office): the deal rules are checked first, so the refusal names the
-    // FIRST deal match in the documented order (the title `deal` pattern,
-    // ahead of `percent_off` and ahead of every entertainment pattern).
-    expect(
-      classifyTopicText({ title: 'Red carpet premiere deal: 50% off box office tickets' }),
-    ).toEqual({
-      kind: 'off_topic_discount',
-      matched: 'deal',
+  it('trailers require video and real signals only raise score', () => {
+    const base = classifyEditorial({ title: cases[0]![0], excerpt: cases[0]![1] });
+    const rich = classifyEditorial({
+      title: cases[0]![0],
+      excerpt: cases[0]![1],
+      trustTier: 95,
+      hasPhoto: true,
+      coverageSources: 2,
+      publishedAtMs: 0,
+      nowMs: 3600_000,
     });
+    expect(base.requiresVideo).toBe(true);
+    expect(rich.lane).toBe(base.lane);
+    expect(rich.score).toBeGreaterThan(base.score);
+  });
+  it('geek culture is bounded per pass, gaming fills unused slots', () => {
+    const candidates = [
+      ...Array.from({ length: 12 }, (_, i) => ({
+        id: `g${i}`,
+        sourceId: `s${i}`,
+        trustTier: 80,
+        publishedAtMs: i,
+        lane: 'core_gaming',
+        score: 80,
+      })),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: `x${i}`,
+        sourceId: `x${i}`,
+        trustTier: 80,
+        publishedAtMs: i,
+        lane: 'geek_culture',
+        score: 99,
+      })),
+    ];
+    const selected = selectTopCandidates({ candidates, limit: 10 });
+    expect(selected).toHaveLength(10);
+    expect(selected.filter((c) => c.lane === 'geek_culture')).toHaveLength(2);
+    expect(selectTopCandidates({ candidates, limit: 1 })[0]?.lane).toBe('core_gaming');
   });
 });

@@ -17,6 +17,7 @@
 import { createLogger } from '../observability/logger';
 import type { WorkerEnv } from '../shared/types/env';
 import { resolveJobsEngine } from '../application/jobs/engine-env';
+import { isInPublishWindow } from '../domain/publishing/publishing-settings';
 
 export async function handleQueue(
   batch: MessageBatch<unknown>,
@@ -44,6 +45,17 @@ export async function handleQueue(
   let acked = 0;
   let retried = 0;
   for (const message of batch.messages) {
+    // ADR-0098 quiet hours (checked per message, so a batch straddling
+    // 02:00 stops): ack the delivery with ZERO D1/AI/fetch. Like the
+    // ADR-0040 policy pause this drops only the queue REFERENCE — the
+    // durable D1 row is untouched and the 07:00 cron re-dispatches it
+    // (pending/retry_wait due scan, or stranded-queued past the 15m
+    // grace). Retry would burn the platform budget and could DLQ it.
+    if (!isInPublishWindow(Date.now())) {
+      message.ack();
+      acked += 1;
+      continue;
+    }
     let action;
     try {
       action = await resolution.engine.consumeMessage(message.id, message.body);

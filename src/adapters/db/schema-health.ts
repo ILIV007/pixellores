@@ -239,6 +239,7 @@ export const SCHEMA_BRIDGE_GATE_PROGRESS_MIGRATION_ID = '0013_bridge_gate_progre
 export const SCHEMA_DLQ_RESURRECTION_MIGRATION_ID = '0014_dlq_resurrection';
 export const SCHEMA_GATE_OUTCOME_ELIGIBLE_SHORT_MIGRATION_ID = '0015_gate_outcome_eligible_short';
 export const SCHEMA_GATE_OUTCOME_DEFERRED_MIGRATION_ID = '0016_gate_outcome_deferred';
+export const SCHEMA_RESOURCE_INDEXES_MIGRATION_ID = '0017_resource_indexes';
 
 /** The distinct, typed capability states (R19-01 — no boolean merge). */
 export type SchemaCapability =
@@ -393,6 +394,12 @@ export type SchemaCapability =
       readonly appliedSchemaVersion: 16;
     }
   | {
+      /** ADR-0098: 0017 resource indexes on top of 0016; ingestion treats
+       * this exactly like the ownership mode. */
+      readonly kind: 'known_v17_resource_indexes';
+      readonly appliedSchemaVersion: 17;
+    }
+  | {
       readonly kind: 'unresolved';
       readonly reason: SchemaCapabilityUnresolvedReason;
     };
@@ -435,7 +442,8 @@ export async function resolveSchemaCapability(executor: DbExecutor): Promise<Sch
     parsed === 13 ||
     parsed === 14 ||
     parsed === 15 ||
-    parsed === 16
+    parsed === 16 ||
+    parsed === 17
   ) {
     // The migration_id distinguishes the shapes a version number alone can
     // never prove: at version 4 the ownership column exists ONLY under the
@@ -520,7 +528,20 @@ export async function resolveSchemaCapability(executor: DbExecutor): Promise<Sch
     if (parsed === 16 && idRow.value === SCHEMA_GATE_OUTCOME_DEFERRED_MIGRATION_ID) {
       return { kind: 'known_v16_gate_outcome_deferred', appliedSchemaVersion: 16 };
     }
+    if (parsed === 17 && idRow.value === SCHEMA_RESOURCE_INDEXES_MIGRATION_ID) {
+      return { kind: 'known_v17_resource_indexes', appliedSchemaVersion: 17 };
+    }
     return { kind: 'unresolved', reason: 'schema_capability_migration_id_unknown' };
   }
   return { kind: 'unresolved', reason: 'schema_capability_version_unsupported' };
+}
+
+/** Poll ownership exists in v4-ownership and every linear version >= 5.
+ * Single source of truth — the per-caller kind lists omitted v16 (ADR-0098),
+ * silently dropping ingestion to the legacy path. */
+export function hasPollOwnership(capability: SchemaCapability): boolean {
+  return (
+    capability.kind === 'known_v4_ownership' ||
+    (capability.kind !== 'unresolved' && capability.appliedSchemaVersion >= 5)
+  );
 }

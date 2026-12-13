@@ -84,11 +84,7 @@ import type { Clock } from '../../shared/time/clock';
 import { awaitWithDeadline, type DeadlineTimeoutScheduler } from '../../shared/time/deadline-wait';
 import type { Logger } from '../../observability/logger';
 import type { DbExecutor } from '../../adapters/db/db-executor';
-import {
-  authorizeAiRequestAttempt,
-  recordAiUsage,
-  refundAiRequestAttempt,
-} from '../../adapters/db/ai-budget-store';
+import { recordAiUsage, refundAiRequestAttempt } from '../../adapters/db/ai-budget-store';
 import {
   checkAiCircuitBreaker,
   recordAiCircuitBreakerFailure,
@@ -96,6 +92,7 @@ import {
 } from './ai-circuit-breaker';
 import { buildAiCandidateLadder } from './ai-ladder';
 import {
+  authorizeAutonomousAiAttempt,
   classifyAiBudgetDenial,
   effectiveAutonomousCap,
   noteBudgetPressureWarning,
@@ -435,13 +432,16 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
         // store operation; the race bounds it from its true start.
         const authWaitStartedAtMs = deps.clock.now();
         const authorizationWait = await awaitWithDeadline(
-          authorizeAiRequestAttempt(deps.executor, {
+          authorizeAutonomousAiAttempt(deps.executor, {
             provider: candidate.provider,
             // ai-policy-v2.3: the autonomous chain authorizes against the
             // EFFECTIVE cap (hard cap − reserve) so the reserved tail of
             // each account's day stays unspent headroom.
             cap: effectiveAutonomousCap(AI_DAILY_REQUEST_ATTEMPT_CAPS[candidate.provider]),
             nowMs: authWaitStartedAtMs,
+            modelId: candidate.modelId,
+            inputChars: systemPrompt.length + totalEvidenceBytes,
+            maxOutputTokens: AI_BOUNDS.maxOutputTokens,
           }),
           deadlineAtMs,
           authWaitStartedAtMs,
@@ -467,11 +467,13 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
           // the terminal `budget_denied`. Ambiguity falls to HARD.
           sharedQuotaProviders.add(candidate.provider);
           skippedProviders.add(candidate.provider);
-          const denialKind = await classifyAiBudgetDenial(deps.executor, {
-            provider: candidate.provider,
-            hardCap: AI_DAILY_REQUEST_ATTEMPT_CAPS[candidate.provider],
-            nowMs: deps.clock.now(),
-          });
+          const denialKind = authorization.neuronDenied
+            ? ('reserve' as const)
+            : await classifyAiBudgetDenial(deps.executor, {
+                provider: candidate.provider,
+                hardCap: AI_DAILY_REQUEST_ATTEMPT_CAPS[candidate.provider],
+                nowMs: deps.clock.now(),
+              });
           if (denialKind === 'hard') {
             sawHardQuotaDenial = true;
           } else {

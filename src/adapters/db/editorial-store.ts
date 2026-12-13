@@ -71,6 +71,8 @@ export interface EditorialSourceItemRow {
   /** ADR-0079 §3.3: the source item's publication instant — the freshness
    * gate's age input. Null when the feed carried no date (undated). */
   readonly published_at_ms: number | null;
+  readonly approval_policy?: string;
+  readonly raw_json?: string | null;
 }
 
 /** Editorial-owned read shape of a sources row (attribution only). */
@@ -85,9 +87,9 @@ export async function findEditorialSourceItem(
   sourceItemId: string,
 ): Promise<EditorialSourceItemRow | null> {
   return executor.first<EditorialSourceItemRow>({
-    sql: `SELECT id, source_id, title, body_excerpt, canonical_url, content_hash,
-                 processing_status, published_at AS published_at_ms
-            FROM source_items WHERE id = ?`,
+    sql: `SELECT si.id, si.source_id, si.title, si.body_excerpt, si.canonical_url, si.content_hash,
+                 si.processing_status, si.published_at AS published_at_ms, s.approval_policy, si.raw_json
+            FROM source_items si JOIN sources s ON s.id=si.source_id WHERE si.id = ?`,
     params: [sourceItemId],
   });
 }
@@ -127,29 +129,36 @@ export interface FreshSourceItemRow {
   readonly has_photo: number;
   /** Phase 66 order 6 — the source's raw config_json (the providerFilter lives under it). */
   readonly config_json: string | null;
+  readonly canonical_url: string | null;
+  readonly raw_json: string | null;
 }
 
 export async function listFreshSourceItems(
   executor: DbExecutor,
-  input: { readonly limit: number },
+  input: { readonly limit: number; readonly freshAfterMs: number },
 ): Promise<readonly FreshSourceItemRow[]> {
   const limit = Math.max(1, Math.min(25, Math.floor(input.limit)));
+  // Phase 68: freshness in SQL (undated/stale can never pass bridge 48h gate),
+  // signal-only excluded, bounded 4/source so one feed cannot head-block others.
   const rows = await executor.query<FreshSourceItemRow>({
-    sql: `SELECT si.id, si.source_id, s.trust_tier, si.title,
-                 si.body_excerpt, si.published_at AS published_at_ms,
-                 CASE WHEN EXISTS (
-                   SELECT 1 FROM media_assets ma
-                    WHERE ma.source_item_id = si.id
-                      AND ma.status IN ('validated', 'selected', 'uploaded')
-                      AND ma.rights_status <> 'blocked'
-                 ) THEN 1 ELSE 0 END AS has_photo,
-                 s.config_json AS config_json
-            FROM source_items si
-            JOIN sources s ON s.id = si.source_id
-           WHERE si.processing_status = 'new'
-           ORDER BY si.published_at ASC NULLS LAST, si.fetched_at ASC, si.id ASC
-           LIMIT ?`,
-    params: [limit],
+    sql: `WITH ranked AS (
+            SELECT si.id, si.source_id, s.trust_tier, si.title, si.body_excerpt,
+                   si.published_at AS published_at_ms, si.fetched_at, s.config_json,
+                   si.canonical_url, si.raw_json,
+                   ROW_NUMBER() OVER (PARTITION BY si.source_id
+                     ORDER BY si.published_at ASC, si.fetched_at ASC, si.id ASC) AS rn
+              FROM source_items si JOIN sources s ON s.id = si.source_id
+             WHERE si.processing_status = 'new' AND si.published_at >= ?
+               AND s.approval_policy NOT IN ('signal_only','never_publish'))
+          SELECT id, source_id, trust_tier, title, body_excerpt, published_at_ms,
+                 CASE WHEN EXISTS (SELECT 1 FROM media_assets ma
+                   WHERE ma.source_item_id = ranked.id
+                     AND ma.status IN ('validated','selected','uploaded')
+                     AND ma.rights_status <> 'blocked') THEN 1 ELSE 0 END AS has_photo,
+                 config_json, canonical_url, raw_json
+            FROM ranked WHERE rn <= 4
+           ORDER BY published_at_ms ASC, fetched_at ASC, id ASC LIMIT ?`,
+    params: [input.freshAfterMs, limit],
   });
   return rows.rows;
 }
@@ -920,10 +929,12 @@ export async function findStoryReferenceItems(
 ): Promise<readonly EditorialSourceItemRow[]> {
   const { rows } = await executor.query<EditorialSourceItemRow>({
     sql: `SELECT si.id, si.source_id, si.title, si.body_excerpt, si.canonical_url,
-                 si.content_hash, si.processing_status, si.published_at AS published_at_ms
+                 si.content_hash, si.processing_status, si.published_at AS published_at_ms,
+                 src.approval_policy, si.raw_json
             FROM claims c
             JOIN evidence e ON e.claim_id = c.id
             JOIN source_items si ON si.id = e.source_item_id
+            JOIN sources src ON src.id = si.source_id
            WHERE c.story_id = ? AND c.claim_type = 'source_report'
            ORDER BY si.id ASC
            LIMIT ?`,

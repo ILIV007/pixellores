@@ -633,6 +633,8 @@ export interface ResurrectableDeadLetterRow {
   readonly has_photo: number;
   /** Phase 66 order 6 — the source's raw config_json. */
   readonly config_json: string | null;
+  readonly canonical_url: string | null;
+  readonly raw_json: string | null;
 }
 
 /**
@@ -675,7 +677,7 @@ export async function scanResurrectableDeadLetters(
                       AND ma.status IN ('validated', 'selected', 'uploaded')
                       AND ma.rights_status <> 'blocked'
                  ) THEN 1 ELSE 0 END AS has_photo,
-                 s.config_json AS config_json
+                 s.config_json AS config_json, si.canonical_url, si.raw_json
             FROM jobs j
             JOIN source_items si ON si.id = j.aggregate_id
             JOIN sources s ON s.id = si.source_id
@@ -686,6 +688,7 @@ export async function scanResurrectableDeadLetters(
              AND si.processing_status = 'queued'
              AND si.published_at IS NOT NULL
              AND si.published_at > ?
+             AND s.approval_policy NOT IN ('signal_only','never_publish')
            ORDER BY si.published_at DESC, si.id ASC
            LIMIT ?`,
     params: [input.maxResurrections, input.nowMs - input.maxAgeMs, limit],

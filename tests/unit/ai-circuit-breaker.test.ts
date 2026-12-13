@@ -112,10 +112,16 @@ function createStatefulExecutor(): StatefulFake {
       }
       return { durationMs: 0, changes: 1 };
     },
-    async batch(statements: readonly { sql: string }[]): Promise<readonly DbQueryMeta[]> {
-      state.batchCalls += 1;
-      if (!state.denyAll) {
-        state.budgetRequests += 1;
+    async batch(
+      statements: readonly { sql: string; params?: readonly unknown[] }[],
+    ): Promise<readonly DbQueryMeta[]> {
+      // ADR-0098 neuron pre-charge is a separate batch; this fake counts attempts.
+      const neurons = statements.some((x) =>
+        (x.params ?? []).some((v) => typeof v === 'string' && v.endsWith('-neurons')),
+      );
+      if (!neurons) {
+        state.batchCalls += 1;
+        if (!state.denyAll) state.budgetRequests += 1;
       }
       return statements.map(() => ({ durationMs: 0, changes: state.denyAll ? 0 : 1 }));
     },

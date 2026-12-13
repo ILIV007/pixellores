@@ -121,7 +121,7 @@ describe('P0 — anytime, quiet bypass, the gap by relatedness', () => {
         }),
       ),
     );
-    expect(decision.dueAtMs).toBe(now + 3 * MIN);
+    expect(decision.dueAtMs).toBe(now + 2 * MIN); // prev + gap (ADR-0098)
     expect(decision.window.name).toBe('quiet');
     expect(decision.window.kind).toBe('quiet');
     expect(decision.appliedRules).toContainEqual({
@@ -145,7 +145,7 @@ describe('P0 — anytime, quiet bypass, the gap by relatedness', () => {
         }),
       ),
     );
-    expect(decision.dueAtMs).toBe(now + 30 * MIN);
+    expect(decision.dueAtMs).toBe(now + 29 * MIN); // prev + gap
     expect(decision.appliedRules).toContainEqual({ rule: 'send_gap', gapRule: 'normal_gap' });
   });
 
@@ -157,14 +157,14 @@ describe('P0 — anytime, quiet bypass, the gap by relatedness', () => {
   });
 });
 
-describe('P1 — the 30–90 minute latency with the fixed spacing floor, NOT quiet-gated', () => {
+describe('P1 — the 30–90 minute latency with the fixed spacing floor, owner-window gated (ADR-0098)', () => {
   it('a P1 with no previous send is due at now + jitter inside the latency bounds', () => {
-    const now = tehranAt(2026, 11, 11, 3, 0); // quiet — P1 is NOT gated
+    const now = tehranAt(2026, 11, 11, 10, 0);
     const decision = schedule(
       planPublicationTime(baseInput({ nowMs: now, priorityScore: 80, jitterMs: 40 * MIN })),
     );
     expect(decision.dueAtMs).toBe(now + 40 * MIN);
-    expect(decision.window.kind).toBe('quiet');
+    expect(decision.window.kind).toBe('active');
     expect(decision.appliedRules).toContainEqual({ rule: 'latency_bound', class: 'P1' });
     expect(decision.appliedRules).toContainEqual({ rule: 'send_gap', gapRule: 'no_previous_send' });
   });
@@ -276,11 +276,10 @@ describe('P2 — the dynamic window gate', () => {
     });
   });
 
-  it('in QUIET hours ⇒ deferred to the next active window start 09:30 (exact epoch)', () => {
+  it('in QUIET hours ⇒ deferred to the owner window start 07:00 (exact epoch)', () => {
     const now = tehranAt(2026, 11, 11, 3, 0); // quiet
     const decision = schedule(planPublicationTime(baseInput({ nowMs: now, jitterMs: 0 })));
-    expect(decision.dueAtMs).toBe(tehranAt(2026, 11, 11, 9, 30));
-    expect(decision.window.name).toBe('morning_scan');
+    expect(decision.dueAtMs).toBe(tehranAt(2026, 11, 11, 7, 0));
     expect(decision.appliedRules).toContainEqual({
       rule: 'window_gate',
       result: 'deferred_to_window_start',
@@ -288,11 +287,11 @@ describe('P2 — the dynamic window gate', () => {
     });
   });
 
-  it('in a named GAP (11:45) ⇒ deferred to the midday window start 13:00 (exact epoch)', () => {
+  it('in a twp1 GAP (11:45) ⇒ still inside the ONE owner window (ADR-0098)', () => {
     const now = tehranAt(2026, 11, 11, 11, 45);
     const decision = schedule(planPublicationTime(baseInput({ nowMs: now, jitterMs: 0 })));
-    expect(decision.dueAtMs).toBe(tehranAt(2026, 11, 11, 13, 0));
-    expect(decision.window.name).toBe('midday');
+    expect(decision.dueAtMs).toBe(now);
+    expect(decision.window.name).toBe('gap_morning_midday');
   });
 
   it('late_night_radar IS an active window: a P2 at 23:30 schedules inside it', () => {

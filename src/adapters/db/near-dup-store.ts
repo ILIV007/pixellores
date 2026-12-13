@@ -71,6 +71,29 @@ export async function findStoryEntityIds(
   return rows.map((row) => row.entity_id);
 }
 
+/** ADR-0098: entity ids for many stories in ONE query (was one per
+ * near-dup candidate). Per-story order/cap mirror findStoryEntityIds. */
+export async function findStoryEntityIdsBatch(
+  executor: DbExecutor,
+  storyIds: readonly string[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  const map = new Map<string, string[]>();
+  if (storyIds.length === 0) return map;
+  const placeholders = storyIds.map(() => '?').join(', ');
+  const { rows } = await executor.query<{ story_id: string; entity_id: string }>({
+    sql: `SELECT story_id, entity_id FROM story_entities
+           WHERE story_id IN (${placeholders})
+           ORDER BY story_id ASC, entity_id ASC`,
+    params: [...storyIds],
+  });
+  for (const row of rows) {
+    const list = map.get(row.story_id) ?? [];
+    if (list.length < 50) list.push(row.entity_id);
+    map.set(row.story_id, list);
+  }
+  return map;
+}
+
 export interface StoryMergeRow {
   readonly id: string;
   readonly canonicalStoryId: string;

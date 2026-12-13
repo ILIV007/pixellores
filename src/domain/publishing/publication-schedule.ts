@@ -68,10 +68,15 @@ import {
 import {
   TEHRAN_WINDOWS_POLICY_VERSION,
   classifyTehranWindow,
-  nextActiveWindowStart,
   type TehranWindowKind,
   type TehranWindowName,
 } from './tehran-windows';
+import {
+  PUBLISH_WINDOW_MS,
+  backlogPacingGapMs,
+  currentOrNextPublishWindowStartMs,
+  isInPublishWindow,
+} from './publishing-settings';
 
 export const SCHEDULE_POLICY_VERSION = 'psp1' as const;
 
@@ -153,6 +158,10 @@ export interface PublicationScheduleInputV1 {
    * must not throttle the channel's only layout.
    */
   readonly alternativeLayoutAvailable: boolean;
+  /** ADR-0098: due-waiting rows this tick (backlog pacing; absent = base gap). */
+  readonly waitingCount?: number;
+  /** ADR-0098: source publication instant for the freshness escape. */
+  readonly sourcePublishedAtMs?: number | null;
 }
 
 export type ScheduleWindowSummary = {
@@ -323,7 +332,6 @@ export function planPublicationTime(
   const priority = classifyPriority(input.priorityScore);
   if (!priority.ok) return { ok: false, reason: priority.reason };
   const priorityClass = priority.value.class;
-  const descriptor = priority.value.descriptor;
 
   const appliedRules: ScheduleAppliedRule[] = [];
 
@@ -437,7 +445,13 @@ export function planPublicationTime(
       previousSend: input.previousSend,
     });
     if (!gap.ok) return { ok: false, reason: gap.reason };
-    dueAtMs = input.nowMs + gap.value.gapMs;
+    // ADR-0098: gap runs from the PREVIOUS send, not now — now+gap on
+    // every scan deferred a P0 forever (livelock). Backlog pacing is
+    // P2/P3 only; a verified P0 keeps its base anti-flood gap.
+    dueAtMs =
+      input.previousSend !== null
+        ? Math.max(input.nowMs, input.previousSend.atMs + gap.value.gapMs)
+        : input.nowMs;
     appliedRules.push({ rule: 'send_gap', gapRule: gap.value.rule });
   } else if (priorityClass === 'P1') {
     if (
@@ -471,9 +485,24 @@ export function planPublicationTime(
       previousSend: input.previousSend,
     });
     if (!gap.ok) return { ok: false, reason: gap.reason };
+    // ADR-0098 backlog pacing (no count cap); freshness escape: a source
+    // already >= 36h old (48h gate) keeps the base gap so pacing cannot
+    // push it stale.
+    const nearStale =
+      input.sourcePublishedAtMs != null &&
+      input.nowMs - input.sourcePublishedAtMs >= 36 * 60 * 60 * 1000;
+    const gapMs =
+      input.previousSend !== null && !nearStale
+        ? backlogPacingGapMs({
+            nowMs: input.nowMs,
+            waitingCount: input.waitingCount ?? 0,
+            baseGapMs: gap.value.gapMs,
+            jitterMs: input.jitterMs,
+          })
+        : gap.value.gapMs;
     dueAtMs =
       input.previousSend !== null
-        ? Math.max(input.nowMs, input.previousSend.atMs + gap.value.gapMs)
+        ? Math.max(input.nowMs, input.previousSend.atMs + gapMs)
         : input.nowMs;
     appliedRules.push({ rule: 'send_gap', gapRule: gap.value.rule });
   }
@@ -495,33 +524,44 @@ export function planPublicationTime(
     }
   }
 
-  // --- 6. the window gate LAST (quiet-gated classes only) ---------------
-  const dueWindow = classifyTehranWindow(dueAtMs);
-  if (!dueWindow.ok) return { ok: false, reason: 'invalid_input' };
-  if (descriptor.quietGated && dueWindow.value.kind !== 'active') {
-    const nextWindow = nextActiveWindowStart(dueAtMs);
-    if (!nextWindow.ok) return { ok: false, reason: 'invalid_input' };
-    const deferredFromMs = dueAtMs;
-    dueAtMs = nextWindow.value.atMs;
-    const finalWindow = classifyTehranWindow(dueAtMs);
-    if (!finalWindow.ok) return { ok: false, reason: 'invalid_input' };
-    return {
-      ok: true,
-      outcome: 'schedule',
-      schemaVersion: 1,
-      dueAtMs,
-      window: finalWindow.value,
-      appliedRules: [
-        ...appliedRules,
-        { rule: 'window_gate', result: 'deferred_to_window_start', deferredFromMs },
-      ],
-      policyVersions: POLICY_VERSIONS,
-    };
-  }
-  if (descriptor.quietGated) {
+  // --- 6. the owner window LAST (ADR-0098, supersedes the twp1 gate):
+  // ONE window [07:00, 02:00) Tehran for P1/P2/P3; only a verified P0
+  // (score >= 90, never minted by the auto bridge) is exempt. twp1 stays
+  // as the descriptive classifier in the decision summary only.
+  if (priorityClass !== 'P0') {
+    const firstPostOffsetMs = input.jitterMs % (20 * 60_000);
+    const candidateMs = Math.max(dueAtMs, input.nowMs);
+    if (!isInPublishWindow(candidateMs)) {
+      const deferredFromMs = dueAtMs;
+      dueAtMs = currentOrNextPublishWindowStartMs(candidateMs) + firstPostOffsetMs;
+      const finalWindow = classifyTehranWindow(dueAtMs);
+      if (!finalWindow.ok) return { ok: false, reason: 'invalid_input' };
+      return {
+        ok: true,
+        outcome: 'schedule',
+        schemaVersion: 1,
+        dueAtMs,
+        window: finalWindow.value,
+        appliedRules: [
+          ...appliedRules,
+          { rule: 'window_gate', result: 'deferred_to_window_start', deferredFromMs },
+        ],
+        policyVersions: POLICY_VERSIONS,
+      };
+    }
+    // First post of the window never fires on the 07:00 tick exactly.
+    const windowStartMs = currentOrNextPublishWindowStartMs(candidateMs);
+    if (
+      (input.previousSend === null || input.previousSend.atMs < windowStartMs) &&
+      candidateMs < windowStartMs + firstPostOffsetMs &&
+      windowStartMs + firstPostOffsetMs < windowStartMs + PUBLISH_WINDOW_MS
+    ) {
+      dueAtMs = windowStartMs + firstPostOffsetMs;
+    }
     appliedRules.push({ rule: 'window_gate', result: 'inside_active_window' });
   }
-
+  const dueWindow = classifyTehranWindow(dueAtMs);
+  if (!dueWindow.ok) return { ok: false, reason: 'invalid_input' };
   return {
     ok: true,
     outcome: 'schedule',

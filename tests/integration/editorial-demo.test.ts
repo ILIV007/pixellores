@@ -232,7 +232,7 @@ describe('editorial demo — offline source→draft runner', () => {
     expect(guardRead.kind).toBe('guard_v1');
     const guard = guardRead.kind === 'guard_v1' ? guardRead.report : null;
     const budgetRow = await rawExecutor.first<{ requests: number }>({
-      sql: "SELECT requests FROM budgets WHERE scope = 'ai'",
+      sql: "SELECT requests FROM budgets WHERE scope = 'ai' AND budget_key NOT LIKE '%-neurons'",
     });
     const stats = executor.stats();
 

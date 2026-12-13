@@ -255,7 +255,7 @@ import {
 import {
   findLiveNegativeCacheEntry,
   findRecentStories,
-  findStoryEntityIds,
+  findStoryEntityIdsBatch,
   findStoryMergeBySourceItem,
   markCanonicalStoryUpdated,
   markSourceItemNearDupStatus,
@@ -1168,20 +1168,24 @@ export function createEditorialPrepareDraftHandler(
       const incomingEntityIds = [
         ...new Set(entityMentions.matched.map((mention) => mention.entityId)),
       ].sort();
+      let entityIdsByStory: ReadonlyMap<string, readonly string[]>;
+      try {
+        entityIdsByStory = await findStoryEntityIdsBatch(
+          executor,
+          recent.map((candidate) => candidate.id),
+        );
+      } catch (error) {
+        logger?.warn('editorial.prepare_draft.near_dup_entity_scan_failed', {
+          error: error instanceof Error ? error.message : 'unknown',
+        });
+        return { kind: 'retry', reasonCode: 'job_handler_retryable_error' };
+      }
       let best: { readonly story: RecentStoryRow; readonly score: NearDupScore } | null = null;
       for (const candidate of recent) {
         if (candidate.workingHeadline === null) {
           continue;
         }
-        let candidateEntityIds: readonly string[];
-        try {
-          candidateEntityIds = await findStoryEntityIds(executor, candidate.id);
-        } catch (error) {
-          logger?.warn('editorial.prepare_draft.near_dup_entity_scan_failed', {
-            error: error instanceof Error ? error.message : 'unknown',
-          });
-          return { kind: 'retry', reasonCode: 'job_handler_retryable_error' };
-        }
+        const candidateEntityIds = entityIdsByStory.get(candidate.id) ?? [];
         const score = scoreNearDup({
           incomingTitle: item.title,
           incomingEntityIds,

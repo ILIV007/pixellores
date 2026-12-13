@@ -1,27 +1,14 @@
 /**
- * Deterministic topic / discount filter (ADR-0086 §7, owner orders
- * 2026-11-28 17:56 + 20:05 (h)): discount/deal/off-topic items are
- * rejected with a NAMED reason (`off_topic_discount`) BEFORE any AI
- * work — at intake (`enqueueEditorialPrepareDraft`) and again pre-gate
- * (the auto-gate, before claims counting). PURE: no I/O, no provider
- * calls, deterministic over the input text. The refusal carries the
- * matched pattern KEY (never source text), so it stays log-safe.
+ * Explainable editorial classifier (ADR-0099). One deterministic, pre-AI
+ * decision at drain/DLQ/enqueue/bridge: gaming-first lanes, a bounded
+ * game-adjacent geek-culture lane, or reject. Eligibility depends only on
+ * stored content signals, so boundaries with different metadata agree;
+ * trust/photo/text/coverage/freshness change score, never invent relevance.
+ * RSS has no views/comments and none are inferred.
  *
- * SCOPE (deliberate): deal/commerce language + a small household-product
- * denylist — the observed junk class (the toaster: an Amazon Black
- * Friday discount post). It is NOT a general topic classifier: a
- * non-gaming post with no commerce language is outside its scope and
- * stays the substance gate's / human review's problem.
- *
- * Deliberate NON-matches (false-positive guards):
- * - «sales» is never matched — only the word «sale» (`\bsale\b`):
- *   sales FIGURES («GTA 6 sales hit $3.79B») are legitimate news.
- * - No standalone «black friday» / «cyber monday» pattern: a «Black
- *   Friday sales record» story is legitimate sales-figures news; the
- *   deal words around a sale are the signal, not the event name.
- * - «free» / «رایگان» never matches, and %-off excludes 100: «100%
- *   off» is how FREE games are described — a free-game announcement is
- *   a YES pillar, never filtered.
+ * Free games and sales figures remain news: «free»/100% off and «sales»
+ * never match commerce patterns. Trailer eligibility only sets
+ * `requiresVideo`; provider, substance, fact and media gates still apply.
  */
 
 /** One matchable pattern: a stable key + a test over the text. */
@@ -54,60 +41,177 @@ const TITLE_PATTERNS: readonly TopicPattern[] = [
   {
     key: 'non_gaming_product',
     test: (title) =>
-      /\b(toaster|toaster oven|blender|microwave|vacuum( cleaner)?|air fryer|coffee maker|kettle|hair dryer|dishwasher|washing machine|refrigerator|fridge)\b/i.test(
+      /\b(toaster|toaster oven|blender|microwave|vacuum( cleaner)?|air fryer|coffee maker|kettle|hair dryer|dishwasher|washing machine|refrigerator|fridge|e[- ]?bike|electric bike|electric scooter)\b/i.test(
         title,
       ),
   },
 ];
 
-/**
- * Entertainment-vertical off-topic (ADR-0088 §2 stage 1): TV/film-only
- * stories on a gaming channel. Narrow by construction: a bare
- * season/episode NEVER matches (a game's Season 2 is gaming news —
- * "Dispatch Season 2 announced" stays); only a recap OF a season or
- * episode, a red-carpet premiere, or a box-office figure matches.
- * Tested over title + excerpt + claim texts, like the deal patterns.
- */
-const ENTERTAINMENT_PATTERNS: readonly TopicPattern[] = [
-  {
-    key: 'tv_recap',
-    test: (text) => /\brecap\b/i.test(text) && /\b(season|episode)\b/i.test(text),
-  },
-  { key: 'red_carpet', test: (text) => /red carpet/i.test(text) },
-  { key: 'box_office', test: (text) => /box office/i.test(text) },
-];
-
-export type TopicClassification =
-  | { readonly kind: 'ok' }
-  | { readonly kind: 'off_topic_discount'; readonly matched: string }
-  | { readonly kind: 'off_topic_entertainment'; readonly matched: string };
-
-/**
- * Classify one item/draft by its text. Checks in a FIXED order, so the
- * reported pattern key is deterministic for the same input. The FIRST
- * match wins — one key is enough to name the refusal.
- */
-export function classifyTopicText(input: {
+export type EditorialLane = 'core_gaming' | 'industry' | 'geek_culture' | 'reject';
+export interface EditorialClassification {
+  readonly lane: EditorialLane;
+  readonly score: number;
+  readonly reason: string;
+  readonly hardReject: boolean;
+  readonly commerce: boolean;
+  readonly requiresVideo: boolean;
+}
+export interface EditorialClassifierInput {
   readonly title: string;
   readonly excerpt?: string;
   readonly claimTexts?: readonly string[];
-}): TopicClassification {
+  readonly canonicalUrl?: string | null;
+  readonly categories?: readonly string[];
+  readonly trustTier?: number;
+  readonly hasPhoto?: boolean;
+  readonly coverageSources?: number;
+  readonly publishedAtMs?: number;
+  readonly nowMs?: number;
+}
+
+export function categoriesFromRawJson(rawJson: string | null | undefined): string[] {
+  if (!rawJson || rawJson.length > 16384) return [];
+  try {
+    const c = (JSON.parse(rawJson) as Record<string, unknown>)['categories'];
+    return Array.isArray(c) ? c.filter((x): x is string => typeof x === 'string').slice(0, 12) : [];
+  } catch {
+    return [];
+  }
+}
+
+const GAMING =
+  /\b(games?|gaming|gameplay|dlc|patch|expansion|ps[45]|playstation|xbox|nintendo|switch|steam|players?|rpg|arpg|fps|mmo|esports?|console|developer|cd projekt|rockstar|capcom|ubisoft|sucker punch|naughty dog|fromsoftware|bethesda|sega|square enix|bandai namco)\b|بازی|گیم/i;
+const ADAPTATION =
+  /\b(sonic|mario|fallout|the last of us|witcher|halo|mortal kombat|street fighter|tomb raider|resident evil|pokemon|pokémon|zelda|minecraft|five nights at freddy'?s|arcane|cyberpunk|god of war|ghost of tsushima|assassin'?s creed|uncharted|borderlands|detective pikachu|dungeons (?:&|and) dragons)\b/i;
+const GEEK =
+  /\b(marvel|avengers|spider-man|x-men|dc|batman|superman|star wars|dune|godzilla|king kong|harry potter|lord of the rings|invincible|dragon ball|one piece|naruto|jujutsu kaisen|attack on titan|demon slayer|chainsaw man|evangelion|gundam|transformers|alien|predator|terminator|the matrix|percy jackson)\b/i;
+const SCREEN =
+  /\b(movie|film|tv series|television series|limited series|animated series|screenplay|cinema|box office|netflix|prime video|hulu|hbo|peacock|anime)\b|disney\+|paramount\+|apple tv\+|فیلم|سریال|انیمه/i;
+const MAJOR_EVENT =
+  /\b(trailer|teaser|reveals?|revealed|first look|release date|premieres?|announced|confirmed|renewed|cancelled|canceled|record|casting|cast as|will play|direct(?:s|or)?)\b|تریلر|تیزر|معرفی شد/i;
+
+export function classifyEditorial(input: EditorialClassifierInput): EditorialClassification {
+  const url = (() => {
+    try {
+      return new URL(input.canonicalUrl ?? '');
+    } catch {
+      return null;
+    }
+  })();
+  const slug = (url ? decodeURIComponent(url.pathname) : '').replace(/[-_/]+/g, ' ');
+  const cats = (input.categories ?? []).map((c) => c.toLowerCase().trim());
   const title = input.title;
-  for (const pattern of TITLE_PATTERNS) {
-    if (pattern.test(title)) {
-      return { kind: 'off_topic_discount', matched: pattern.key };
-    }
-  }
+  const subject = `${title}\n${slug}\n${cats.join(' ')}`;
+  const lead = `${subject}\n${(input.excerpt ?? '').slice(0, 900)}`;
   const joined = [title, input.excerpt ?? '', ...(input.claimTexts ?? [])].join('\n');
-  for (const pattern of DEAL_PATTERNS) {
-    if (pattern.test(joined)) {
-      return { kind: 'off_topic_discount', matched: pattern.key };
-    }
+  const requiresVideo = /\b(trailer|teaser)\b|تریلر|تیزر/i.test(subject);
+  const reject = (
+    reason: string,
+    commerce = false,
+    hardReject = true,
+  ): EditorialClassification => ({
+    lane: 'reject',
+    score: 0,
+    reason,
+    hardReject,
+    commerce,
+    requiresVideo,
+  });
+
+  // Hard policy rejects first, in deterministic order.
+  if (cats.some((c) => /^(deals?|commerce|shopping|discounts?|affiliate)$/.test(c)))
+    return reject('category_deal', true);
+  for (const pattern of [...TITLE_PATTERNS, ...DEAL_PATTERNS])
+    if (slug && pattern.test(slug)) return reject(`url_${pattern.key}`, true);
+  for (const pattern of TITLE_PATTERNS) if (pattern.test(title)) return reject(pattern.key, true);
+  for (const pattern of DEAL_PATTERNS) if (pattern.test(joined)) return reject(pattern.key, true);
+  if (
+    /\b(gift guide|shopping guide|where to buy|best .{0,40}\bto buy|buying guide|pre[- ]?order guide|merchandise|collectibles? to buy)\b/i.test(
+      subject,
+    )
+  )
+    return reject('shopping_guide', true);
+  if (
+    /\b(walkthrough|how to (?:beat|unlock|get|find|complete)|tips and tricks|all .{0,30}locations|strategy guide)\b/i.test(
+      subject,
+    ) ||
+    /\bguide\b/i.test(title)
+  )
+    return reject('guide_walkthrough');
+  if (
+    /\b(free download|download (?:the )?(?:cracked|full) game|torrent|fitgirl|dodi repacks?|pirated copy)\b/i.test(
+      lead,
+    )
+  )
+    return reject('piracy_download');
+  if (/\b(nsfw|pornographic|explicit sex|nude leak)\b/i.test(lead)) return reject('nsfw');
+  if (/\b(unverified leak|personal data leak|doxx(?:ed|ing)?|home address leak)\b/i.test(lead))
+    return reject('unsafe_leak');
+  if (/\b(red carpet|celebrity gossip|breakup|divorce|death threats?|gate crasher)\b/i.test(lead))
+    return reject('celebrity_gossip');
+
+  const screenCategory = cats.some((c) =>
+    /^(movies?|tv|television|film|entertainment|anime)$/.test(c),
+  );
+  const gaming =
+    GAMING.test(`${title}\n${slug}`) ||
+    (!screenCategory && cats.some((c) => /game|gaming|esports/.test(c)));
+  const adaptation = ADAPTATION.test(lead);
+  const geekFranchise = adaptation || GEEK.test(lead);
+  const screen =
+    SCREEN.test(lead) ||
+    screenCategory ||
+    (/\bseason \d+\b/i.test(lead) && /\b(premiere|episodes?|finale|first look)\b/i.test(lead)) ||
+    (geekFranchise && MAJOR_EVENT.test(lead) && !gaming);
+  const routineScreen =
+    /\b(recap|ending explained|where to watch|episode guide|review)\b/i.test(subject) ||
+    (/\bbox office\b/i.test(lead) && !/\b(record|biggest|highest|billion)\b/i.test(lead));
+
+  const signalScore =
+    ((input.trustTier ?? 0) >= 90 ? 10 : (input.trustTier ?? 0) >= 75 ? 5 : 0) +
+    (input.hasPhoto ? 5 : 0) +
+    (joined.length >= 800 ? 5 : joined.length >= 200 ? 3 : 0) +
+    Math.min(15, Math.max(0, input.coverageSources ?? 0) * 5) +
+    (input.nowMs !== undefined && input.publishedAtMs !== undefined
+      ? input.nowMs - input.publishedAtMs <= 12 * 3600_000
+        ? 5
+        : input.nowMs - input.publishedAtMs <= 24 * 3600_000
+          ? 3
+          : 0
+      : 0);
+  const done = (lane: EditorialLane, base: number, reason: string): EditorialClassification => ({
+    lane,
+    score: Math.min(100, base + signalScore),
+    reason,
+    hardReject: false,
+    commerce: false,
+    requiresVideo,
+  });
+
+  if (screen && !gaming) {
+    if (routineScreen) return reject('routine_screen', false, false);
+    if (!geekFranchise || !MAJOR_EVENT.test(lead))
+      return reject('low_interest_screen', false, false);
+    if (joined.length < 100) return reject('thin_geek_item', false, false);
+    return done(
+      'geek_culture',
+      35 + (adaptation ? 25 : 20) + (requiresVideo ? 20 : 15),
+      adaptation ? 'game_adaptation_major_event' : 'major_geek_event',
+    );
   }
-  for (const pattern of ENTERTAINMENT_PATTERNS) {
-    if (pattern.test(joined)) {
-      return { kind: 'off_topic_entertainment', matched: pattern.key };
-    }
-  }
-  return { kind: 'ok' };
+  if (/\b(novel|book|memoir)\b/i.test(subject) && !gaming) return reject('book', false, false);
+  if (
+    /\b(layoffs?|acquisition|acquires?|earnings|revenue|sales (?:hit|record|figures|reached)|studio (?:closure|closes|shut)|shareholder|gamestop|nvidia|industry)\b/i.test(
+      lead,
+    )
+  )
+    return done('industry', 62, 'games_industry');
+  // Ingested providers are gaming sources: no screen/reject signal means
+  // core, including game reviews, free games and trailers. Substance and
+  // Exa, not this classifier, decide whether a thin core item can publish.
+  return done(
+    'core_gaming',
+    gaming ? 75 : 68,
+    gaming ? 'explicit_gaming' : 'gaming_provider_default',
+  );
 }

@@ -23,7 +23,7 @@
  * selects the field; it never fetches anything.
  */
 import { scanXmlDocument } from './safe-xml';
-import { isHttpImageUrl } from '../../domain/media/image-url';
+import { dedupeImageUrls, isHttpImageUrl } from '../../domain/media/image-url';
 
 /** Hard item bound per feed document (ADR-0039 §1). Newer-first order
  * means the cap retains the freshest items; excess entries are ignored
@@ -48,6 +48,7 @@ export interface ParsedFeedItem {
    * connector's article fetch; absent when the item carries at most
    * one image. `imageUrl` is always the first entry. */
   readonly imageUrls?: readonly string[];
+  readonly categories?: readonly string[];
 }
 
 export interface ParsedFeed {
@@ -66,12 +67,13 @@ interface ItemDraft {
   guid: string | null;
   guidIsPermalink: boolean;
   title: string | null;
-  bodyText: string | null;
+  shortText: string | null;
+  longText: string | null;
   author: string | null;
   publishedRaw: string | null;
-  imageUrl: string | null;
-  /** First https `<img src>` inside the body HTML (ADR-0079 fallback). */
-  encodedImageUrl: string | null;
+  mediaImages: string[];
+  bodyImages: string[];
+  categories: string[];
 }
 
 function freshDraft(): ItemDraft {
@@ -81,11 +83,13 @@ function freshDraft(): ItemDraft {
     guid: null,
     guidIsPermalink: false,
     title: null,
-    bodyText: null,
+    shortText: null,
+    longText: null,
     author: null,
     publishedRaw: null,
-    imageUrl: null,
-    encodedImageUrl: null,
+    mediaImages: [],
+    bodyImages: [],
+    categories: [],
   };
 }
 
@@ -100,33 +104,19 @@ const RSS_MEDIA_FIELDS = new Set(['enclosure', 'content', 'thumbnail']);
 /** First `<img src="...">` in body HTML (ADR-0079 fallback). */
 const ENCODED_IMG_SRC = /<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 
-/** Record the first valid image URL (document order wins). */
 function takeImageUrl(draft: ItemDraft, url: string | null): void {
-  if (draft.imageUrl === null && url !== null && isHttpImageUrl(url)) {
-    draft.imageUrl = url;
-  }
+  if (url !== null && isHttpImageUrl(url)) draft.mediaImages.push(url);
 }
 
-/** Record the first valid `<img src>` inside the body HTML. */
+/** Record body <img> URLs (bounded candidates; deduped at finish). */
 function takeEncodedImageUrl(draft: ItemDraft, bodyHtml: string): void {
-  if (draft.encodedImageUrl !== null) {
-    return;
-  }
-  // The FIRST https <img> wins — an http:// or over-long src is not an
-  // image URL (same validation as the media fields), so the scan moves
-  // on to the next <img>; bounded at 10 candidates per body.
   const global = new RegExp(ENCODED_IMG_SRC.source, 'gi');
   let attempts = 0;
   for (const match of bodyHtml.matchAll(global)) {
-    if (attempts >= 10) {
-      return;
-    }
+    if (attempts >= 20) return;
     attempts += 1;
-    const url = match[1] ?? match[2] ?? null;
-    if (url !== null && isHttpImageUrl(url)) {
-      draft.encodedImageUrl = url;
-      return;
-    }
+    const url = (match[1] ?? match[2] ?? '').replaceAll('&amp;', '&');
+    if (isHttpImageUrl(url)) draft.bodyImages.push(url);
   }
 }
 
@@ -141,6 +131,9 @@ const RSS_FIELDS = new Set([
   'encoded', // content:encoded
   'creator', // dc:creator
   'author',
+  'category',
+  'imageurl',
+  'imageUrl',
 ]);
 
 /** Atom leaf fields captured by local name. */
@@ -153,6 +146,7 @@ const ATOM_FIELDS = new Set([
   'summary',
   'content',
   'name',
+  'category',
 ]);
 
 /**
@@ -263,16 +257,23 @@ export function parseFeedDocument(xml: string): FeedParseResult {
       case 'description':
       case 'encoded':
       case 'summary':
-      case 'content':
-        // ADR-0079: the first <img> inside the encoded/content body is
-        // the image fallback — collected, not applied, so a media field
-        // later in the item still wins (see finishItem).
-        if (cap.field === 'encoded' || cap.field === 'content') {
-          takeEncodedImageUrl(draft, text);
+      case 'content': {
+        takeEncodedImageUrl(draft, text);
+        const long = cap.field === 'encoded' || cap.field === 'content';
+        if (text !== '' && (long ? draft.longText === null : draft.shortText === null)) {
+          if (long) draft.longText = text;
+          else draft.shortText = text;
         }
-        if (draft.bodyText === null && text !== '') {
-          draft.bodyText = text;
-        }
+        break;
+      }
+      case 'category': {
+        const c = text || attrs['term'] || attrs['label'] || '';
+        if (c && draft.categories.length < 12) draft.categories.push(c.slice(0, 80));
+        break;
+      }
+      case 'imageurl':
+      case 'imageUrl':
+        takeImageUrl(draft, text || null);
         break;
       case 'author':
       case 'creator': // dc:creator
@@ -311,6 +312,9 @@ export function parseFeedDocument(xml: string): FeedParseResult {
                 draft.links.push({ rel, href });
               }
             }
+          } else if (event.name === 'category') {
+            const c = event.attributes['term'] ?? event.attributes['label'] ?? '';
+            if (c && draft.categories.length < 12) draft.categories.push(c.slice(0, 80));
           } else if (kind === 'rss' && RSS_MEDIA_FIELDS.has(event.name)) {
             takeImageUrl(draft, event.attributes['url'] ?? null);
           }
@@ -408,16 +412,23 @@ function finishItem(draft: ItemDraft): ParsedFeedItem {
     draft.guidIsPermalink && draft.guid !== null && /^https:\/\//i.test(draft.guid)
       ? draft.guid
       : null;
+  const images = dedupeImageUrls([...draft.mediaImages, ...draft.bodyImages], 4);
+  // Phase 68: full encoded/content body wins when materially longer.
+  const bodyText =
+    draft.longText !== null &&
+    (draft.shortText === null || draft.longText.length > draft.shortText.length + 80)
+      ? draft.longText
+      : (draft.shortText ?? draft.longText);
   return {
     id: draft.id ?? draft.guid,
     link,
     guidPermalink,
     title: draft.title,
-    bodyText: draft.bodyText,
+    bodyText,
     author: draft.author,
     publishedRaw: draft.publishedRaw,
-    // ADR-0079: the encoded-body <img> fills the gap only when no
-    // enclosure/media image was selected (strict priority).
-    imageUrl: draft.imageUrl ?? draft.encodedImageUrl,
+    imageUrl: images[0] ?? null,
+    ...(images.length > 1 ? { imageUrls: images } : {}),
+    ...(draft.categories.length ? { categories: [...new Set(draft.categories)] } : {}),
   };
 }
