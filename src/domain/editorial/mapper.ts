@@ -501,8 +501,10 @@ export const DRAFT_VERSION = EDITORIAL_DRAFT_VERSION;
  * ADR-0070 — the Gemini rewrite block carried additively in
  * `document_json`. `status: 'rewritten'` is the bridge's proof the Soul
  * voice is Gemini's; `'failed'` excludes the draft from auto-publish
- * until a human reviews it; `'pending'` (implementation addition: the
- * ADR names only rewritten/failed) records a failed invocation that has
+ * (Phase 77: a recoverable reason earns spaced recovery invocations,
+ * a terminal one waits for a human); `'pending'` (implementation
+ * addition: the ADR names only rewritten/failed) records a failed
+ * invocation that has
  * NOT yet exhausted the 2-attempt budget, so the spent count survives
  * across job generations. Absent = never rewritten (raw v3 shape). The
  * bridge defers ANY status other than `'rewritten'`.
@@ -511,11 +513,12 @@ export interface EditorialDraftRewriteBlock {
   readonly status: 'rewritten' | 'failed' | 'pending';
   /** Provider that authored the final text ('gemini' — never Workers AI). */
   readonly model: string;
-  /** Rewrite prompt version (pixel-news-rewrite-v5, Phase 66). */
+  /** Rewrite prompt version (pixel-news-rewrite-v6, Phase 77). */
   readonly promptVersion: string;
   /** Soul version the rewrite prompt encodes (v1). */
   readonly soulVersion: string;
-  /** Rewrite invocations spent on this draft (max 2 — ADR-0070 §5). */
+  /** Rewrite invocations spent (2 initial — ADR-0070 §5; 5 total with
+   * Phase 77 recoveries). */
   readonly attempts: number;
   /** Epoch ms of the successful rewrite (rewritten only). */
   readonly rewrittenAtMs?: number;
@@ -700,6 +703,25 @@ export function parseDraftDocumentForRewrite(documentJson: string): RewriteDraft
  * returned as-is and the callers treat non-'rewritten' as un-rewritten.
  */
 export function readRewriteStatus(documentJson: string): string | null {
+  return readRewriteBlock(documentJson)?.status ?? null;
+}
+
+/** The leniently-read rewrite fields the Phase 77 recovery decision
+ * needs; a field of the wrong type reads as absent (fail-closed in
+ * `isRewriteRecoveryDue`, never a guessed value). */
+export interface StoredRewriteBlockRead {
+  readonly status: string;
+  readonly attempts?: number;
+  readonly reason?: string;
+  readonly failedAtMs?: number;
+  readonly manual?: boolean;
+}
+
+/** Phase 77 — `readRewriteStatus` widened to the whole failure shape
+ * (attempts / reason / failedAtMs / manual), same lenient contract:
+ * null when the document is unparsable or carries no rewrite block
+ * with a string status. */
+export function readRewriteBlock(documentJson: string): StoredRewriteBlockRead | null {
   try {
     const parsed: unknown = JSON.parse(documentJson);
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -712,8 +734,17 @@ export function readRewriteStatus(documentJson: string): string | null {
     if (rewrite === null || typeof rewrite !== 'object' || Array.isArray(rewrite)) {
       return null;
     }
-    const status = (rewrite as Record<string, unknown>)['status'];
-    return typeof status === 'string' ? status : null;
+    const block = rewrite as Record<string, unknown>;
+    if (typeof block['status'] !== 'string') {
+      return null;
+    }
+    return {
+      status: block['status'],
+      ...(typeof block['attempts'] === 'number' ? { attempts: block['attempts'] } : {}),
+      ...(typeof block['reason'] === 'string' ? { reason: block['reason'] } : {}),
+      ...(typeof block['failedAtMs'] === 'number' ? { failedAtMs: block['failedAtMs'] } : {}),
+      ...(typeof block['manual'] === 'boolean' ? { manual: block['manual'] } : {}),
+    };
   } catch {
     // An unparsable document can never prove a rewrite landed — defer
     // it (the gate below would refuse it anyway); never crash the pass.

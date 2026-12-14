@@ -9,11 +9,12 @@
  *   - flag OFF ⇒ 'rewritten' (the gate is inert — today's behavior,
  *     the flag is the kill-switch);
  *   - draft rewrite.status = 'rewritten' ⇒ 'rewritten' (enqueue);
- *   - 'failed' ⇒ 'rewrite_failed' (never enqueue a failed draft —
- *     a human must review it first);
- *   - anything else (absent / 'pending' / unparsable) ⇒ the rewrite
- *     job is enqueued (idempotent per draft — a second Approve tap
- *     resolves the SAME job row) and the outcome is
+ *   - 'failed' terminally / not yet due a recovery / cap-spent ⇒
+ *     'rewrite_failed' (never publish a failed draft);
+ *   - anything else (absent / 'pending' / unparsable, or a Phase 77
+ *     due recoverable failure) ⇒ the rewrite job is ensured through
+ *     the shared seam (idempotent per draft, or per recovery round —
+ *     a second Approve tap resolves the SAME job row) and the outcome is
  *     'rewrite_pending': NO publication is enqueued this tap. The
  *     human-approval sweeper (`human-approval-sweep`, run by the
  *     bridge tick) enqueues the publication once the rewrite lands.
@@ -24,9 +25,8 @@
  */
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import { findDraftById } from '../../adapters/db/editorial-store';
-import { readRewriteStatus } from '../../domain/editorial/mapper';
 import type { Logger } from '../../observability/logger';
-import { enqueueRewriteDraftForDraft } from './enqueue-rewrite-draft';
+import { ensureRewriteJobForDocument } from './enqueue-rewrite-draft';
 
 export type HumanApprovalSoulGateResult =
   | { readonly kind: 'rewritten' }
@@ -51,27 +51,21 @@ export async function ensureSoulRewriteForHumanApproval(input: {
     // owns this; fail closed here.
     return { kind: 'enqueue_failed' };
   }
-  const status = readRewriteStatus(draft.document_json);
-  if (status === 'failed') {
+  const seam = await ensureRewriteJobForDocument({
+    executor: input.executor,
+    draftId: input.draftId,
+    documentJson: draft.document_json,
+    nowMs: input.nowMs,
+    logger: input.logger,
+  });
+  if (seam === 'rewritten') {
+    return { kind: 'rewritten' };
+  }
+  if (seam === 'failed') {
     input.logger?.warn('publishing.human_approval.rewrite_failed', { draftId: input.draftId });
     return { kind: 'rewrite_failed' };
   }
-  if (status === 'rewritten') {
-    return { kind: 'rewritten' };
-  }
-  let enqueued = false;
-  try {
-    const outcome = await enqueueRewriteDraftForDraft({
-      executor: input.executor,
-      draftId: input.draftId,
-      nowMs: input.nowMs,
-      logger: input.logger,
-    });
-    enqueued = outcome.kind !== 'rejected';
-  } catch {
-    enqueued = false;
-  }
-  if (!enqueued) {
+  if (seam === 'rejected') {
     input.logger?.warn('publishing.human_approval.rewrite_enqueue_failed', {
       draftId: input.draftId,
     });

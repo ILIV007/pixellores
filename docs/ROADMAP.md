@@ -2295,3 +2295,16 @@ design; see the Phase 1B section above.)_
       prompt v7 headline payoff; shared verbatim+related quote
       validator; Nintendo Life /feeds/news; 8B normalization + one
       cheap repair before the 70B. No migration, no gate weakening.
+
+## Phase 77 — rewrite recovery + completeness (ADR-0108, app 1.73.0)
+
+- [x] Recoverable Gemini rewrite failures (deadline_exceeded /
+      provider_unavailable / circuit_open / budget_store_error) no
+      longer terminal after 2: shared isRewriteRecoveryDue, cap 5
+      total, backoff 30m/1h/2h from failedAtMs, new job per round;
+      safety/auth/input/manual terminal; never raw publish. Draft
+      prompt v8 concrete-fact checklist (4–7 claims, related-list
+      exclusion); rewrite prompt v6 mandatory claims, no inferred
+      requirements/filler; exact digit-token guard both directions,
+      Persian digits folded. Supply diagnosed thin, no supply code
+      change. No migration, no gate weakening.

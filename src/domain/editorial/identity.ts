@@ -178,18 +178,27 @@ export async function aiRunIdForRewriteAttempt(
 
 /**
  * ADR-0070 — deterministic idempotency key for ONE draft's rewrite job:
- * one draft has at most ONE rewrite job — re-enqueueing the same draft
- * resolves the SAME job row (`jobs.idempotency_key` UNIQUE), never a
- * second rewrite pipeline for the same draft.
+ * re-enqueueing the same draft resolves the SAME job row
+ * (`jobs.idempotency_key` UNIQUE), never a second rewrite pipeline for
+ * the same draft. Phase 77: `recoveryAttempts` (the invocations
+ * already spent when a recoverable failure came due) seeds a NEW job
+ * per recovery round — without it the recovery would resolve the
+ * initial job, which SUCCEEDED when it marked the draft failed, and
+ * nothing would ever run again. The round is derived from stored
+ * state, so every seam that notices the same due failure derives the
+ * same job (idempotent per round), and the next round exists only
+ * after the handler durably spends another invocation.
  */
 export async function editorialRewriteDraftIdempotencyKey(
   draftId: string,
   manualRequestId?: string,
+  recoveryAttempts?: number,
 ): Promise<string> {
   return formatIdempotencyKey('editorial.rewrite_draft', [
     EDITORIAL_IDENTITY_VERSION,
     draftId,
     ...(manualRequestId === undefined ? [] : ['manual', manualRequestId]),
+    ...(recoveryAttempts === undefined ? [] : ['recovery', String(recoveryAttempts)]),
   ]);
 }
 
@@ -198,15 +207,20 @@ export async function editorialRewriteDraftIdempotencyKey(
  * (derived from the draft id, never from randomness or wall-clock time,
  * so the prepare-draft handler can create the job row without an id
  * generator — the engine's dispatch scan picks the pending row up).
+ * Phase 77: seeded with the recovery round exactly like the
+ * idempotency key above, so a recovery is a new row, not a PK clash
+ * with the succeeded initial job.
  */
 export async function rewriteJobIdForDraft(
   draftId: string,
   manualRequestId?: string,
+  recoveryAttempts?: number,
 ): Promise<string> {
   return prefixedId('edrw', [
     'rewrite_job',
     draftId,
     ...(manualRequestId === undefined ? [] : ['manual', manualRequestId]),
+    ...(recoveryAttempts === undefined ? [] : ['recovery', String(recoveryAttempts)]),
   ]);
 }
 

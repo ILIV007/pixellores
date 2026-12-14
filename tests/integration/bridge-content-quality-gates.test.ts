@@ -430,14 +430,20 @@ describe('bridge rewrite seam — Gemini only after the gate (ADR-0086 §4, owne
     expect(await countRewriteJobs()).toBe(0);
   });
 
-  it('a failed-rewrite draft is never bridged (failedRewrite 1): it waits for a human, no rewrite re-enqueue', async () => {
+  it('a terminally failed-rewrite draft is never bridged (failedRewrite 1): it waits for a human, no recovery (Phase 77 recoverable shapes live in rewrite-draft.test.ts)', async () => {
     await seedReadyDraft({
       storyId: 's-rw-failed',
       draftId: 'd_rw_failed',
       itemId: 'item-rw-failed',
       articleUrl: 'https://www.videogameschronicle.com/news/rw-failed/',
       publishedAtMs: NOW - 3_600_000,
-      rewrite: { ...REWRITTEN_BLOCK, status: 'failed', reason: 'provider_unavailable' },
+      rewrite: {
+        ...REWRITTEN_BLOCK,
+        status: 'failed',
+        reason: 'provider_safety_refusal',
+        attempts: 2,
+        failedAtMs: NOW - 24 * 3_600_000,
+      },
     });
     const bridged = await bridgeWithRewrite();
     expect(bridged.kind).toBe('bridged');

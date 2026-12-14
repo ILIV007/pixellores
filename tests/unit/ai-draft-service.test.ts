@@ -225,7 +225,7 @@ describe('AI draft service — ladder, budget, and outcomes', () => {
       expect(outcome.usage[0]).toMatchObject({
         provider: 'workers-ai',
         modelId: '@cf/meta/llama-3.1-8b-instruct-fast',
-        promptVersion: 'pixel-news-draft-v7',
+        promptVersion: 'pixel-news-draft-v8',
         inputTokens: 120,
         outputTokens: 64,
       });

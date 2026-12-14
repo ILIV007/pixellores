@@ -16,16 +16,23 @@
  * - draft not pre-publish (`ready` / `approved` / `auto_approved`,
  *   ADR-0094 — a human-approved draft awaiting its rewrite, or an
  *   auto-approved draft bridged while the flag was off) / already
- *   rewritten / already failed → SUCCESS (nothing to do): the draft
- *   left the rewriteable state, or the work is already done — never a
- *   second rewrite, never an automatic retry of a failed rewrite.
+ *   rewritten / failed-but-not-due → SUCCESS (nothing to do): the
+ *   draft left the rewriteable state, or the work is already done —
+ *   never a second rewrite. Phase 77: a `failed` draft whose reason
+ *   is recoverable, whose backoff elapsed and whose total cap is not
+ *   spent (`isRewriteRecoveryDue`, re-checked HERE so a stale or
+ *   hand-planted job can never bypass it) runs ONE recovery
+ *   invocation instead; safety/auth/input/unknown reasons, a manual
+ *   failure and an exhausted cap stay terminal.
  * - the rewrite flag OFF at execution time → SUCCESS with zero work:
  *   the flag is the kill-switch; a draft that is not rewritten stays
  *   raw and bridgeable while the flag is off. (Recorded decision:
  *   the ADR does not specify this case. The job completes rather than
- *   burning bounded engine retries waiting for a flag flip; a missed
- *   rewrite is re-enqueued by the next bridge pass that finds the
- *   draft gate-eligible — see ADR-0086 §4 and docs/OPEN_DECISIONS.md.)
+ *   burning bounded engine retries waiting for a flag flip. Honest
+ *   limit: the seams only enqueue while the flag is on, but a flip
+ *   between enqueue and execution still spends that deterministic
+ *   job — the kill-switch is deliberate, and a panel re-rewrite is
+ *   the way back for such a draft.)
  * - provider SAFETY REFUSAL → the document is marked
  *   `rewrite.status = 'failed'` (reason `provider_safety_refusal`)
  *   and the job SUCCEEDS: terminal, no model hopping, and the bridge
@@ -36,14 +43,23 @@
  *   does not move. The engine's deferral primitive owns the schedule —
  *   never a retry every 5 minutes against a dead budget.
  * - any other failed invocation (transient / invalid output / guard
- *   refusal / deadline / circuit / auth) → the spent count IS persisted
- *   (fenced `pending` block, or `failed` once the 2-attempt budget is
- *   spent) and the job RETRIES with the engine's bounded retry, so the
- *   next generation runs rewrite attempt #2. After the 2nd failure the
- *   document is marked `rewrite.status = 'failed'` and the job
- *   SUCCEEDS — the draft is excluded from auto-publish until a human
- *   reviews it. The rewrite NEVER falls back to Workers AI for the
- *   final text; if Gemini is unavailable the draft simply waits.
+ *   refusal / deadline / budget-store) → the spent count IS persisted
+ *   (fenced `pending` block, or `failed` once the initial 2-attempt
+ *   budget is spent) and a `pending` job RETRIES with the engine's
+ *   bounded retry, so the next generation runs rewrite attempt #2.
+ *   From the 2nd failure on the document is marked
+ *   `rewrite.status = 'failed'` with a fresh `failedAtMs` and the job
+ *   SUCCEEDS — Phase 77 recovery, not an in-job loop, owns what
+ *   happens next: the seams re-enqueue a new round-seeded job only
+ *   after the backoff, up to 5 invocations total, and the draft is
+ *   never published raw meanwhile. `provider_auth_failed` marks
+ *   `failed` immediately (terminal: a bad key cannot heal by retry).
+ *   An open circuit / budget-store hiccup with zero provider
+ *   involvement RETRIES the same job after a cooldown without
+ *   consuming an invocation — succeeding it would orphan the draft
+ *   behind a deterministic job id. The rewrite NEVER falls back to
+ *   Workers AI for the final text; if Gemini is unavailable the
+ *   draft simply waits.
  * - a lost ownership fence / a document changed underneath → the
  *   fenced commit writes ZERO rows; RECOVERABLE retry (the next
  *   generation re-reads the CURRENT document honestly).
@@ -69,7 +85,8 @@ import {
   type EditorialCommitInput,
 } from '../../adapters/db/editorial-store';
 import type { AiRewriteOutcome, AiRewriteService } from '../ai/rewrite-service';
-import { AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT } from '../../domain/ai/policy';
+import { AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT, isRewriteRecoveryDue } from '../../domain/ai/policy';
+import { AI_CIRCUIT_BREAKER_COOLDOWN_MS } from '../ai/ai-circuit-breaker';
 import { AI_REWRITE_PROMPT_VERSION, AI_REWRITE_SOUL_VERSION } from '../../domain/ai/rewrite-prompt';
 import {
   applyRewriteToDocument,
@@ -270,11 +287,13 @@ export function createEditorialRewriteDraftHandler(
     }
 
     // ---- 4. Idempotency / terminal states: already rewritten (a retry
-    // after a successful commit) or already failed (never retried
-    // automatically) complete with zero work.
+    // after a successful commit) or failed-but-not-due (Phase 77:
+    // terminal reason, backoff still running, or total cap spent)
+    // complete with zero work. A DUE recoverable failure falls
+    // through and runs exactly one recovery invocation below.
     // ADR-0104: an explicit panel re-rewrite is READY-only (an approved
     // draft may race its send) and may replace a rewritten/failed result,
-    // always from the preserved raw text. Automatic jobs are unchanged.
+    // always from the preserved raw text; a manual failure never recovers automatically.
     const manual = payload.manual;
     if (manual !== undefined && draft.status !== 'ready') return { kind: 'success' };
     const attemptsSpent =
@@ -295,7 +314,11 @@ export function createEditorialRewriteDraftHandler(
       logger?.info('editorial.rewrite_draft.already_rewritten');
       return { kind: 'success' };
     }
-    if (manual === undefined && parsed.alreadyFailed) {
+    const recovery =
+      manual === undefined &&
+      parsed.alreadyFailed &&
+      isRewriteRecoveryDue(parsed.document.rewrite, nowMs());
+    if (manual === undefined && parsed.alreadyFailed && !recovery) {
       logger?.info('editorial.rewrite_draft.already_failed');
       return { kind: 'success' };
     }
@@ -311,10 +334,12 @@ export function createEditorialRewriteDraftHandler(
     }
 
     // ---- 6. Defensive correction: the spent count already hit the
-    // budget without a failed marking (a crash between invocations, or
-    // a hand-written block). Mark it failed — no provider call, no
-    // fabricated run — and complete.
-    if (attemptsSpent >= AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT) {
+    // initial budget without a failed marking (a crash between
+    // invocations, or a hand-written block). Mark it failed — no
+    // provider call, no fabricated run — and complete. A due recovery
+    // is exempt: its spent count is past the initial budget by design
+    // and already bounded by the total cap in `isRewriteRecoveryDue`.
+    if (!recovery && attemptsSpent >= AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT) {
       const corrected = markRewriteFailedOnDocument(parsed.document, {
         reason: 'rewrite_attempts_exhausted',
         promptVersion: AI_REWRITE_PROMPT_VERSION,
@@ -369,11 +394,29 @@ export function createEditorialRewriteDraftHandler(
     // rejections inside the service): no ai_runs row, no document
     // write. Flag-gate deferrals complete quietly (the flag flipped
     // mid-flight); an oversized input is terminal (the identical
-    // input would deterministically repeat).
+    // input would deterministically repeat). Phase 77: an open
+    // circuit or a budget-store hiccup RETRIES this same job after a
+    // cooldown, consuming no invocation — the old quiet success
+    // orphaned the draft, because its deterministic job id (initial
+    // or recovery round) then resolved a succeeded row forever.
     if (observed === null) {
       if (outcome.kind === 'deferred' && outcome.reason === 'input_invalid') {
         logger?.warn('editorial.rewrite_draft.input_invalid');
         return { kind: 'permanent', reasonCode: 'editorial_rewrite_document_invalid' };
+      }
+      if (
+        outcome.kind === 'deferred' &&
+        (outcome.reason === 'circuit_open' || outcome.reason === 'budget_store_error')
+      ) {
+        logger?.info('editorial.rewrite_draft.provider_deferred', {
+          draftId: draft.id,
+          reason: outcome.reason,
+        });
+        return {
+          kind: 'retry',
+          reasonCode: 'job_handler_retryable_error',
+          retryAfterMs: outcome.reason === 'circuit_open' ? AI_CIRCUIT_BREAKER_COOLDOWN_MS : 60_000,
+        };
       }
       logger?.info('editorial.rewrite_draft.skipped_flag_off');
       return { kind: 'success' };
@@ -478,14 +521,19 @@ export function createEditorialRewriteDraftHandler(
       };
     }
 
-    // ---- 8d. Any other failed invocation: persist the spent count
-    // (pending — or failed once the 2-attempt budget is spent) and
-    // retry with the engine's bounded retry, so the next generation
-    // runs rewrite attempt #2. A spent budget completes the job: the
-    // draft is excluded from auto-publish until a human reviews it.
+    // ---- 8d. Any other failed invocation: persist the spent count.
+    // Below the initial 2-attempt budget that is `pending` plus the
+    // engine's bounded retry (the next generation runs attempt #2);
+    // at or past it — the initial round AND every Phase 77 recovery,
+    // which is one invocation per job — the block is `failed` with a
+    // fresh `failedAtMs` and the job completes, so the next call can
+    // only come from a seam after the recovery backoff, never from a
+    // 5-minute in-job loop. Auth failure is `failed` at once:
+    // terminal, no recovery, a human fixes the key.
     const spent = attemptsSpent + 1;
-    const exhausted = spent >= AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT;
-    const nextDocument = exhausted
+    const markFailed =
+      spent >= AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT || outcome.reason === 'provider_auth_failed';
+    const nextDocument = markFailed
       ? markRewriteFailedOnDocument(parsed.document, {
           reason: outcome.reason,
           promptVersion: AI_REWRITE_PROMPT_VERSION,
@@ -514,7 +562,7 @@ export function createEditorialRewriteDraftHandler(
       logger?.warn('editorial.rewrite_draft.ownership_fence_lost');
       return { kind: 'retry', reasonCode: 'job_handler_retryable_error' };
     }
-    if (exhausted) {
+    if (markFailed) {
       logger?.info('editorial.rewrite_draft.failed', {
         draftId: draft.id,
         reason: outcome.reason,

@@ -83,8 +83,13 @@
  * recorded, before lane/cap): an un-rewritten draft gets its rewrite
  * job enqueued HERE and defers this pass (`deferredRewrite`, left
  * `ready`) — the rewrite lands, the next pass re-gates the rewritten
- * bytes and bridges. A `rewrite.status = 'failed'` draft is NEVER
- * bridged (`failedRewrite`) until a human reviews it. When the flag
+ * bytes and bridges. A `rewrite.status = 'failed'` draft is never
+ * bridged raw: Phase 77, a recoverable failure whose backoff elapsed
+ * gets a NEW round-seeded recovery job HERE (this same bounded scan,
+ * after freshness and the gate above — an old failed draft is
+ * re-checked by both before any recovery, never bypassed), while a
+ * terminal / not-yet-due / cap-spent failure waits (`failedRewrite`).
+ * When the flag
  * is OFF the bridge behaves exactly as today (raw drafts publish) —
  * the flag is the kill-switch.
  *
@@ -136,7 +141,7 @@ import {
   type EnqueueOutcome,
 } from '../../adapters/db/publication-outbox-store';
 import { getCurrentSoulVersion } from '../../adapters/db/soul-store';
-import { enqueueRewriteDraftForDraft } from '../editorial/enqueue-rewrite-draft';
+import { ensureRewriteJobForDocument } from '../editorial/enqueue-rewrite-draft';
 import { evaluateAutoPublishGate } from '../../domain/publishing/auto-gate';
 import { categoriesFromRawJson } from '../../domain/publishing/topic-filter';
 import {
@@ -153,7 +158,7 @@ import {
 } from '../../domain/publishing/guide-lane';
 import type { PublishMode } from '../../domain/publishing/publishing-settings';
 import type { Logger } from '../../observability/logger';
-import { readCategoryEmoji, readRewriteStatus } from '../../domain/editorial/mapper';
+import { readCategoryEmoji } from '../../domain/editorial/mapper';
 import { autoPriorityScoreForCategory } from '../../domain/publishing/auto-priority';
 
 /** The recent published history the cap reads (bounded, newest-first). */
@@ -222,8 +227,10 @@ export type AutoPublishBridgeReport =
       /** ADR-0070: drafts deferred because their Soul rewrite has not
        * landed yet (left `ready` for a later pass). */
       readonly deferredRewrite: number;
-      /** ADR-0070: drafts NEVER bridged — their rewrite failed and a
-       * human must review them first (left `ready`). */
+      /** ADR-0070/Phase 77: drafts not bridged — their rewrite failed
+       * terminally, its recovery backoff has not elapsed, or the total
+       * invocation cap is spent (left `ready`; a due recovery counts
+       * as `deferredRewrite` instead). */
       readonly failedRewrite: number;
       /** ADR-0086 §7: discount/deal/off-topic drafts terminally
        * retired this pass (quality_rejections row + draft left `ready`
@@ -681,41 +688,37 @@ export async function bridgeReadyDrafts(input: {
     );
     // ADR-0086 §4 (owner order (i)) — the rewrite seam runs AFTER the
     // gate passes: Gemini Soul rewrites ONLY gate-approved drafts, and
-    // Soul is the LAST step before publish. A `rewrite.status =
-    // 'failed'` draft is NEVER bridged until a human reviews it.
-    // Anything else un-rewritten gets its rewrite job enqueued HERE
-    // and defers this pass (left `ready`) — the rewrite lands, the
-    // next pass re-gates the rewritten bytes and bridges. An enqueue
-    // failure defers the draft with a warning, never a bridge.
+    // Soul is the LAST step before publish. Phase 77: the shared seam
+    // also recovers a `failed` draft whose recoverable failure is due
+    // (a new round-seeded job) — freshness and the gate above already
+    // re-judged it this pass, so recovery never bypasses either. A
+    // terminal / not-yet-due / cap-spent failure is NEVER bridged raw.
+    // Anything enqueued defers this pass (left `ready`) — the rewrite
+    // lands, the next pass re-gates the rewritten bytes and bridges.
+    // An enqueue failure defers the draft with a warning, never a bridge.
     if (input.rewriteRequired === true) {
-      const rewriteStatus = readRewriteStatus(documentJson);
-      if (rewriteStatus === 'failed') {
+      const seam = await ensureRewriteJobForDocument({
+        executor: input.executor,
+        draftId: draft.id,
+        documentJson,
+        nowMs: input.nowMs,
+        logger: input.logger,
+      });
+      if (seam === 'failed') {
         failedRewrite += 1;
         input.logger?.warn('publishing.bridge.rewrite_failed_skipped', {
           draftId: draft.id,
         });
         continue;
       }
-      if (rewriteStatus !== 'rewritten') {
-        let rewriteEnqueued = false;
-        try {
-          const enqueuedRewrite = await enqueueRewriteDraftForDraft({
-            executor: input.executor,
-            draftId: draft.id,
-            nowMs: input.nowMs,
-            logger: input.logger,
-          });
-          rewriteEnqueued = enqueuedRewrite.kind !== 'rejected';
-        } catch {
-          rewriteEnqueued = false;
-        }
-        if (!rewriteEnqueued) {
-          rejected += 1;
-          input.logger?.warn('publishing.bridge.rewrite_enqueue_failed', {
-            draftId: draft.id,
-          });
-          continue;
-        }
+      if (seam === 'rejected') {
+        rejected += 1;
+        input.logger?.warn('publishing.bridge.rewrite_enqueue_failed', {
+          draftId: draft.id,
+        });
+        continue;
+      }
+      if (seam === 'enqueued') {
         // ADR-0097 §5 (OD-024): record the deferral distinctly — the
         // draft stays `ready`, and without a row the next pass would
         // re-scan it at the front (consecutive_failures 0) and head-block

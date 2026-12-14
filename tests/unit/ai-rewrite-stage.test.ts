@@ -64,7 +64,7 @@ describe('rewrite prompt v4 (ADR-0070 §3, ADR-0086 §3, Phase 65 orders 1–2, 
     const second = buildNewsRewriteSystemPrompt();
     expect(first).toBe(second);
     expect(first).toContain(AI_REWRITE_PROMPT_VERSION);
-    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v5');
+    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v6');
     expect(AI_REWRITE_SOUL_VERSION).toBe('v1');
   });
 
@@ -1046,7 +1046,7 @@ describe('rewrite service (ADR-0070 §3)', () => {
       expect(outcome.attempts).toHaveLength(1);
       expect(outcome.attempts[0]?.modelId).toBe('gemini-3.5-flash-lite');
       expect(outcome.attempts[0]?.outcome).toBe('succeeded');
-      expect(outcome.attempts[0]?.promptVersion).toBe('pixel-news-rewrite-v5');
+      expect(outcome.attempts[0]?.promptVersion).toBe('pixel-news-rewrite-v6');
     }
     expect(port.calls).toHaveLength(1);
     expect(port.calls[0]?.maxOutputTokens).toBe(AI_REWRITE_MAX_OUTPUT_TOKENS);
@@ -1130,13 +1130,23 @@ describe('rewrite service (ADR-0070 §3)', () => {
     const badRewrite = JSON.stringify({
       headlineFa: 'فروش 3.80 میلیارد دلار شد',
       summaryFa: 'استودیو از فروش خبر داد',
+      verdict: 'منتظر ادامه‌اش می‌مانیم؟',
+      categoryEmoji: '🔵',
+      trustLabel: '#گزارش‌شده',
+    });
+    // Phase 77: the ladder's good rewrite must also KEEP the claim's
+    // 3.79 — a numberless rewrite is now a dropped-claim refusal.
+    const goodRewrite = JSON.stringify({
+      headlineFa: 'فروش به 3.79 میلیارد دلار رسید',
+      summaryFa: 'رقم اعلام‌شدهٔ استودیو 3.79 میلیارد دلار است و خبرش تازه منتشر شده.',
+      verdict: 'این مسیر ادامه پیدا می‌کند؟',
       categoryEmoji: '🔵',
       trustLabel: '#گزارش‌شده',
     });
     const { service, port } = baseRewriteService({
       port: createFakeGeminiPort([
         { kind: 'ok', rawText: badRewrite },
-        { kind: 'ok', rawText: VALID_REWRITE_JSON },
+        { kind: 'ok', rawText: goodRewrite },
       ]),
     });
     const outcome = await service.rewriteNewsDraft(rawWithNumber);

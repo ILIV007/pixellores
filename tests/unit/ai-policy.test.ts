@@ -176,7 +176,7 @@ describe('versioned prompt contract', () => {
     const second = buildNewsDraftSystemPrompt();
     expect(first).toBe(second);
     expect(first).toContain(AI_PROMPT_VERSION);
-    expect(AI_PROMPT_VERSION).toBe('pixel-news-draft-v7');
+    expect(AI_PROMPT_VERSION).toBe('pixel-news-draft-v8');
   });
 
   it('frames news text as untrusted data and forbids tools/HTML/publishing', () => {

@@ -12,8 +12,10 @@
  *      deterministic id, priority and approval mode the panel's
  *      approve path uses — the enqueue is idempotent, so a racing
  *      Approve tap absorbs as a duplicate); a `failed` rewrite is
- *      NEVER enqueued (a human must review it); anything else gets
- *      its rewrite job ensured (idempotent per draft) and waits.
+ *      never published — Phase 77, a due recoverable failure gets a
+ *      new round-seeded recovery job through the shared seam, a
+ *      terminal / not-yet-due / cap-spent one waits for a human;
+ *      anything else gets its rewrite job ensured and waits.
  *   2. still-waiting publications (`pending` / `retry_wait`) whose
  *      draft is un-rewritten: the rewrite job is ensured, so the send
  *      guard's `rewrite_pending` deferral converges once the rewrite
@@ -37,7 +39,7 @@ import { getCurrentSoulVersion } from '../../adapters/db/soul-store';
 import { readRewriteStatus } from '../../domain/editorial/mapper';
 import type { PublishMode } from '../../domain/publishing/publishing-settings';
 import type { Logger } from '../../observability/logger';
-import { enqueueRewriteDraftForDraft } from '../editorial/enqueue-rewrite-draft';
+import { ensureRewriteJobForDocument } from '../editorial/enqueue-rewrite-draft';
 
 /** The human-approve enqueue priority (the panels' constant, same value). */
 export const HUMAN_PUBLISH_PRIORITY_SCORE = 80;
@@ -54,29 +56,11 @@ export interface HumanApprovalSweepReport {
   readonly enqueued: number;
   /** Rewrite jobs ensured (created or already existing) this pass. */
   readonly rewriteJobsEnsured: number;
-  /** Drafts NEVER enqueued — their rewrite failed (human review). */
+  /** Drafts not enqueued — rewrite failed terminally, not yet due a
+   * recovery, or cap-spent (Phase 77; part 1 only). */
   readonly failedRewrite: number;
   /** Drafts that failed the enqueue or the rewrite-job enqueue. */
   readonly rejected: number;
-}
-
-async function ensureRewriteJob(input: {
-  readonly executor: DbExecutor;
-  readonly draftId: string;
-  readonly nowMs: number;
-  readonly logger?: Logger;
-}): Promise<boolean> {
-  try {
-    const outcome = await enqueueRewriteDraftForDraft({
-      executor: input.executor,
-      draftId: input.draftId,
-      nowMs: input.nowMs,
-      logger: input.logger,
-    });
-    return outcome.kind !== 'rejected';
-  } catch {
-    return false;
-  }
 }
 
 export async function sweepHumanApprovedDrafts(input: {
@@ -84,6 +68,11 @@ export async function sweepHumanApprovedDrafts(input: {
   readonly destination: string;
   readonly mode: PublishMode;
   readonly nowMs: number;
+  /** Phase 77: explicit `false` ensures NO rewrite jobs — the handler
+   * succeeds a flag-off job with zero work, which would spend its
+   * deterministic (or recovery-round) identity. Absent keeps the
+   * historical ensure-always behavior for direct callers. */
+  readonly rewriteEnabled?: boolean;
   readonly logger?: Logger;
 }): Promise<HumanApprovalSweepReport> {
   const enqueuedPublications: { publicationId: string; draftId: string }[] = [];
@@ -102,24 +91,26 @@ export async function sweepHumanApprovedDrafts(input: {
   });
   for (const draft of approved) {
     const rewriteStatus = readRewriteStatus(draft.document_json);
-    if (rewriteStatus === 'failed') {
-      failedRewrite += 1;
-      input.logger?.warn('publishing.human_approval_sweep.rewrite_failed_skipped', {
-        draftId: draft.id,
-      });
-      continue;
-    }
     if (rewriteStatus !== 'rewritten') {
-      if (
-        await ensureRewriteJob({
-          executor: input.executor,
+      if (input.rewriteEnabled === false) {
+        if (rewriteStatus === 'failed') failedRewrite += 1;
+        continue;
+      }
+      const seam = await ensureRewriteJobForDocument({
+        executor: input.executor,
+        draftId: draft.id,
+        documentJson: draft.document_json,
+        nowMs: input.nowMs,
+        logger: input.logger,
+      });
+      if (seam === 'failed') {
+        failedRewrite += 1;
+        input.logger?.warn('publishing.human_approval_sweep.rewrite_failed_skipped', {
           draftId: draft.id,
-          nowMs: input.nowMs,
-          logger: input.logger,
-        })
-      ) {
+        });
+      } else if (seam === 'enqueued') {
         rewriteJobsEnsured += 1;
-      } else {
+      } else if (seam === 'rejected') {
         rejected += 1;
         input.logger?.warn('publishing.human_approval_sweep.rewrite_enqueue_failed', {
           draftId: draft.id,
@@ -173,19 +164,23 @@ export async function sweepHumanApprovedDrafts(input: {
     ) {
       continue;
     }
-    if (readRewriteStatus(row.documentJson) === 'rewritten') {
+    if (readRewriteStatus(row.documentJson) === 'rewritten' || input.rewriteEnabled === false) {
       continue;
     }
-    if (
-      await ensureRewriteJob({
-        executor: input.executor,
-        draftId: row.draftId,
-        nowMs: input.nowMs,
-        logger: input.logger,
-      })
-    ) {
+    // Phase 77: the shared seam — a due recoverable failure gets its
+    // round-seeded recovery job (the old ensure resolved the succeeded
+    // initial job); a terminal/not-due failure ensures nothing and the
+    // send guard keeps holding the publication, never raw.
+    const seam = await ensureRewriteJobForDocument({
+      executor: input.executor,
+      draftId: row.draftId,
+      documentJson: row.documentJson,
+      nowMs: input.nowMs,
+      logger: input.logger,
+    });
+    if (seam === 'enqueued') {
       rewriteJobsEnsured += 1;
-    } else {
+    } else if (seam === 'rejected') {
       rejected += 1;
       input.logger?.warn('publishing.human_approval_sweep.rewrite_enqueue_failed', {
         draftId: row.draftId,
