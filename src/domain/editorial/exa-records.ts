@@ -46,4 +46,24 @@ export interface ExternalCorroborationRecord {
    */
   readonly matchedTokens: readonly string[];
   readonly source: 'exa_search' | 'exa_search_cache';
+  /** Phase 78: every claim actually searched (≤3, unwitnessed numbers
+   * first, then heavy claims). The top-level fields above stay the
+   * FIRST check, so existing readers keep their shape. */
+  readonly checks?: readonly ExternalCorroborationCheck[];
+  /** Phase 78: a HEAVY claim's search ran and matched NO token. A
+   * recorded warning the auto gate surfaces in its limitation labels —
+   * never a truth verdict, never a reject of a grounded claim (the
+   * gate's requires_review retires after 3 ticks, so holding grounded
+   * claims there would be a delayed auto-reject). */
+  readonly heavyCorroborationMiss?: boolean;
+}
+
+/** One searched claim: its index into modelClaims is the query basis. */
+export interface ExternalCorroborationCheck {
+  readonly claimIndex: number;
+  readonly kind: 'unwitnessed_number' | 'heavy';
+  readonly tokens: readonly string[];
+  readonly matchedTokens: readonly string[];
+  readonly results: readonly ExternalCorroborationHit[];
+  readonly source: 'exa_search' | 'exa_search_cache';
 }

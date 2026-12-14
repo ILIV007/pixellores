@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createExaClient, type ExaHttpTransport } from '../../src/adapters/ai/exa-client';
 import {
   createExaEnrichmentService,
-  EXA_ENRICHMENT_THIN_CHARS,
+  EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS,
   htmlToText,
   type ExaEnrichmentDeps,
 } from '../../src/application/editorial/exa-enrichment';
@@ -18,7 +18,8 @@ import type { KvCacheStore } from '../../src/adapters/kv/cache-store';
 
 const URL = 'https://example.com/news/gta-6';
 const THIN = 'GTA 6 walkthrough guide.';
-const RICH = 'x'.repeat(EXA_ENRICHMENT_THIN_CHARS + 10);
+// Phase 78: rich = at/above the uncertain-band ceiling (2,000).
+const RICH = 'x'.repeat(EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS);
 
 function jsonRes(status: number, body: unknown): Response {
   return new Response(typeof body === 'string' ? body : JSON.stringify(body), {

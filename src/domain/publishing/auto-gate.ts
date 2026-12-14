@@ -340,6 +340,14 @@ function meetsShortNewsBar(input: {
 }
 
 /** The document-shape failure reasons (the strict reader's own family). */
+/** Phase 78: a heavy claim's Exa search ran and matched no token.
+ * Surfaced in every verdict's limitation labels (persisted by the
+ * auto-approval store), never a verdict change: the claim is grounded
+ * in the stored evidence, a lexical search miss is not disproof, and
+ * requires_review retires after 3 bridge ticks — holding it there
+ * would auto-reject grounded sales/legal posts on a search miss. */
+export const HEAVY_CORROBORATION_MISS_LABEL = 'heavy_claim_corroboration_miss';
+
 const DOCUMENT_SHAPE_FAILURES: ReadonlySet<string> = new Set([
   'malformed_json',
   'unsupported_version',
@@ -447,6 +455,13 @@ export function evaluateAutoPublishGate(
     };
   }
   const report = read.report;
+  const corroboration = document['externalCorroboration'];
+  const limitationLabels =
+    typeof corroboration === 'object' &&
+    corroboration !== null &&
+    (corroboration as Record<string, unknown>)['heavyCorroborationMiss'] === true
+      ? [...report.limitations, HEAVY_CORROBORATION_MISS_LABEL]
+      : report.limitations;
   if (report.evaluationStatus === 'invalid_snapshot_identity') {
     return {
       kind: 'refused',
@@ -494,7 +509,7 @@ export function evaluateAutoPublishGate(
       kind: 'requires_review',
       reason: 'fact_guard_findings',
       claims: reviewClaims,
-      limitationLabels: report.limitations,
+      limitationLabels,
     };
   }
 
@@ -515,7 +530,7 @@ export function evaluateAutoPublishGate(
       kind: 'requires_review',
       reason: 'off_topic_discount',
       claims: modelClaims.map((_, index) => ({ claimIndex: index, findings: [] })),
-      limitationLabels: report.limitations,
+      limitationLabels,
     };
   }
 
@@ -550,14 +565,14 @@ export function evaluateAutoPublishGate(
         kind: 'eligible_short',
         claimCount: expectedIndices,
         factGuardVersion: report.factGuardVersion,
-        limitationLabels: report.limitations,
+        limitationLabels,
       };
     }
     return {
       kind: 'requires_review',
       reason: 'insufficient_claims',
       claims: modelClaims.map((_, index) => ({ claimIndex: index, findings: [] })),
-      limitationLabels: report.limitations,
+      limitationLabels,
     };
   }
 
@@ -573,14 +588,14 @@ export function evaluateAutoPublishGate(
         kind: 'eligible_short',
         claimCount: expectedIndices,
         factGuardVersion: report.factGuardVersion,
-        limitationLabels: report.limitations,
+        limitationLabels,
       };
     }
     return {
       kind: 'requires_review',
       reason: 'insufficient_claims',
       claims: modelClaims.map((_, index) => ({ claimIndex: index, findings: [] })),
-      limitationLabels: report.limitations,
+      limitationLabels,
     };
   }
   if (
@@ -592,14 +607,14 @@ export function evaluateAutoPublishGate(
         kind: 'eligible_short',
         claimCount: expectedIndices,
         factGuardVersion: report.factGuardVersion,
-        limitationLabels: report.limitations,
+        limitationLabels,
       };
     }
     return {
       kind: 'requires_review',
       reason: 'insufficient_summary',
       claims: modelClaims.map((_, index) => ({ claimIndex: index, findings: [] })),
-      limitationLabels: report.limitations,
+      limitationLabels,
     };
   }
 
@@ -613,7 +628,7 @@ export function evaluateAutoPublishGate(
       kind: 'requires_review',
       reason: 'missing_verdict',
       claims: modelClaims.map((_, index) => ({ claimIndex: index, findings: [] })),
-      limitationLabels: report.limitations,
+      limitationLabels,
     };
   }
 
@@ -621,6 +636,6 @@ export function evaluateAutoPublishGate(
     kind: 'eligible_auto',
     claimCount: expectedIndices,
     factGuardVersion: report.factGuardVersion,
-    limitationLabels: report.limitations,
+    limitationLabels,
   };
 }
