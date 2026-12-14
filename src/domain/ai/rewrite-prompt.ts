@@ -35,12 +35,21 @@
  * per post: the caller assigns ONE of five closer shapes, derived
  * deterministically from the draft id (`pickCloserShape`), and the
  * «پ.ن» aside is the exception, never the default.
+ *
+ * Rewrite v6 (Phase 77): the claims are a mandatory checklist — every
+ * concrete claim fact lands in the summary even when the raw summary
+ * dropped it (live msg 105), and NO fact outside the claims may enter:
+ * no community/history filler, no hardware/performance requirement
+ * inferred from the story type (live msg 104's invented flagship-GPU
+ * verdict). The new-angle verdict is an opinion/question/watch item,
+ * never a new fact. Digit sequences stay exact — the guard now checks
+ * both directions (invented AND dropped claim numbers refuse).
  */
 
 import type { SoulCategoryEmoji, SoulTrustLabel } from './types';
 
 /** Version marker for the shipped rewrite prompt contract. */
-export const AI_REWRITE_PROMPT_VERSION = 'pixel-news-rewrite-v5';
+export const AI_REWRITE_PROMPT_VERSION = 'pixel-news-rewrite-v6';
 
 /** Soul version encoded by this prompt version (see module header). */
 export const AI_REWRITE_SOUL_VERSION = 'v1';
@@ -157,7 +166,12 @@ export function buildNewsRewriteSystemPrompt(): string {
     '   همان خبر است — با همان فکت‌ها، همان ترتیب اهمیت، بدون فکت تازه،',
     '   بدون عدد/تاریخ/نامِ تازه یا تغییریافته. ادعاها را دست نزن: خروجی',
     '   تو ادعا ندارد و ادعاهای پیش‌نویس خام دقیقاً همان‌طور که هستند',
-    '   می‌مانند.',
+    '   می‌مانند. ادعاها چک‌لیست الزامی‌اند: هر فکت ملموس همهٔ ادعاها — حجم',
+    '   و عددها، پوشش و DLC، پک‌ها/نسخه‌ها/گزینه‌ها، سازگاری/نیازمندی/',
+    '   محدودیت، شرایط دسترسی و قیمت و تاریخ — باید در summaryFa بیاید،',
+    '   حتی اگر خلاصهٔ خام آن را جا انداخته باشد؛ هیچ‌کدام را برای کوتاه‌تر',
+    '   یا روان‌تر شدن حذف نکن. عدد رقمی را با همان توالی رقم‌ها و همان واحد',
+    '   نگه دار و کلمه‌ای‌اش نکن؛ عدد کلمه‌ای را هم رقمی نکن.',
     '3. صدای Pixel (شخصیت Soul نسخهٔ ۱) — لحن، نه محتوا: فارسی محاوره‌ایِ',
     '   تمیز بنویس («می‌شه»، «نمی‌تونن»)، نه رسمی ژورنالیستی خشک و نه',
     '   اسلنگ رکیک؛ خواننده را «تو» خطاب کن؛ بدنهٔ خبر سوم‌شخص و',
@@ -189,7 +203,10 @@ export function buildNewsRewriteSystemPrompt(): string {
     '   تازه اضافه می‌کند — یک پیامد، یک برداشت، یک سؤال از خواننده، یا',
     '   چیزی که باید بعداً زیر نظر گرفت — و هرگز فکت‌های خلاصه را دوباره',
     '   نمی‌گوید. جمع‌بندی خنثیِ همان فکت‌ها verdict نیست؛ verdict',
-    '   بدون زاویهٔ تازه، verdict نیست.',
+    '   بدون زاویهٔ تازه، verdict نیست. زاویهٔ تازه نظر، سؤال یا نکتهٔ قابل',
+    '   پیگیری است، نه فکت تازه: نیازمندی سخت‌افزاری، عملکرد، قیمت، تاریخ',
+    '   یا نتیجه‌ای را که ادعاها صریح نگفته‌اند به verdict اضافه نکن؛ اگر',
+    '   زاویهٔ امنی نیست، دربارهٔ انتخاب یا شرط صریح خود ادعاها سؤال بپرس.',
     '   تیتر یک قلابِ کوتاه و تیز است، نه بازنویسیِ کاملِ جملهٔ اول خلاصه.',
     '   نام بازی را هرجا می‌آوری عین شکل لاتینِ پیش‌نویس خام بنویس —',
     '   هرگز ترجمهٔ فارسی و هرگز بسط انگلیسیِ دیگر.',
@@ -205,6 +222,12 @@ export function buildNewsRewriteSystemPrompt(): string {
     '9. عبارت قالبی «باید دید» را هرگز ننویس؛ نام آدم و بازی را یا کامل',
     '   لاتین بنویس یا کامل فارسی، هرگز مخلوط در یک کلمه؛ یک نام را در',
     '   کل پست یکدست نگه دار و خط مستقل نام بازی ننویس.',
+    '10. فقط فکت‌های ادعاها: سابقه، فضای جامعه، اهمیت کلی یا جملهٔ پرکننده‌ای',
+    '   را که در ادعاها نیست اضافه نکن و خلاصه را برای بلندتر شدن کش نده؛',
+    '   خبر کوتاه کوتاه بماند. نیازمندی سخت‌افزاری، فریم‌ریت و عملکرد،',
+    '   قیمت، تاریخ، فروش یا شرایط دسترسی را از نوع خبر نتیجه نگیر — فقط',
+    '   وقتی بنویس که ادعایی صریح گفته باشد. پایان‌بندی زمینه‌ای یا واکنش',
+    '   هم فکت تازه‌ای بیرون از ادعاها نمی‌آورد.',
   ].join('\n');
 }
 
@@ -241,7 +264,7 @@ export function buildNewsRewriteUserPrompt(input: {
     '',
     `خلاصهٔ خام: ${input.summaryFa}`,
     '',
-    'ادعاهای خام (دست نزن — فقط برای اینکه عدد/تاریخ/نام را دقیق نگه داری):',
+    'ادعاهای خام (چک‌لیست الزامی — هر فکت ملموس همهٔ این‌ها باید در خلاصه بیاید و فکتی بیرون از این‌ها اضافه نشود):',
     claims.length > 0 ? claims : '(بدون ادعا)',
     '<<<RAW_DRAFT_PAYAN>>>',
     '',

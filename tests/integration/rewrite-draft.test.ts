@@ -18,6 +18,15 @@ import { buildCandidateAssessmentReport } from '../../src/domain/editorial/candi
 import { emptyEntityMentionsReport } from '../../src/domain/editorial/entity-mentions';
 import { disabledEventRelationReport } from '../../src/domain/editorial/event-relation-decision';
 import { tehranBudgetDay, msUntilNextBudgetResume } from '../../src/shared/time/tehran-day';
+import { sweepHumanApprovedDrafts } from '../../src/application/publishing/human-approval-sweep';
+import {
+  editorialRewriteDraftIdempotencyKey,
+  rewriteJobIdForDraft,
+} from '../../src/domain/editorial/identity';
+import {
+  AI_CIRCUIT_BREAKER_COOLDOWN_MS,
+  recordAiCircuitBreakerFailure,
+} from '../../src/application/ai/ai-circuit-breaker';
 
 /**
  * ADR-0070 — the rewrite stage over REAL workerd D1, with the ONLY
@@ -433,7 +442,7 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     const rewrite = document['rewrite'] as Record<string, unknown>;
     expect(rewrite['status']).toBe('rewritten');
     expect(rewrite['model']).toBe('gemini-3.5-flash-lite');
-    expect(rewrite['promptVersion']).toBe('pixel-news-rewrite-v5');
+    expect(rewrite['promptVersion']).toBe('pixel-news-rewrite-v6');
     expect(rewrite['soulVersion']).toBe('v1');
     expect(rewrite['attempts']).toBe(1);
     // Claims are untouched: the rewrite re-voices, it never re-extracts.
@@ -452,7 +461,7 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     });
     expect(run?.status).toBe('succeeded');
     expect(run?.model).toBe('gemini-3.5-flash-lite');
-    expect(run?.prompt_version).toBe('pixel-news-rewrite-v5');
+    expect(run?.prompt_version).toBe('pixel-news-rewrite-v6');
     expect(run?.error_code).toBeNull();
   });
 
@@ -682,5 +691,235 @@ describe('bridge rewrite seam over real D1 (ADR-0070 §4)', () => {
       expect(report.deferredRewrite).toBe(0);
       expect(report.failedRewrite).toBe(0);
     }
+  });
+});
+
+/**
+ * Phase 77 — the live 2026-12-14 stuck shape: every ready draft in D1
+ * was rewrite-failed at attempts=2 (deadline x3, provider_unavailable
+ * x1) with its initial job SUCCEEDED, so the bridge skipped it forever
+ * and a re-enqueue resolved the dead job. Recovery must be a new
+ * round-seeded job, only after the backoff, only for recoverable
+ * reasons, only behind the existing freshness/gate order, and bounded
+ * at 5 invocations total — never raw.
+ */
+describe('Phase 77 rewrite recovery over real D1', () => {
+  let harness: RewriteHarness;
+  const MINUTE = 60_000;
+
+  beforeEach(async () => {
+    harness = await createHarness();
+    await seedStoryAndDraft(harness.executor, { documentJson: buildEligibleRawDraftJson() });
+    await seedSoulPointer(harness.executor);
+  });
+
+  async function setFailed(input: {
+    reason: string;
+    attempts?: number;
+    failedAtMs?: number;
+    documentJson?: string;
+  }): Promise<void> {
+    const document = parseStoredDocument(input.documentJson ?? buildEligibleRawDraftJson());
+    document['rewrite'] = {
+      status: 'failed',
+      model: 'gemini',
+      promptVersion: 'pixel-news-rewrite-v5',
+      soulVersion: 'v1',
+      attempts: input.attempts ?? 2,
+      failedAtMs: input.failedAtMs ?? NOW - 31 * MINUTE,
+      reason: input.reason,
+    };
+    await harness.executor.run({
+      sql: `UPDATE drafts SET document_json = ? WHERE id = ?`,
+      params: [JSON.stringify(document), DRAFT_ID],
+    });
+  }
+
+  /** The initial job exactly as production left it: real deterministic
+   * id + key, status succeeded (it marked the draft failed). */
+  async function seedSucceededInitialJob(): Promise<string> {
+    const jobId = await rewriteJobIdForDraft(DRAFT_ID);
+    await harness.executor.run({
+      sql: `INSERT INTO jobs (id, type, status, priority, run_after, attempts, max_attempts,
+              lease_until, idempotency_key, payload_json, created_at, updated_at)
+            VALUES (?, 'editorial.rewrite_draft', 'succeeded', 50, ?, 2, 10, NULL, ?, ?, ?, ?)`,
+      params: [
+        jobId,
+        NOW - 60 * MINUTE,
+        await editorialRewriteDraftIdempotencyKey(DRAFT_ID),
+        JSON.stringify({ draftId: DRAFT_ID }),
+        NOW - 60 * MINUTE,
+        NOW - 31 * MINUTE,
+      ],
+    });
+    return jobId;
+  }
+
+  async function rewriteJobs(): Promise<readonly { id: string; status: string }[]> {
+    const rows = await harness.executor.query<{ id: string; status: string }>({
+      sql: `SELECT id, status FROM jobs WHERE type = 'editorial.rewrite_draft' ORDER BY created_at, id`,
+    });
+    return rows.rows;
+  }
+
+  async function bridge() {
+    const report = await bridgeReadyDrafts({
+      executor: harness.executor,
+      destination: DESTINATION,
+      mode: 'auto',
+      nowMs: NOW,
+      rewriteRequired: true,
+      logger,
+    });
+    expect(report.kind).toBe('bridged');
+    if (report.kind !== 'bridged') throw new Error('bridge skipped');
+    return report;
+  }
+
+  it.each(['deadline_exceeded', 'provider_unavailable'])(
+    'due failed attempts=2 (%s) behind a succeeded job gets ONE new round job, idempotently',
+    async (reason) => {
+      await setFailed({ reason });
+      const initialId = await seedSucceededInitialJob();
+
+      const report = await bridge();
+      expect(report.deferredRewrite).toBe(1);
+      expect(report.failedRewrite).toBe(0);
+      expect(report.enqueued).toBe(0); // never bridged raw
+      const recoveryId = await rewriteJobIdForDraft(DRAFT_ID, undefined, 2);
+      expect(recoveryId).not.toBe(initialId);
+      expect(await rewriteJobs()).toEqual(
+        expect.arrayContaining([
+          { id: initialId, status: 'succeeded' },
+          { id: recoveryId, status: 'pending' },
+        ]),
+      );
+      expect(await rewriteJobs()).toHaveLength(2);
+
+      // The next 5-minute pass derives the SAME round job, not a storm.
+      await bridge();
+      expect(await rewriteJobs()).toHaveLength(2);
+      expect((await harness.readDraft())?.status).toBe('ready');
+    },
+  );
+
+  it('not due yet (backoff running): no job, draft waits', async () => {
+    await setFailed({ reason: 'deadline_exceeded', failedAtMs: NOW - 29 * MINUTE });
+    await seedSucceededInitialJob();
+    const report = await bridge();
+    expect(report.failedRewrite).toBe(1);
+    expect(report.deferredRewrite).toBe(0);
+    expect(await rewriteJobs()).toHaveLength(1);
+  });
+
+  it.each([
+    { label: 'safety refusal', reason: 'provider_safety_refusal', attempts: 2 },
+    { label: 'auth failure', reason: 'provider_auth_failed', attempts: 2 },
+    { label: 'total cap spent', reason: 'deadline_exceeded', attempts: 5 },
+  ])('never recovers: $label', async ({ reason, attempts }) => {
+    await setFailed({ reason, attempts, failedAtMs: NOW - 24 * 60 * MINUTE });
+    await seedSucceededInitialJob();
+    const report = await bridge();
+    expect(report.failedRewrite).toBe(1);
+    expect(report.enqueued).toBe(0);
+    expect(await rewriteJobs()).toHaveLength(1);
+    // And the handler refuses it too, even if a job is planted.
+    const before = (await harness.readDraft())?.documentJson;
+    expect((await harness.runHandler({ portOutcomes: [] })).kind).toBe('success');
+    expect((await harness.readDraft())?.documentJson).toBe(before);
+    expect(await harness.countAiRuns('news_rewrite')).toBe(0);
+  });
+
+  it('a due failure that no longer passes the gate gets no recovery (gate order kept)', async () => {
+    await setFailed({ reason: 'deadline_exceeded', documentJson: buildRawDraftJson() });
+    await seedSucceededInitialJob();
+    const report = await bridge();
+    expect(report.deferredRewrite).toBe(0);
+    expect(await rewriteJobs()).toHaveLength(1);
+  });
+
+  it('the handler runs a due recovery: rewritten at attempts=3', async () => {
+    await setFailed({ reason: 'provider_unavailable' });
+    const recoveryId = await rewriteJobIdForDraft(DRAFT_ID, undefined, 2);
+    const outcome = await harness.runHandler({ jobId: recoveryId });
+    expect(outcome.kind).toBe('success');
+    const document = parseStoredDocument((await harness.readDraft())?.documentJson ?? '');
+    const rewrite = document['rewrite'] as Record<string, unknown>;
+    expect(rewrite['status']).toBe('rewritten');
+    expect(rewrite['attempts']).toBe(3);
+    expect(document['headlineFa']).toBe('تیتر بازنویسی‌شده');
+    expect(await harness.countAiRuns('news_rewrite')).toBe(1);
+  });
+
+  it('a failed recovery re-fails with a fresh failedAtMs and the job completes (no in-job loop)', async () => {
+    await setFailed({ reason: 'deadline_exceeded' });
+    const outcome = await harness.runHandler({
+      jobId: await rewriteJobIdForDraft(DRAFT_ID, undefined, 2),
+      portOutcomes: [{ kind: 'deadline_exceeded' }],
+    });
+    expect(outcome.kind).toBe('success'); // not a 5-minute engine retry
+    const document = parseStoredDocument((await harness.readDraft())?.documentJson ?? '');
+    const rewrite = document['rewrite'] as Record<string, unknown>;
+    expect(rewrite['status']).toBe('failed');
+    expect(rewrite['attempts']).toBe(3);
+    expect(rewrite['reason']).toBe('deadline_exceeded');
+    expect(rewrite['failedAtMs']).toBe(NOW);
+    expect(document['headlineFa']).toBe('تیتر خام'); // raw untouched, never published
+    // Immediately re-run: backoff (1h at attempts=3) not elapsed, zero calls.
+    expect((await harness.runHandler({ jobId: 'edrw_planted', portOutcomes: [] })).kind).toBe(
+      'success',
+    );
+    expect(await harness.countAiRuns('news_rewrite')).toBe(1);
+  });
+
+  it('an open circuit retries the same job after the cooldown, consuming no invocation', async () => {
+    await setFailed({ reason: 'deadline_exceeded' });
+    for (let i = 0; i < 5; i += 1) {
+      await recordAiCircuitBreakerFailure(harness.executor, NOW, 'gemini');
+    }
+    const before = (await harness.readDraft())?.documentJson;
+    const outcome = await harness.runHandler({
+      jobId: await rewriteJobIdForDraft(DRAFT_ID, undefined, 2),
+      portOutcomes: [],
+    });
+    expect(outcome.kind).toBe('retry');
+    expect(outcome.retryAfterMs).toBe(AI_CIRCUIT_BREAKER_COOLDOWN_MS);
+    expect((await harness.readDraft())?.documentJson).toBe(before);
+    expect(await harness.countAiRuns('news_rewrite')).toBe(0);
+  });
+
+  it('auth failure is terminal at once, not a pending retry', async () => {
+    const outcome = await harness.runHandler({ portOutcomes: [{ kind: 'auth_failed' }] });
+    expect(outcome.kind).toBe('success');
+    const document = parseStoredDocument((await harness.readDraft())?.documentJson ?? '');
+    const rewrite = document['rewrite'] as Record<string, unknown>;
+    expect(rewrite['status']).toBe('failed');
+    expect(rewrite['reason']).toBe('provider_auth_failed');
+    expect(rewrite['attempts']).toBe(1);
+  });
+
+  it('human-approval sweep: an approved due failure gets the recovery job, no publication', async () => {
+    await setFailed({ reason: 'deadline_exceeded' });
+    await seedSucceededInitialJob();
+    await harness.executor.run({
+      sql: `UPDATE drafts SET status = 'approved' WHERE id = ?`,
+      params: [DRAFT_ID],
+    });
+    const swept = await sweepHumanApprovedDrafts({
+      executor: harness.executor,
+      destination: DESTINATION,
+      mode: 'auto',
+      nowMs: NOW,
+      rewriteEnabled: true,
+      logger,
+    });
+    expect(swept.rewriteJobsEnsured).toBe(1);
+    expect(swept.failedRewrite).toBe(0);
+    expect(swept.enqueued).toBe(0);
+    expect(await rewriteJobs()).toHaveLength(2);
+    expect(await rewriteJobs()).toContainEqual({
+      id: await rewriteJobIdForDraft(DRAFT_ID, undefined, 2),
+      status: 'pending',
+    });
   });
 });

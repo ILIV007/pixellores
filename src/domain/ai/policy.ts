@@ -159,15 +159,105 @@ export const AI_POLICY_VERSION = 'ai-policy-v2.6';
  * Gemini-only rewrite prompt v1. v2 prompts are still readable history
  * — the version is stamped on every ai_run, so a v2/v3 mix is always
  * attributable. */
-export const AI_PROMPT_VERSION = 'pixel-news-draft-v7';
+export const AI_PROMPT_VERSION = 'pixel-news-draft-v8';
 
 /** Rewrite-stage bounds (ADR-0070 §4–§5): Gemini-only, 1024 output
  * tokens (headline + summary + verdict + two enum fields — ADR-0086 §3
  * keeps 1024: the one-sentence verdict fits the existing headroom);
- * at most 2 rewrite invocations per draft, then the document is
- * marked rewrite.failed. */
+ * at most 2 rewrite invocations in the INITIAL job, then the document
+ * is marked rewrite.failed. Phase 77: a recoverable failure is no
+ * longer a life sentence — live 2026-12-14 two gate-eligible ready
+ * drafts sat failed at attempts=2 (`deadline_exceeded`,
+ * `provider_unavailable`) with no active job, because every seam
+ * skipped `failed` forever and the per-draft job identity resolved
+ * the already-succeeded job. A failed draft now earns spaced
+ * recovery invocations up to the total cap below. */
 export const AI_REWRITE_MAX_OUTPUT_TOKENS = 1024;
 export const AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT = 2;
+
+/** Phase 77 — TOTAL rewrite invocations per draft, initial 2 plus at
+ * most 3 spaced recoveries. Five is the bound because each invocation
+ * already walks up to 3 Gemini models (invalid/guard-refused output
+ * falls through the ladder) against a 40/day app cap: 3 recoveries
+ * spread over ≥3.5 h outlast a transient Gemini/circuit episode well
+ * inside the bridge's 48 h freshness gate, and a draft still failing
+ * then is a content problem for a human, not another automatic call.
+ * Quota/budget deferrals never consume an invocation (ADR-0070 §5). */
+export const AI_REWRITE_MAX_TOTAL_ATTEMPTS_PER_DRAFT = 5;
+
+/** Phase 77 — first recovery delay after `failedAtMs`, doubled per
+ * spent invocation past the initial budget: 30 min (attempts=2) →
+ * 1 h (3) → 2 h (4). 30 min clears the 15 min AI circuit-breaker
+ * cooldown with margin, so the 5-minute cron can never storm Gemini
+ * or re-burn the cap inside one provider episode. Quiet hours need
+ * no rule here: cron is already zero 02:00–07:00 Tehran, so a delay
+ * expiring overnight simply runs on the first morning tick. */
+export const AI_REWRITE_RECOVERY_BASE_BACKOFF_MS = 30 * 60 * 1000;
+
+/** Stored `rewrite.reason` values a recovery may retry, as the code
+ * actually writes them: the service collapses transient / model-
+ * unavailable / invalid-output / guard-refusal endings into
+ * `provider_unavailable` (`classifyExhausted`), `deadline_exceeded`
+ * is its own reason, `budget_store_error` is a D1 hiccup, and
+ * `circuit_open` is the breaker's deferral (the handler retries it
+ * in-job today; listed so the class stays recoverable if it is ever
+ * stored). Everything else is terminal by omission: safety refusal,
+ * `provider_auth_failed`, `input_invalid`, the defensive
+ * `rewrite_attempts_exhausted`, and any unknown/missing reason. */
+const AI_REWRITE_RECOVERABLE_FAILURE_REASONS: ReadonlySet<string> = new Set([
+  'deadline_exceeded',
+  'provider_unavailable',
+  'circuit_open',
+  'budget_store_error',
+]);
+
+/** Recovery delay for a draft that has spent `attempts` invocations. */
+export function rewriteRecoveryBackoffMs(attempts: number): number {
+  return (
+    AI_REWRITE_RECOVERY_BASE_BACKOFF_MS *
+    2 ** Math.max(0, attempts - AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT)
+  );
+}
+
+/**
+ * Phase 77 — is this stored rewrite block due ONE recovery invocation?
+ * The single decision the bridge, the human-approval sweep/gate and
+ * the handler all share, so a seam can never enqueue what the handler
+ * would refuse. Fail-closed: only a `failed` block with a recoverable
+ * reason, a real `failedAtMs`, attempts under the total cap, and the
+ * backoff fully elapsed qualifies. A `manual` failure never recovers
+ * automatically — its text may be a previous Soul rewrite (panel
+ * re-rewrite), and the automatic path rewrites raw text only.
+ */
+export function isRewriteRecoveryDue(
+  rewrite:
+    | {
+        readonly status?: string;
+        readonly attempts?: number;
+        readonly reason?: string;
+        readonly failedAtMs?: number;
+        readonly manual?: boolean;
+      }
+    | null
+    | undefined,
+  nowMs: number,
+): boolean {
+  if (rewrite?.status !== 'failed' || rewrite.manual === true) return false;
+  const { attempts, failedAtMs, reason } = rewrite;
+  if (
+    typeof attempts !== 'number' ||
+    !Number.isSafeInteger(attempts) ||
+    attempts < 1 ||
+    attempts >= AI_REWRITE_MAX_TOTAL_ATTEMPTS_PER_DRAFT ||
+    typeof failedAtMs !== 'number' ||
+    !Number.isFinite(failedAtMs) ||
+    reason === undefined ||
+    !AI_REWRITE_RECOVERABLE_FAILURE_REASONS.has(reason)
+  ) {
+    return false;
+  }
+  return nowMs >= failedAtMs + rewriteRecoveryBackoffMs(attempts);
+}
 
 /**
  * Inbound-rewrite output bound (ADR-0073 §1): the inbound rewrite returns

@@ -439,7 +439,7 @@ describe('scenario 1 — one news → story + source_report + evidence + ai_run 
       // ai-policy-v2.5 (ADR-0093): Llama — the v2 gemma/qwen reasoning
       // models return EMPTY content on the v5 prompt.
       model: '@cf/meta/llama-3.1-8b-instruct-fast',
-      prompt_version: 'pixel-news-draft-v7',
+      prompt_version: 'pixel-news-draft-v8',
       status: 'succeeded',
       input_tokens: 42,
       output_tokens: 17,

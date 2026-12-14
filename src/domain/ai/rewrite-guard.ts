@@ -6,6 +6,18 @@
  * the raw text (raw headline + raw summary + all claim texts). Names are
  * constrained by the rewrite prompt only — the ADR records that honestly.
  *
+ * Phase 77: the news-rewrite check runs BOTH directions over exact
+ * digit-sequence token sets (thousand separators normalized away, so
+ * 10,000 == 10000; decimals stay exact). A rewritten token absent from
+ * the raw basis is invented, and a CLAIM token absent from the rewritten
+ * post was dropped — msg 105 lost its numbers at extraction (prompt v8's
+ * job); once a claim carries one, the rewrite may not lose it again.
+ * Token sets, not substrings: a raw 63 no
+ * longer licenses a rewritten 6, and a rewritten 4K still carries the
+ * claim's 4. Only claim tokens are mandatory (claims are the curated
+ * checklist; raw headline/summary numbers may be framing), and word
+ * numbers («هشت پک») carry no digits, so they stay prompt-only.
+ *
  * Digit folding reuses the ADR-0066 mapping (the fact-guard numbers
  * lens): Persian digits ۰-۹ and Arabic-Indic digits ٠-٩ fold to Latin
  * 0-9, the Arabic decimal separator ٫ folds to '.' and the thousand
@@ -42,6 +54,7 @@ export function rewriteDigitSequences(text: string): readonly string[] {
 export type RewriteGuardRefusalCode =
   | 'empty_rewrite'
   | 'number_not_in_raw'
+  | 'claim_number_dropped'
   | 'verdict_repeats_summary'
   | 'rewrite_still_dry'
   | 'spelling_denied';
@@ -49,8 +62,9 @@ export type RewriteGuardRefusalCode =
 /**
  * Check a rewritten headline + summary + verdict against the raw fact
  * basis. Returns `ok: true` when every digit-sequence in the rewritten
- * text occurs in the folded raw text (raw headline + raw summary + claim
- * texts); otherwise the FIRST offending sequence is named (the folded
+ * text is a token of the raw basis (raw headline + raw summary + claim
+ * texts) AND every claim digit-sequence survives in the rewritten post
+ * (Phase 77); otherwise the FIRST offending sequence is named (the folded
  * token only — never raw draft text) so the refusal stays log-safe.
  * ADR-0086 §3: the rewritten verdict is checked too — a number the
  * Soul invented in the closing takeaway refuses exactly like one in
@@ -73,13 +87,31 @@ export function checkRewritePreservesNumbers(input: {
   ) {
     return { ok: false, code: 'empty_rewrite' };
   }
-  const rawFolded = foldDigitsForRewriteGuard(
-    [input.rawHeadlineFa, input.rawSummaryFa, ...input.rawClaimTexts].join('\n'),
+  // Thousand separators are formatting, not value: 10,000 == 10000.
+  // The decimal point is value and stays exact (3.79 != 379 != 3.80).
+  const normalize = (token: string): string => token.replace(/,/g, '');
+  const rawTokens = new Set(
+    rewriteDigitSequences(
+      [input.rawHeadlineFa, input.rawSummaryFa, ...input.rawClaimTexts].join('\n'),
+    ).map(normalize),
   );
-  const rewritten = `${input.rewrittenHeadlineFa}\n${input.rewrittenSummaryFa}\n${input.rewrittenVerdictFa}`;
-  for (const token of rewriteDigitSequences(rewritten)) {
-    if (!rawFolded.includes(token)) {
+  const rewrittenTokens = rewriteDigitSequences(
+    `${input.rewrittenHeadlineFa}\n${input.rewrittenSummaryFa}\n${input.rewrittenVerdictFa}`,
+  );
+  for (const token of rewrittenTokens) {
+    if (!rawTokens.has(normalize(token))) {
       return { ok: false, code: 'number_not_in_raw', token };
+    }
+  }
+  // Phase 77, the other direction: every digit-sequence a CLAIM carries
+  // must survive somewhere in the rewritten post. Invented is checked
+  // first, so a rewrite that both invents and drops names the invention.
+  const rewrittenSet = new Set(rewrittenTokens.map(normalize));
+  for (const claim of input.rawClaimTexts) {
+    for (const token of rewriteDigitSequences(claim)) {
+      if (!rewrittenSet.has(normalize(token))) {
+        return { ok: false, code: 'claim_number_dropped', token };
+      }
     }
   }
   return { ok: true };

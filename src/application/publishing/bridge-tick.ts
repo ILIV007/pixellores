@@ -209,6 +209,7 @@ export async function runBridgeTick(deps: BridgeTickDeps): Promise<BridgeTickRep
         destination,
         mode: effectiveMode,
         nowMs,
+        rewriteEnabled: deps.rewriteEnabled,
         logger,
       });
       if (swept.enqueuedPublications.length > 0) {

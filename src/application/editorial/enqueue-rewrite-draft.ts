@@ -19,6 +19,10 @@
  * draft id — re-enqueueing the same draft resolves the SAME job row
  * (`jobs.idempotency_key` UNIQUE); an incompatible re-use is the
  * engine's `conflict` outcome, surfaced verbatim, never swallowed.
+ * Phase 77: a due recovery of a `failed` draft additionally seeds the
+ * spent-invocation count, so it is a NEW job per recovery round (the
+ * initial job succeeded when it marked the draft failed) while every
+ * seam noticing the same due failure still derives that one row.
  *
  * Best-effort by design: the caller treats an enqueue failure as a
  * WARN, never as a bridge failure — the draft stays `ready` and the
@@ -28,9 +32,9 @@
  * drafts).
  *
  * `maxAttempts: 10` (engine default is 3): one execution per rewrite
- * invocation (max 2 service attempts) PLUS quota-deferral retries —
- * one execution per Tehran day at most, so 10 executions cover the
- * service budget with headroom across quota days.
+ * invocation (max 2 in the initial job, 1 per recovery job) PLUS
+ * quota-deferral and circuit-cooldown retries, so 10 executions cover
+ * the service budget with headroom across quota days.
  */
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import { createJob } from '../../adapters/db/job-store';
@@ -39,6 +43,8 @@ import {
   editorialRewriteDraftIdempotencyKey,
   rewriteJobIdForDraft,
 } from '../../domain/editorial/identity';
+import { isRewriteRecoveryDue } from '../../domain/ai/policy';
+import { readRewriteBlock } from '../../domain/editorial/mapper';
 import type { Logger } from '../../observability/logger';
 
 /** Engine executions allowed for one draft's rewrite job (see header). */
@@ -53,6 +59,9 @@ export async function enqueueRewriteDraftForDraft(input: {
   readonly draftId: string;
   readonly nowMs: number;
   readonly logger?: Logger;
+  /** Phase 77: invocations already spent, for a due recovery round
+   * (see identity.ts). Never combined with `manual`. */
+  readonly recoveryAttempts?: number;
   readonly manual?: {
     readonly requestId: string;
     readonly closerShape: 'ps' | 'question' | 'reaction' | 'context' | 'none';
@@ -68,11 +77,17 @@ export async function enqueueRewriteDraftForDraft(input: {
     input.logger?.warn('editorial.rewrite_enqueue.payload_invalid');
     return { kind: 'rejected', reason: 'payload_invalid' };
   }
+  const recoveryAttempts = input.manual === undefined ? input.recoveryAttempts : undefined;
   const idempotencyKey = await editorialRewriteDraftIdempotencyKey(
     input.draftId,
     input.manual?.requestId,
+    recoveryAttempts,
   );
-  const jobId = await rewriteJobIdForDraft(input.draftId, input.manual?.requestId);
+  const jobId = await rewriteJobIdForDraft(
+    input.draftId,
+    input.manual?.requestId,
+    recoveryAttempts,
+  );
   try {
     const result = await createJob(
       input.executor,
@@ -98,5 +113,43 @@ export async function enqueueRewriteDraftForDraft(input: {
   } catch {
     input.logger?.warn('editorial.rewrite_enqueue.store_error', { draftId: input.draftId });
     return { kind: 'rejected', reason: 'store_error' };
+  }
+}
+
+/**
+ * Phase 77 — the ONE rewrite seam every caller shares (auto bridge,
+ * human-approval sweep, human-approval gate): read the stored block
+ * and either report the Soul text landed, report a `failed` draft
+ * that must wait (terminal reason, backoff not elapsed, or total cap
+ * spent — `isRewriteRecoveryDue` decides, the same function the
+ * handler re-checks at execution), or ensure the job exists — the
+ * initial job for an un-rewritten draft, a NEW round-seeded job for a
+ * due recovery. No scan of its own: callers already hold the document
+ * from their bounded scans, so recovery costs zero extra reads.
+ */
+export async function ensureRewriteJobForDocument(input: {
+  readonly executor: DbExecutor;
+  readonly draftId: string;
+  readonly documentJson: string;
+  readonly nowMs: number;
+  readonly logger?: Logger;
+}): Promise<'rewritten' | 'failed' | 'enqueued' | 'rejected'> {
+  const block = readRewriteBlock(input.documentJson);
+  if (block?.status === 'rewritten') return 'rewritten';
+  const recovery = block?.status === 'failed';
+  if (recovery && !isRewriteRecoveryDue(block, input.nowMs)) return 'failed';
+  try {
+    const outcome = await enqueueRewriteDraftForDraft({
+      executor: input.executor,
+      draftId: input.draftId,
+      nowMs: input.nowMs,
+      logger: input.logger,
+      // A due recovery always carries a valid attempts count
+      // (isRewriteRecoveryDue proved it); it seeds the round's job.
+      ...(recovery ? { recoveryAttempts: block.attempts } : {}),
+    });
+    return outcome.kind === 'rejected' ? 'rejected' : 'enqueued';
+  } catch {
+    return 'rejected';
   }
 }
