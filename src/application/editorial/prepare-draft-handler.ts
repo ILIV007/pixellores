@@ -153,6 +153,7 @@ import type { DbExecutor } from '../../adapters/db/db-executor';
 import {
   addSourceItemGamePageUrls,
   addSourceItemImage,
+  addSourceItemImages,
   commitEditorialResult,
   commitEditorialReuse,
   findDraftForStory,
@@ -273,6 +274,7 @@ import {
   type RecentStoryRow,
 } from '../../adapters/db/near-dup-store';
 import { extractSourceGamePageUrl } from '../../domain/game-links/game-page-links';
+import { extractImageUrlsFromRawJson } from '../../domain/media/image-url';
 import {
   categoriesFromRawJson,
   hasPiracyDownloadLanguage,
@@ -746,9 +748,14 @@ export function createEditorialPrepareDraftHandler(
     //          SAME text. Every failure logs a stable reason code only.
     let enrichment: ExaEnrichmentRecord | undefined;
     let capturedGamePageUrls: readonly string[] = [];
+    let capturedArticleImages: readonly string[] = [];
+    // Phase 83: a draft-selected item under 2 images wants article-body
+    // album media from the same direct fetch (rich text: one direct
+    // fetch only, album hosts only, never Exa — service-gated).
+    const wantMedia = extractImageUrlsFromRawJson(item.raw_json).length < 2;
     // Phase 78: thin AND uncertain-band (<2,000 chars) evidence gets
-    // the second look; rich evidence is never fetched.
-    if (excerpt.text.trim().length < EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS) {
+    // the second look; rich evidence is fetched only for Phase 83 media.
+    if (excerpt.text.trim().length < EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS || wantMedia) {
       if (options.enrichment?.enabled !== true || item.canonical_url === null) {
         if (!hasSufficientEvidence(excerpt.text)) {
           logger?.warn('editorial.prepare_draft.enrichment_reason', {
@@ -765,6 +772,11 @@ export function createEditorialPrepareDraftHandler(
             captureGamePageUrls: (urls) => {
               capturedGamePageUrls = urls;
             },
+            wantMedia,
+            title: item.title,
+            captureArticleImages: (urls) => {
+              capturedArticleImages = urls;
+            },
           });
           if (capturedGamePageUrls.length > 0) {
             // Best-effort provenance: a link merge never breaks a draft.
@@ -772,6 +784,15 @@ export function createEditorialPrepareDraftHandler(
               await addSourceItemGamePageUrls(executor, item.id, capturedGamePageUrls);
             } catch {
               logger?.warn('editorial.prepare_draft.game_page_urls_store_failed');
+            }
+          }
+          if (capturedArticleImages.length > 0) {
+            // Phase 83: merge BEFORE any AI call, hero first, cap 4.
+            // Best-effort like the link merge: media never breaks a draft.
+            try {
+              await addSourceItemImages(executor, item.id, capturedArticleImages);
+            } catch {
+              logger?.warn('editorial.prepare_draft.article_images_store_failed');
             }
           }
           if (enriched !== null) {

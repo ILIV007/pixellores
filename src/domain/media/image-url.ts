@@ -29,19 +29,44 @@ export function isHttpImageUrl(value: unknown): value is string {
     const code = value.charCodeAt(index);
     if (code <= 0x20 || code >= 0x7f) return false;
   }
-  return true;
+  // Phase 83: an emoji glyph is never a photo, at this shared root —
+  // Esports Insider's feed carried only WordPress emoji, which were
+  // stored as validated photos. Rejecting here also drops already-
+  // stored emoji URLs on read (extractImageUrlsFromRawJson).
+  try {
+    const u = new URL(value);
+    return !(
+      u.hostname === 's.w.org' ||
+      /\/(emoji|twemoji)\//i.test(u.pathname) ||
+      /twemoji/i.test(u.hostname)
+    );
+  } catch {
+    return false;
+  }
 }
 
-const IMAGE_SIZE_PARAMS = new Set(['width', 'w', 'height', 'h', 'quality', 'q']);
+const IMAGE_SIZE_PARAMS = new Set([
+  'width',
+  'w',
+  'height',
+  'h',
+  'quality',
+  'q',
+  'resize',
+  'fit',
+  'crop',
+]);
 /** Dedup key: same image at another size/quality is same photo (Phase 68). Only numeric size/quality params drop; content-identifying params stay. */
 export function normalizedImageUrlKey(url: string): string {
   try {
     const u = new URL(url);
     for (const [k, v] of [...u.searchParams.entries()])
-      if (IMAGE_SIZE_PARAMS.has(k.toLowerCase()) && /^\d+(?:\.\d+)?$/.test(v))
-        u.searchParams.delete(k);
+      if (IMAGE_SIZE_PARAMS.has(k.toLowerCase()) && /^[\d.,x%]+$/.test(v)) u.searchParams.delete(k);
     u.searchParams.sort();
     u.hash = '';
+    // Phase 83: WordPress size variants (shot-1024x576.jpg, shot-scaled.jpg)
+    // are the same photo as shot.jpg.
+    u.pathname = u.pathname.replace(/-(?:\d{2,5}x\d{2,5}|scaled)(\.[a-z]+)$/i, '$1');
     return u.toString();
   } catch {
     return url;
@@ -59,7 +84,9 @@ export function dedupeImageUrls(urls: readonly string[], max = 4): string[] {
     let name = '';
     try {
       const u = new URL(url);
-      const base = decodeURIComponent(u.pathname.split('/').pop() ?? '').toLowerCase();
+      const base = decodeURIComponent(u.pathname.split('/').pop() ?? '')
+        .toLowerCase()
+        .replace(/-(?:\d{2,5}x\d{2,5}|scaled)(\.[a-z]+)$/, '$1');
       if (base.length >= 16) name = `name:${base}`;
     } catch {
       /* URL key below still applies */

@@ -67,6 +67,7 @@ import {
 } from '../../domain/editorial/mapper';
 import { foldDigitsForNumberMatch } from '../../domain/editorial/fact-guard';
 import { isDirectMp4Url, isHttpImageUrl } from '../../domain/media/image-url';
+import { extractArticleImages, isArticleAlbumUrl } from '../../domain/media/article-images';
 import { extractAllowlistedGamePageHrefs } from '../../domain/game-links/game-page-links';
 import type {
   ExaEnrichmentRecord,
@@ -124,15 +125,24 @@ export interface EnrichThinExcerptOutcome {
   readonly imageUrl?: string;
 }
 
+export interface EnrichThinExcerptInput {
+  readonly canonicalUrl: string;
+  readonly excerptText: string;
+  /** Stable reason codes only (direct_thin, exa_transient, ...). */
+  readonly logReason?: (code: string) => void;
+  /** Phase 78: allowlisted store hrefs from the direct article fetch. */
+  readonly captureGamePageUrls?: (urls: readonly string[]) => void;
+  /** Phase 83: the draft-selected item has under 2 images. The direct
+   * fetch also captures article-body album images; rich evidence then
+   * gets ONE direct fetch only (never Exa) on album hosts. */
+  readonly wantMedia?: boolean;
+  /** Phase 83: headline, for the extractor's listicle guard. */
+  readonly title?: string;
+  readonly captureArticleImages?: (urls: readonly string[]) => void;
+}
+
 export interface ExaEnrichmentService {
-  enrichThinExcerpt(input: {
-    readonly canonicalUrl: string;
-    readonly excerptText: string;
-    /** Stable reason codes only (direct_thin, exa_transient, ...). */
-    readonly logReason?: (code: string) => void;
-    /** Phase 78: allowlisted store hrefs from the direct article fetch. */
-    readonly captureGamePageUrls?: (urls: readonly string[]) => void;
-  }): Promise<EnrichThinExcerptOutcome | null>;
+  enrichThinExcerpt(input: EnrichThinExcerptInput): Promise<EnrichThinExcerptOutcome | null>;
   factCheck(input: {
     readonly query: string;
     readonly missingTokens: readonly string[];
@@ -166,16 +176,14 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
     return sha256Hex(query).then((hash) => `exa:search:${hash}`);
   }
 
-  async function enrichThinExcerpt(input: {
-    readonly canonicalUrl: string;
-    readonly excerptText: string;
-    readonly logReason?: (code: string) => void;
-    readonly captureGamePageUrls?: (urls: readonly string[]) => void;
-  }): Promise<EnrichThinExcerptOutcome | null> {
+  async function enrichThinExcerpt(
+    input: EnrichThinExcerptInput,
+  ): Promise<EnrichThinExcerptOutcome | null> {
     const reason = input.logReason ?? (() => undefined);
     const originalChars = input.excerptText.length;
     const originalTrimmed = input.excerptText.trim().length;
-    if (originalTrimmed >= EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS) {
+    const rich = originalTrimmed >= EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS;
+    if (rich && !(input.wantMedia === true && isArticleAlbumUrl(input.canonicalUrl))) {
       return null; // rich evidence: no fetch, no Exa, no waste
     }
     const thin = !hasSufficientEvidence(input.excerptText);
@@ -199,8 +207,11 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
     const fetchedAtMs = nowMs();
 
     // ---- 1. Direct article fetch first: free, and the article itself.
-    const direct = await directFetchArticle(safeFetch, input.canonicalUrl, host);
+    const direct = await directFetchArticle(safeFetch, input.canonicalUrl, host, input);
     if (direct.gamePageUrls.length > 0) input.captureGamePageUrls?.(direct.gamePageUrls);
+    if (direct.articleImages.length > 0) input.captureArticleImages?.(direct.articleImages);
+    // Phase 83 media-only: rich text is never replaced and Exa never runs.
+    if (rich) return null;
     let fallback: EnrichThinExcerptOutcome | null = null;
     if (direct.text !== null && accepts(direct.text)) {
       fallback = {
@@ -457,10 +468,12 @@ async function directFetchArticle(
   safeFetch: SafeFetchExecutor,
   url: string,
   host: string,
+  media: { readonly wantMedia?: boolean; readonly title?: string },
 ): Promise<{
   readonly text: string | null;
   readonly reason: string;
   readonly gamePageUrls: readonly string[];
+  readonly articleImages: readonly string[];
 }> {
   const twin = host.startsWith('www.') ? host.slice(4) : `www.${host}`;
   const result = await safeFetch({
@@ -471,16 +484,39 @@ async function directFetchArticle(
     maxRedirects: EXA_DIRECT_FETCH_MAX_REDIRECTS,
     allowedHosts: [host, twin],
   });
-  if (!result.ok) return { text: null, reason: `direct_${result.reason}`, gamePageUrls: [] };
+  if (!result.ok)
+    return { text: null, reason: `direct_${result.reason}`, gamePageUrls: [], articleImages: [] };
   if (result.status !== 200)
-    return { text: null, reason: `direct_http_${result.status}`, gamePageUrls: [] };
+    return {
+      text: null,
+      reason: `direct_http_${result.status}`,
+      gamePageUrls: [],
+      articleImages: [],
+    };
   const text = htmlToText(result.bodyText);
   // Phase 78: store hrefs from the SAME article block the text came
   // from — nav/sidebar links (another game) never enter.
-  const gamePageUrls = extractAllowlistedGamePageHrefs(articleHtml(result.bodyText));
+  const block = articleHtml(result.bodyText);
+  const gamePageUrls = extractAllowlistedGamePageHrefs(block);
+  // Phase 83: same fetch, same isolated block — album images only when
+  // the caller asked (item under 2 images); extractor gates the host.
+  const articleImages =
+    media.wantMedia === true
+      ? extractArticleImages({
+          html: result.bodyText,
+          bodyHtml: block,
+          articleUrl: url,
+          title: media.title,
+        })
+      : [];
   return text.length > 0
-    ? { text: text.slice(0, EDITORIAL_EXCERPT_MAX_CHARS), reason: 'direct_ok', gamePageUrls }
-    : { text: null, reason: 'direct_empty', gamePageUrls };
+    ? {
+        text: text.slice(0, EDITORIAL_EXCERPT_MAX_CHARS),
+        reason: 'direct_ok',
+        gamePageUrls,
+        articleImages,
+      }
+    : { text: null, reason: 'direct_empty', gamePageUrls, articleImages };
 }
 
 /** ADR-0106: article/main only when present — nav/sidebar boilerplate

@@ -2353,3 +2353,13 @@ design; see the Phase 1B section above.)_
       excerpt truth check + claimsContradicted guard; per-attempt
       Gemini ai_runs; closed safe Telegram error detail in
       last_error. Manual pipeline run honestly still partial.
+
+## Phase 83 — article albums (ADR-0114, app 1.79.0)
+
+- [x] Source-article albums for Xbox Wire / PlayStation Blog /
+      Gematsu / VGC: scoped article-body extractor on the existing
+      enrichment fetch (wantMedia under 2 images; rich text one
+      direct fetch only, never Exa), hero first cap 4, listicle and
+      chrome filters, size-variant dedup, emoji-photo root fix.
+      No migration/cron/send-path change. Natural distinct-album
+      proof pending.

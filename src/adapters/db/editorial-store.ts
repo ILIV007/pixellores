@@ -230,6 +230,17 @@ export async function addSourceItemImage(
   id: string,
   imageUrl: string,
 ): Promise<void> {
+  return addSourceItemImages(executor, id, [imageUrl]);
+}
+
+/** Phase 83: merge article-body album images into raw_json. Stored
+ * images stay first (the feed/og hero leads the album), then the new
+ * URLs in body order, shared dedup, cap 4. */
+export async function addSourceItemImages(
+  executor: DbExecutor,
+  id: string,
+  imageUrls: readonly string[],
+): Promise<void> {
   const raw = await findSourceItemRawJson(executor, id);
   if (raw === null) return;
   let rec: Record<string, unknown>;
@@ -238,7 +249,7 @@ export async function addSourceItemImage(
   } catch {
     return;
   }
-  const urls = dedupeImageUrls([...extractImageUrlsFromRawJson(raw), imageUrl], 4);
+  const urls = dedupeImageUrls([...extractImageUrlsFromRawJson(raw), ...imageUrls], 4);
   if (!urls.length) return;
   rec['imageUrl'] = urls[0];
   if (urls.length > 1) rec['imageUrls'] = urls;
