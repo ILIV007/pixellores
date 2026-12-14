@@ -22,6 +22,9 @@ export const aiRewriteOutputSchema = z
     verdict: z.string().min(1).max(300),
     categoryEmoji: z.enum(SOUL_CATEGORY_EMOJIS),
     trustLabel: z.enum(SOUL_TRUST_LABELS),
+    // Phase 82 (v7): prompt requires it; optional so a model that omits
+    // it is judged by the other guards, not lost to schema alone.
+    claimsContradicted: z.boolean().optional(),
   })
   .strict();
 

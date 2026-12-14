@@ -74,17 +74,48 @@ const ERROR_MESSAGES: Readonly<Record<TelegramApiErrorCode, string>> = {
   telegram_response_invalid: 'Telegram API returned an invalid response',
 };
 
+/** Phase 82: CLOSED safe detail from a Telegram description — the raw
+ * text (which can carry URLs/ids/content) never leaves this boundary;
+ * unknown descriptions stay undetailed rather than stored. */
+export function telegramErrorDetail(description: unknown): string | undefined {
+  if (typeof description !== 'string') return undefined;
+  const d = description.toLowerCase();
+  const table: readonly (readonly [RegExp, string])[] = [
+    [/caption is too long/, 'caption_too_long'],
+    [/message is too long|text is too long/, 'message_too_long'],
+    [/can't parse|parse entities|entities/, 'entities_invalid'],
+    [/failed to get http url|wrong type of the web page|url content/, 'media_url_unfetchable'],
+    [/wrong file identifier|file_id|file reference/, 'file_id_invalid'],
+    [/photo.*dimension|dimension.*photo|image.*dimension/, 'photo_dimensions'],
+    [/file is too big|too large/, 'file_too_big'],
+    [/chat not found/, 'chat_not_found'],
+    [/not enough rights|no rights|chat_write_forbidden/, 'no_rights'],
+    [/blocked|kicked|deactivated/, 'bot_blocked'],
+    [/message to (edit|delete|pin) not found|message_id_invalid/, 'message_not_found'],
+    [/message is not modified/, 'not_modified'],
+    [/media group|album/, 'media_group_invalid'],
+    [/video/, 'video_invalid'],
+    [/photo|image/, 'photo_invalid'],
+    [/button|reply markup|inline keyboard/, 'markup_invalid'],
+    [/unsupported/, 'unsupported'],
+    [/too many requests|flood/, 'flood'],
+  ];
+  return table.find(([re]) => re.test(d))?.[1];
+}
+
 export class TelegramApiError extends Error {
   readonly code: TelegramApiErrorCode;
   readonly retryable: boolean;
   readonly httpStatus?: number;
   readonly retryAfterMs?: number;
+  readonly detail?: string;
 
   constructor(
     code: TelegramApiErrorCode,
     options: {
       readonly httpStatus?: number;
       readonly retryAfterMs?: number;
+      readonly detail?: string;
       readonly cause?: unknown;
     } = {},
   ) {
@@ -98,6 +129,7 @@ export class TelegramApiError extends Error {
       code === 'telegram_server_error';
     this.httpStatus = options.httpStatus;
     this.retryAfterMs = options.retryAfterMs;
+    this.detail = options.detail;
   }
 }
 
@@ -628,10 +660,13 @@ export function createBotApiClient(
 
     if (response.status !== 200) {
       const code = classifyHttpStatus(response.status);
-      const retryAfterMs =
-        code === 'telegram_rate_limited' ? await readRetryAfterMs(response) : undefined;
-      logger?.warn('telegram.api.error', { method, code });
-      throw new TelegramApiError(code, { httpStatus: response.status, retryAfterMs });
+      const err = await readErrorEnvelope(response);
+      logger?.warn('telegram.api.error', { method, code, detail: err.detail });
+      throw new TelegramApiError(code, {
+        httpStatus: response.status,
+        retryAfterMs: code === 'telegram_rate_limited' ? err.retryAfterMs : undefined,
+        detail: err.detail,
+      });
     }
 
     // 2xx: parse the bounded JSON envelope { ok, result, ... }.
@@ -658,8 +693,9 @@ export function createBotApiClient(
         code === 'telegram_rate_limited'
           ? safeRetryAfterMs(parameters?.['retry_after'])
           : undefined;
-      logger?.warn('telegram.api.error', { method, code });
-      throw new TelegramApiError(code, { httpStatus: status, retryAfterMs });
+      const detail = telegramErrorDetail(envelope['description']);
+      logger?.warn('telegram.api.error', { method, code, detail });
+      throw new TelegramApiError(code, { httpStatus: status, retryAfterMs, detail });
     }
 
     const parsed = parseResult(envelope['result']);
@@ -671,17 +707,22 @@ export function createBotApiClient(
   }
 
   /** Bounded 429/error payload read — failures only mean "no retry_after". */
-  async function readRetryAfterMs(response: Response): Promise<number | undefined> {
+  async function readErrorEnvelope(
+    response: Response,
+  ): Promise<{ retryAfterMs?: number; detail?: string }> {
     try {
       const text = await readResponseBounded(response);
       const body: unknown = JSON.parse(text);
-      if (!isRecord(body)) return undefined;
+      if (!isRecord(body)) return {};
       const parameters = isRecord(body['parameters']) ? body['parameters'] : undefined;
-      return safeRetryAfterMs(parameters?.['retry_after']);
+      return {
+        retryAfterMs: safeRetryAfterMs(parameters?.['retry_after']),
+        detail: telegramErrorDetail(body['description']),
+      };
     } catch {
       // An unreadable/unbounded error payload never masks the classified
       // status error; retry_after is best-effort and stays bounded.
-      return undefined;
+      return {};
     }
   }
 

@@ -97,6 +97,13 @@ export function classifySendOutcome(error: unknown): SendOutcome {
   if (typeof code !== 'string' || code.length === 0 || code.length > 64) {
     return { kind: 'uncertain', code: 'unknown_error' };
   }
+  // Phase 82: closed safe detail (adapter-mapped, re-validated here) so
+  // last_error says telegram_bad_request:caption_too_long, never raw text.
+  const rawDetail = (error as { detail?: unknown }).detail;
+  const detailed =
+    typeof rawDetail === 'string' && /^[a-z_]{1,40}$/.test(rawDetail)
+      ? `${code}:${rawDetail}`
+      : code;
   if (code === 'telegram_rate_limited') {
     const rawRetryAfterMs = (error as { retryAfterMs?: unknown }).retryAfterMs;
     return {
@@ -104,7 +111,7 @@ export function classifySendOutcome(error: unknown): SendOutcome {
       retryable: true,
       hold: false,
       retryAfterMs: isValidRetryAfterMs(rawRetryAfterMs) ? rawRetryAfterMs : null,
-      code,
+      code: detailed,
     };
   }
   if (HOLD_CODES.has(code)) {
@@ -113,13 +120,13 @@ export function classifySendOutcome(error: unknown): SendOutcome {
       retryable: false,
       hold: true,
       retryAfterMs: null,
-      code,
+      code: detailed,
     };
   }
   if (UNCERTAIN_CODES.has(code)) {
-    return { kind: 'uncertain', code };
+    return { kind: 'uncertain', code: detailed };
   }
   // An unknown code in the adapter's vocabulary growth stays uncertain —
   // never guessed into a proved outcome.
-  return { kind: 'uncertain', code };
+  return { kind: 'uncertain', code: detailed };
 }

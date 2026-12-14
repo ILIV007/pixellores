@@ -442,7 +442,7 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     const rewrite = document['rewrite'] as Record<string, unknown>;
     expect(rewrite['status']).toBe('rewritten');
     expect(rewrite['model']).toBe('gemini-3.5-flash-lite');
-    expect(rewrite['promptVersion']).toBe('pixel-news-rewrite-v6');
+    expect(rewrite['promptVersion']).toBe('pixel-news-rewrite-v7');
     expect(rewrite['soulVersion']).toBe('v1');
     expect(rewrite['attempts']).toBe(1);
     // Claims are untouched: the rewrite re-voices, it never re-extracts.
@@ -461,7 +461,7 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     });
     expect(run?.status).toBe('succeeded');
     expect(run?.model).toBe('gemini-3.5-flash-lite');
-    expect(run?.prompt_version).toBe('pixel-news-rewrite-v6');
+    expect(run?.prompt_version).toBe('pixel-news-rewrite-v7');
     expect(run?.error_code).toBeNull();
   });
 
@@ -921,5 +921,70 @@ describe('Phase 77 rewrite recovery over real D1', () => {
       id: await rewriteJobIdForDraft(DRAFT_ID, undefined, 2),
       status: 'pending',
     });
+  });
+});
+
+describe('Phase 82 — msg 106 shape: stale claims never rewritten', () => {
+  it('recovery of a pre-v8 draft with inverted claims retires it, zero Gemini calls', async () => {
+    const harness = await createHarness();
+    const doc = JSON.parse(buildRawDraftJson()) as Record<string, unknown>;
+    doc['headlineFa'] = 'FURIA قهرمان ماینر شد';
+    doc['modelClaims'] = [
+      {
+        text: 'FURIA با نتیجه 2-0 NAVI را در فینال برد و قهرمان شد',
+        evidenceIds: [ITEM_ID],
+        status: 'unverified',
+      },
+    ];
+    (doc['sourceReport'] as Record<string, unknown>)['excerptText'] =
+      'FURIA beat THE ONE 2-0 in the semifinal to reach a second straight Major final, where they will face NAVI.';
+    doc['rewrite'] = {
+      status: 'failed',
+      reason: 'deadline_exceeded',
+      attempts: 3,
+      failedAtMs: NOW - 3 * 60 * 60 * 1000,
+      promptVersion: 'pixel-news-rewrite-v6',
+      soulVersion: 'v1',
+    };
+    await seedStoryAndDraft(harness.executor, { documentJson: JSON.stringify(doc) });
+    await harness.executor.run({
+      sql: `INSERT INTO ai_runs (id, task, provider, model, prompt_version, input_hash, status,
+              latency_ms, input_tokens, output_tokens, error_code, error_message, created_at, completed_at)
+            VALUES ('run-old', 'news_draft', 'workers-ai', 'm', 'pixel-news-draft-v7', 'h',
+              'succeeded', 1, 1, 1, NULL, NULL, ?, ?)`,
+      params: [NOW, NOW],
+    });
+    await harness.executor.run({
+      sql: `UPDATE drafts SET ai_run_id = 'run-old' WHERE id = ?`,
+      params: [DRAFT_ID],
+    });
+    expect((await harness.runHandler({ portOutcomes: [] })).kind).toBe('success');
+    const rewrite = parseStoredDocument((await harness.readDraft())?.documentJson ?? '')[
+      'rewrite'
+    ] as Record<string, unknown>;
+    expect(rewrite['status']).toBe('failed');
+    expect(rewrite['reason']).toBe('stale_draft_prompt');
+    expect(await harness.countAiRuns('news_rewrite')).toBe(0);
+  });
+
+  it('claimsContradicted refuses every model; one ai_runs row per real Gemini call', async () => {
+    const harness = await createHarness();
+    await seedStoryAndDraft(harness.executor);
+    const bad = JSON.stringify({ ...JSON.parse(VALID_REWRITE_JSON), claimsContradicted: true });
+    await harness.runHandler({
+      portOutcomes: [
+        { kind: 'ok', rawText: bad, usage: { inputTokens: 10, outputTokens: 5 } },
+        { kind: 'ok', rawText: bad },
+        { kind: 'ok', rawText: bad },
+      ],
+    });
+    const doc = parseStoredDocument((await harness.readDraft())?.documentJson ?? '');
+    expect((doc['rewrite'] as Record<string, unknown>)['status']).not.toBe('rewritten');
+    expect(doc['headlineFa']).toBe('تیتر خام');
+    expect(await harness.countAiRuns('news_rewrite')).toBe(3);
+    const rows = await harness.executor.query<{ model: string }>({
+      sql: `SELECT model FROM ai_runs WHERE task = 'news_rewrite'`,
+    });
+    expect(new Set(rows.rows.map((r) => r.model)).size).toBe(3);
   });
 });

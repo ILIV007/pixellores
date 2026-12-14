@@ -147,3 +147,4 @@ ADR is written only when a decision is actually made.
 - [ADR-0110 — Observability (Phase 79: intake verdicts persisted in raw_json, change-only CAS, panel reads stamp; one ai_runs row per real draft provider attempt <=3, skips never fabricated; app 1.75.0 schema 17)](adr-0110-observability.md)
 - [ADR-0111 — Panel + spoiler (Phase 80: freshest manual, web scheduled post Tehran/quiet-guarded, real spoiler entity; pipeline-run not claimed; app 1.76.0 schema 17)](adr-0111-panel-spoiler.md)
 - [ADR-0112 — Parked lanes + default-off tools source (Phase 81: watchlist/entity/P0 parked with triggers, tools list OD-025, GamerPower design OD-026; docs only, app 1.77.0 schema 17)](adr-0112-parked-lanes.md)
+- [ADR-0113 — Checkup fixes (Phase 82: msg 106 stale-prompt retirement + rewrite v7 excerpt truth check, per-attempt Gemini ai_runs, closed Telegram detail; app 1.78.0 schema 17)](adr-0113-checkup-fixes.md)

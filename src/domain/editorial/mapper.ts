@@ -513,7 +513,7 @@ export interface EditorialDraftRewriteBlock {
   readonly status: 'rewritten' | 'failed' | 'pending';
   /** Provider that authored the final text ('gemini' — never Workers AI). */
   readonly model: string;
-  /** Rewrite prompt version (pixel-news-rewrite-v6, Phase 77). */
+  /** Rewrite prompt version (pixel-news-rewrite-v7, Phase 77). */
   readonly promptVersion: string;
   /** Soul version the rewrite prompt encodes (v1). */
   readonly soulVersion: string;
@@ -591,6 +591,9 @@ export interface RewriteDraftInput {
   readonly summaryFa: string;
   readonly claimTexts: readonly string[];
   readonly sourceName: string;
+  /** Phase 82: stored source excerpt ('' when absent) — the rewrite
+   * verifies claims against it, never as a new fact source. */
+  readonly excerptText: string;
   /** Rewrite invocations already spent on this draft (0 when absent). */
   readonly attemptsSpent: number;
   /** True when the document is already marked rewrite.failed. */
@@ -685,6 +688,10 @@ export function parseDraftDocumentForRewrite(documentJson: string): RewriteDraft
     summaryFa,
     claimTexts,
     sourceName,
+    excerptText:
+      typeof (sourceReport as Record<string, unknown>)['excerptText'] === 'string'
+        ? ((sourceReport as Record<string, unknown>)['excerptText'] as string)
+        : '',
     attemptsSpent,
     alreadyFailed,
     alreadyRewritten,
