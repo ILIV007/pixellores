@@ -3,8 +3,12 @@
  * between the Soul rewrite's markup and Telegram entities.
  *
  * The model returns `**…**` bold spans (headline + main figure) and
- * `> …` quote lines (quote + attribution). This module turns them into
- * Telegram entities (bold / blockquote) on the marker-stripped text.
+ * `> …` quote lines (quote + attribution); Phase 86 (ADR-0117) adds
+ * the source dialect from `entities-markdown.ts` — `[label](url)`
+ * hidden links and `` `code` ``. This module turns them into Telegram
+ * entities on the marker-stripped text. Links/code parse before bold,
+ * so `**[x](url)**` keeps the link and drops the wrapper, never the
+ * reverse; code inside a quote stays plain (the envelope isolates it).
  *
  * Fail-closed by construction:
  * - a `**` pair is converted only when it is single-line, non-empty and
@@ -32,9 +36,18 @@ export interface FormMarkersResult {
   readonly entities: readonly RichTextEntity[];
 }
 
-/** True when the text carries any form #4 marker (cheap pre-check for the rich decision). */
+/** `[label](url)` or `` `code` `` on one line; the URL may carry the
+ * Persian normalizer's bidi isolation marks (stripped on parse). */
+const LINK_OR_CODE = /\[([^\]\n]+)\]\(([^\s()]+)\)|`([^`\n]+)`/g;
+const MARKER_URL = /^(?:(?:https?|tg):\/\/|(?:mailto|tel):)[^\s()]+$/i;
+
+/** True when the text carries any marker (cheap pre-check for the rich decision). */
 export function hasFormMarkers(text: string): boolean {
-  return /\*\*[^\n*]+\*\*/.test(text) || /^> /m.test(text);
+  return (
+    /\*\*[^\n*]+\*\*/.test(text) ||
+    /^> /m.test(text) ||
+    /\[[^\]\n]+\]\([^\s()]+\)|`[^`\n]+`/.test(text)
+  );
 }
 
 /**
@@ -45,7 +58,7 @@ export function hasFormMarkers(text: string): boolean {
 export function parseFormMarkers(text: string): FormMarkersResult {
   const lines = text.split('\n');
   let out = '';
-  const bold: RichTextEntity[] = [];
+  const inline: RichTextEntity[] = [];
   const quoteRuns: Array<{ start: number; end: number }> = [];
   let currentQuote: { start: number; end: number } | null = null;
 
@@ -70,27 +83,55 @@ export function parseFormMarkers(text: string): FormMarkersResult {
     }
     const lineStart = out.length;
 
-    // Bold spans within this line's content. Segments between matches
-    // are emitted with any leftover `**` stripped (unbalanced markers
-    // never reach the channel as literal text).
-    const pattern = /\*\*([^\n*]+)\*\*/g;
+    // Bold spans in one plain segment. Text between matches is emitted
+    // with any leftover `**` stripped (unbalanced markers never reach
+    // the channel as literal text).
+    const emitWithBold = (segment: string): void => {
+      const pattern = /\*\*([^\n*]+)\*\*/g;
+      let cursor = 0;
+      let match: RegExpExecArray | null;
+      while ((match = pattern.exec(segment)) !== null) {
+        const inner = match[1] ?? '';
+        if (inner.trim().length === 0) {
+          continue; // whitespace-only pair: segment strip below
+        }
+        out += segment.slice(cursor, match.index).replaceAll('**', '');
+        const spanStart = out.length;
+        out += inner;
+        inline.push({ type: 'bold', offset: spanStart, length: inner.length });
+        cursor = match.index + match[0].length;
+      }
+      out += segment.slice(cursor).replaceAll('**', '');
+    };
+    // Links/code first (ADR-0117); an invalid URL or empty span is not
+    // a marker and stays in the plain segment around it.
+    const tokens = new RegExp(LINK_OR_CODE.source, 'g');
     let cursor = 0;
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(content)) !== null) {
-      const inner = match[1] ?? '';
-      const matchStart = match.index;
-      if (inner.trim().length === 0) {
-        // Whitespace-only pair: not a bold span — leave it for the
-        // segment strip below (markers go, the whitespace stays).
+    let token: RegExpExecArray | null;
+    while ((token = tokens.exec(content)) !== null) {
+      const url = (token[2] ?? '').replace(/[\u2066\u2069]/g, '');
+      const label = (token[1] ?? '').replaceAll('**', '');
+      const code = token[3];
+      if (code === undefined && (label.trim().length === 0 || !MARKER_URL.test(url))) {
         continue;
       }
-      out += content.slice(cursor, matchStart).replaceAll('**', '');
+      if (code !== undefined && code.trim().length === 0) {
+        continue;
+      }
+      emitWithBold(content.slice(cursor, token.index));
       const spanStart = out.length;
-      out += inner;
-      bold.push({ type: 'bold', offset: spanStart, length: inner.length });
-      cursor = matchStart + match[0].length;
+      if (code !== undefined) {
+        out += code;
+        if (!isQuote) {
+          inline.push({ type: 'code', offset: spanStart, length: code.length });
+        }
+      } else {
+        out += label;
+        inline.push({ type: 'text_link', offset: spanStart, length: label.length, url });
+      }
+      cursor = token.index + token[0].length;
     }
-    out += content.slice(cursor).replaceAll('**', '');
+    emitWithBold(content.slice(cursor));
     const lineEnd = out.length;
 
     if (isQuote && content.length > 0) {
@@ -108,7 +149,7 @@ export function parseFormMarkers(text: string): FormMarkersResult {
   flushQuote();
 
   const entities: RichTextEntity[] = [
-    ...bold,
+    ...inline,
     ...quoteRuns
       .filter((run) => run.end > run.start)
       .map((run) => ({

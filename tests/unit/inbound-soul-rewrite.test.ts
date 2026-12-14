@@ -16,7 +16,7 @@ describe('inbound Soul rewriter adapter', () => {
   const ATTEMPT: AiAttemptRecord = {
     provider: 'gemini',
     modelId: 'gemini-3.5-flash-lite',
-    promptVersion: 'pixel-inbound-soul-rewrite-v1',
+    promptVersion: 'pixel-inbound-soul-rewrite-v2',
     outcome: 'succeeded',
     durationMs: 10,
   };
@@ -41,7 +41,7 @@ describe('inbound Soul rewriter adapter', () => {
         {
           provider: 'gemini',
           modelId: 'gemini-3.5-flash-lite',
-          promptVersion: 'pixel-inbound-soul-rewrite-v1',
+          promptVersion: 'pixel-inbound-soul-rewrite-v2',
         },
       ],
       attempts: [ATTEMPT],

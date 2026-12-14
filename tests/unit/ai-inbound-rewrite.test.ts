@@ -117,7 +117,7 @@ function baseInboundRewriteService(
 }
 
 describe('rewrite service — inbound Soul rewrite (ADR-0073 §1–§2)', () => {
-  it('rewrites with Gemini only, prompt v1, the inbound token cap, markers intact', async () => {
+  it('rewrites with Gemini only, prompt v2, the inbound token cap, markers intact', async () => {
     const { service, port } = baseInboundRewriteService();
     const outcome = await service.rewriteInboundPost(INBOUND_REQUEST);
     expect(outcome.kind).toBe('rewritten');
@@ -127,15 +127,15 @@ describe('rewrite service — inbound Soul rewrite (ADR-0073 §1–§2)', () => 
       expect(outcome.text).toContain('> Best trailer of the year');
       expect(outcome.modelId).toBe('gemini-3.5-flash-lite');
       expect(outcome.attempts).toHaveLength(1);
-      expect(outcome.attempts[0]?.promptVersion).toBe('pixel-inbound-soul-rewrite-v1');
+      expect(outcome.attempts[0]?.promptVersion).toBe('pixel-inbound-soul-rewrite-v2');
     }
     expect(port.calls).toHaveLength(1);
     expect(port.calls[0]?.maxOutputTokens).toBe(AI_INBOUND_REWRITE_MAX_OUTPUT_TOKENS);
     expect(AI_INBOUND_REWRITE_MAX_OUTPUT_TOKENS).toBe(2048);
-    expect(AI_INBOUND_REWRITE_PROMPT_VERSION).toBe('pixel-inbound-soul-rewrite-v1');
+    expect(AI_INBOUND_REWRITE_PROMPT_VERSION).toBe('pixel-inbound-soul-rewrite-v2');
     expect(
       port.calls[0]?.messages.some((message) =>
-        message.content.includes('pixel-inbound-soul-rewrite-v1'),
+        message.content.includes('pixel-inbound-soul-rewrite-v2'),
       ),
     ).toBe(true);
   });

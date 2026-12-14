@@ -60,8 +60,12 @@ export const INBOUND_STRINGS = {
     fa: 'این پیش‌نمایش منقضی شده است (۲۴ ساعت). برای انتشار، پست را دوباره بفرستید.',
   } satisfies Localized,
   inboundUnsafeLink: {
-    en: 'This post contains a link that can never be published (magnet link). Nothing was sent.',
-    fa: 'این پست لینکی دارد که هرگز قابل انتشار نیست (لینک magnet). چیزی ارسال نشد.',
+    en: 'This post contains a piracy/download or magnet link that can never be published. Nothing was sent.',
+    fa: 'این پست لینک دانلود غیرقانونی یا magnet دارد که هرگز قابل انتشار نیست. چیزی ارسال نشد.',
+  } satisfies Localized,
+  inboundInvalidContent: {
+    en: 'This post could not be read safely (oversized or malformed caption/formatting). Nothing was sent — please resend it as plain text or a shorter caption.',
+    fa: 'این پست به‌صورت امن خوانده نشد (کپشن یا قالب‌بندی بیش‌ازحد بزرگ یا خراب است). چیزی ارسال نشد — لطفاً به‌صورت متن ساده یا کپشن کوتاه‌تر دوباره بفرستید.',
   } satisfies Localized,
   inboundAlreadyPending: {
     en: 'This post already has a pending approval preview.',

@@ -27,6 +27,7 @@ import {
   escapeTelegramHtml,
   telegramBlockquote,
   wrapTelegramHtml,
+  wrapTelegramLink,
   type TelegramSafeHtml,
 } from '../../admin/telegram-html';
 import type { AdminUiLanguage } from '../../admin/ui-language';
@@ -47,6 +48,8 @@ import {
   type GamingCategory,
 } from '../../domain/inbound/classifier';
 import { cleanInboundText } from '../../domain/inbound/cleaner';
+import { entitiesToMarkdown } from '../../domain/inbound/entities-markdown';
+import { hasPiracyDownloadLanguage } from '../../domain/publishing/topic-filter';
 import { hasFormMarkers } from '../../domain/inbound/form-markers';
 import {
   formatInboundPost,
@@ -289,11 +292,11 @@ function envelopeForPart(part: InboundPostPart) {
 }
 
 /**
- * Render one part's form #4 entities as classic HTML (ADR-0073 §4):
- * bold spans become <b>, blockquote spans become <blockquote>, with
- * nesting (bold inside a quote) preserved. Entities never cross — the
- * marker parser guarantees bold strictly inside blockquote; a crossing
- * or equal-range set fails closed to null and the caller falls back to
+ * Render one part's entities as classic HTML (ADR-0073 §4, ADR-0117):
+ * bold <b>, blockquote <blockquote>, code <code>, a hidden text_link
+ * <a> (a non-https target keeps its URL visible in parentheses, never
+ * silently lost), nesting preserved. A crossing set, or equal ranges
+ * of the same type, fails closed to null and the caller falls back to
  * plain escaped text.
  */
 export function renderInboundEntitiesToHtml(
@@ -303,7 +306,12 @@ export function renderInboundEntitiesToHtml(
   if (entities.length === 0) {
     return escapeTelegramHtml(text);
   }
-  const sorted = [...entities].sort((a, b) => a.offset - b.offset || b.length - a.length);
+  const sorted = [...entities].sort(
+    (a, b) =>
+      a.offset - b.offset ||
+      b.length - a.length ||
+      (a.type === 'blockquote' ? 0 : 1) - (b.type === 'blockquote' ? 0 : 1),
+  );
   for (let i = 0; i < sorted.length; i += 1) {
     for (let j = i + 1; j < sorted.length; j += 1) {
       const a = sorted[i]!;
@@ -318,7 +326,7 @@ export function renderInboundEntitiesToHtml(
       if (!aContainsB && !bContainsA) {
         return null;
       }
-      if (a.offset === b.offset && aEnd === bEnd) {
+      if (a.offset === b.offset && aEnd === bEnd && a.type === b.type) {
         return null;
       }
     }
@@ -340,7 +348,12 @@ export function renderInboundEntitiesToHtml(
       if (entity.offset < cursor) {
         continue;
       }
-      if (entity.type !== 'bold' && entity.type !== 'blockquote') {
+      if (
+        entity.type !== 'bold' &&
+        entity.type !== 'blockquote' &&
+        entity.type !== 'code' &&
+        entity.type !== 'text_link'
+      ) {
         return null;
       }
       if (entity.offset > cursor) {
@@ -350,7 +363,20 @@ export function renderInboundEntitiesToHtml(
       if (inner === null) {
         return null;
       }
-      parts.push(wrapTelegramHtml(entity.type === 'bold' ? 'b' : 'blockquote', inner));
+      if (entity.type === 'text_link') {
+        const url = entity.url ?? '';
+        parts.push(
+          wrapTelegramLink(url, inner) ??
+            (`${inner}${escapeTelegramHtml(` (${url})`)}` as TelegramSafeHtml),
+        );
+      } else {
+        parts.push(
+          wrapTelegramHtml(
+            entity.type === 'bold' ? 'b' : entity.type === 'code' ? 'code' : 'blockquote',
+            inner,
+          ),
+        );
+      }
       cursor = entity.offset + entity.length;
     }
     if (end > cursor) {
@@ -425,8 +451,8 @@ function parseStoredContent(json: string): StoredInboundContent | null {
     if (typeof partRecord.text !== 'string' || partRecord.text.length === 0) {
       return null;
     }
-    // Form #4 entities (ADR-0073 §3): the bare {type, offset, length}
-    // shape only, in-range against the part text. A corrupt entity set
+    // Entities (ADR-0073 §3, ADR-0117): {type, offset, length} plus a
+    // url on text_link only, in-range against the part text. A corrupt set
     // rejects the whole stored content (the approve path answers
     // storedContentCorrupt, never publishes).
     const entities = partRecord.entities;
@@ -440,7 +466,7 @@ function parseStoredContent(json: string): StoredInboundContent | null {
         }
         const entityRecord = entity as Record<string, unknown>;
         for (const key of Object.keys(entityRecord)) {
-          if (key !== 'type' && key !== 'offset' && key !== 'length') {
+          if (key !== 'type' && key !== 'offset' && key !== 'length' && key !== 'url') {
             return null;
           }
         }
@@ -468,6 +494,13 @@ function parseStoredContent(json: string): StoredInboundContent | null {
           (entityRecord.offset as number) + (entityRecord.length as number) >
           (partRecord.text as string).length
         ) {
+          return null;
+        }
+        if (entityRecord.type === 'text_link') {
+          if (typeof entityRecord.url !== 'string' || entityRecord.url.length === 0) {
+            return null;
+          }
+        } else if (entityRecord.url !== undefined) {
           return null;
         }
       }
@@ -504,7 +537,8 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
     | { readonly ok: true; readonly processed: ProcessedPost }
     | {
         readonly ok: false;
-        readonly reason: 'no_text_content' | 'unsafe_link' | 'unsupported_media' | 'album';
+        readonly reason:
+          'no_text_content' | 'unsafe_link' | 'unsupported_media' | 'album' | 'invalid_content';
       }
   > {
     // Document + album are slice-8 work (media/R2): an explicit honest
@@ -518,8 +552,35 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
       return { ok: false, reason: 'unsupported_media' };
     }
 
-    const sourceText = input.text ?? '';
-    if (!input.hasText && media === undefined) {
+    // Phase 86 (ADR-0117): the caption IS the text of a media message
+    // (Telegram sends no `text` there — reading only `input.text`
+    // dropped every caption), and validated entities travel through
+    // clean/rewrite as the markdown dialect so a hidden link's URL is
+    // never lost. A typed-bad or envelope-invalid extraction is an
+    // honest rejection, never an empty post.
+    const extraction = media !== undefined ? input.richCaption : input.richText;
+    let sourceText = media !== undefined ? '' : (input.text ?? '');
+    let sourceMarkers = false;
+    let sourceHadEntities = false;
+    if (extraction !== undefined) {
+      if (!extraction.ok) {
+        return { ok: false, reason: 'invalid_content' };
+      }
+      const envelope = createRichTextEnvelope({
+        kind: extraction.kind,
+        text: extraction.text,
+        entities: extraction.entities,
+      });
+      if (!envelope.ok) {
+        logger.warn('inbound.pipeline.invalid_content', { reason: envelope.reason });
+        return { ok: false, reason: 'invalid_content' };
+      }
+      const markdown = entitiesToMarkdown(envelope.envelope);
+      sourceText = markdown.text;
+      sourceMarkers = markdown.hasMarkers;
+      sourceHadEntities = envelope.envelope.entities.length > 0;
+    }
+    if (media === undefined && sourceText.length === 0) {
       return { ok: false, reason: 'no_text_content' };
     }
     const cleaned = cleanInboundText(sourceText);
@@ -528,7 +589,7 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
     }
 
     const unsafe = findUnsafeLinks(cleaned);
-    if (unsafe.length > 0) {
+    if (unsafe.length > 0 || hasPiracyDownloadLanguage(cleaned)) {
       logger.warn('inbound.pipeline.unsafe_link', { count: unsafe.length });
       return { ok: false, reason: 'unsafe_link' };
     }
@@ -564,10 +625,11 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
       }
     }
 
-    // Rich only preserves entities when the text was NOT rewritten — a
-    // rewrite invalidates every source offset.
-    const sourceWasRich =
-      (input.richText !== undefined || input.richCaption !== undefined) && !rewriteUsed;
+    const sourceWasRich = sourceHadEntities && !rewriteUsed;
+    // Markers parse when the rewrite OR the reconstructed source made
+    // them — a rewrite failure / owner edit must never ship literal
+    // `[label](url)` markdown (ADR-0117).
+    const markers = rewriteUsed || sourceMarkers;
     const kind: 'text' | 'photo' | 'video' =
       media === undefined ? 'text' : media.kind === 'photo' ? 'photo' : 'video';
     const fileId = media?.fileId;
@@ -577,12 +639,12 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
       media: kind === 'text' ? 'none' : kind,
       richMode,
       // A rewritten post carrying form #4 markers goes rich (ADR-0073 §4).
-      contentHasEntities: rewriteUsed && hasFormMarkers(bodyText),
+      contentHasEntities: markers && hasFormMarkers(bodyText),
     });
     const parts = formatInboundPost({
       text: bodyText,
       media: kind === 'text' ? 'none' : kind,
-      markers: rewriteUsed,
+      markers,
     });
     const content: StoredInboundContent = {
       kind,
@@ -975,6 +1037,8 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
           return reply(ui, INBOUND_STRINGS.inboundUnsafeLink);
         case 'no_text_content':
           return reply(ui, ADMIN_POST_STRINGS.noTextContent);
+        case 'invalid_content':
+          return reply(ui, INBOUND_STRINGS.inboundInvalidContent);
       }
     }
 
@@ -1024,6 +1088,8 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
             return reply(ui, INBOUND_STRINGS.inboundUnsafeLink);
           case 'no_text_content':
             return reply(ui, ADMIN_POST_STRINGS.noTextContent);
+          case 'invalid_content':
+            return reply(ui, INBOUND_STRINGS.inboundInvalidContent);
         }
       }
       const next = processed.processed;
@@ -1066,6 +1132,8 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
           return reply(ui, INBOUND_STRINGS.inboundUnsafeLink);
         case 'no_text_content':
           return reply(ui, ADMIN_POST_STRINGS.noTextContent);
+        case 'invalid_content':
+          return reply(ui, INBOUND_STRINGS.inboundInvalidContent);
       }
     }
     const next = processed.processed;

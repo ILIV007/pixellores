@@ -78,6 +78,7 @@ interface TransportCall {
   readonly chatId: number | string;
   readonly text?: string;
   readonly messageId?: number;
+  readonly entities?: readonly { readonly type: string; readonly url?: string }[];
 }
 
 function telegramApiError(code: string, retryable: boolean): Error {
@@ -120,6 +121,7 @@ function createFakeTransport(behavior: FakeTransportBehavior = 'ok'): {
         chatId: input.chatId,
         text: input.caption?.text,
         messageId: nextId,
+        entities: input.caption?.entities,
       });
       return { messageId: nextId };
     },
@@ -240,10 +242,9 @@ function buildService(options: {
   return { service, clock };
 }
 
-function inboundInput(
-  overrides: Partial<InboundProcessInput> & { text: string },
-): InboundProcessInput {
+function inboundInput(overrides: Partial<InboundProcessInput>): InboundProcessInput {
   return {
+    text: undefined,
     chatId: PV_CHAT_ID,
     telegramUserId: OWNER_ID,
     role: 'owner',
@@ -576,10 +577,12 @@ describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
 
     const preview = await service.processInbound(
       inboundInput({
-        text: caption,
+        // Real Telegram media shape (ADR-0117): no `text`, the caption
+        // lives in richCaption — the old fixture masked the dropped caption.
         sourceMessageId,
         hasText: false,
         media: { kind: 'photo', fileId: 'photo-file-1' },
+        richCaption: { ok: true, kind: 'caption', text: caption, entities: [] },
         hasMediaAttachment: true,
       }),
     );
@@ -587,16 +590,22 @@ describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
     expect(await approvePreview(service, preview)).toContain('Published to the channel — patch.');
     const photoSend = fake.calls.find((call) => call.method === 'sendPhotoRich');
     expect(photoSend?.chatId).toBe(DESTINATION);
+    expect(photoSend?.text).toContain('Patch 1.4.2 is live for Elden Ring');
     const channelMessageId = photoSend?.messageId;
     expect(channelMessageId).toBeDefined();
 
     const edited = await service.processInbound(
       inboundInput({
         kind: 'edited_message',
-        text: 'Patch 1.4.2 is live for Elden Ring — servers are back https://example.com/patch',
         sourceMessageId,
         hasText: false,
         media: { kind: 'photo', fileId: 'photo-file-1' },
+        richCaption: {
+          ok: true,
+          kind: 'caption',
+          text: 'Patch 1.4.2 is live for Elden Ring — servers are back https://example.com/patch',
+          entities: [],
+        },
         hasMediaAttachment: true,
       }),
     );
@@ -941,6 +950,114 @@ describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
       }),
     );
     expect(replyText(album)).toContain('album');
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it('phase 86: a forwarded photo keeps its caption and hidden link, drops the furniture', async () => {
+    const fake = createFakeTransport();
+    const { service } = buildService({ transport: fake.transport });
+    const caption = [
+      'تریلر جدید بازی منتشر شد',
+      'برای دیدن تریلر رسمی کلیک کن',
+      '#بازی #گیمینگ #تریلر #GTA #خبر',
+      'منبع: https://example.com/source',
+      '🌀 @otherchannel',
+    ].join('\n');
+    const preview = await service.processInbound(
+      inboundInput({
+        hasText: false,
+        media: { kind: 'photo', fileId: 'photo-file-86' },
+        hasMediaAttachment: true,
+        richCaption: {
+          ok: true,
+          kind: 'caption',
+          text: caption,
+          entities: [
+            { type: 'bold', offset: 0, length: 'تریلر جدید بازی منتشر شد'.length },
+            {
+              type: 'text_link',
+              offset: caption.indexOf('تریلر رسمی'),
+              length: 'تریلر رسمی'.length,
+              url: 'https://example.com/trailer',
+            },
+          ],
+        },
+      }),
+    );
+    expect(preview.kind).toBe('preview');
+    if (preview.kind !== 'preview') {
+      throw new Error('expected a preview');
+    }
+    const previewCaption = preview.content.caption;
+    expect(previewCaption?.text).toContain('تریلر جدید بازی منتشر شد');
+    expect(previewCaption?.text).toContain('👾 @pixellores');
+    expect(previewCaption?.text).not.toContain('#');
+    expect(previewCaption?.text).not.toContain('otherchannel');
+    expect(previewCaption?.text).not.toContain('منبع');
+    expect(previewCaption?.text).not.toContain('](');
+    expect(previewCaption?.entities.find((entity) => entity.type === 'text_link')?.url).toBe(
+      'https://example.com/trailer',
+    );
+
+    expect(await approvePreview(service, preview)).toContain('Published to the channel');
+    const photoSend = fake.calls.find(
+      (call) => call.method === 'sendPhotoRich' && call.chatId === DESTINATION,
+    );
+    expect(photoSend?.text).toBe(previewCaption?.text);
+    expect(photoSend?.entities?.find((entity) => entity.type === 'text_link')?.url).toBe(
+      'https://example.com/trailer',
+    );
+  });
+
+  it('phase 86: a rewrite that drops the hidden URL falls back to the cleaned link', async () => {
+    const fake = createFakeTransport();
+    const rewriter = createFakeRewriter([
+      { kind: 'ok', text: '**تریلر جدید**\nتریلر بازی منتشر شد.', attempts: 1 },
+    ]);
+    const { service } = buildService({ transport: fake.transport, rewriter: rewriter.rewriter });
+    const caption = 'برای دیدن تریلر رسمی کلیک کن';
+    const preview = await service.processInbound(
+      inboundInput({
+        hasText: false,
+        media: { kind: 'photo', fileId: 'photo-file-86b' },
+        hasMediaAttachment: true,
+        richCaption: {
+          ok: true,
+          kind: 'caption',
+          text: caption,
+          entities: [
+            {
+              type: 'text_link',
+              offset: caption.indexOf('تریلر رسمی'),
+              length: 'تریلر رسمی'.length,
+              url: 'https://example.com/trailer',
+            },
+          ],
+        },
+      }),
+    );
+    expect(preview.kind).toBe('preview');
+    if (preview.kind !== 'preview') {
+      throw new Error('expected a preview');
+    }
+    expect(preview.content.caption?.text).not.toContain('](');
+    expect(
+      preview.content.caption?.entities.find((entity) => entity.type === 'text_link')?.url,
+    ).toBe('https://example.com/trailer');
+  });
+
+  it('phase 86: an oversized caption is rejected honestly, never an empty photo', async () => {
+    const fake = createFakeTransport();
+    const { service } = buildService({ transport: fake.transport });
+    const result = await service.processInbound(
+      inboundInput({
+        hasText: false,
+        media: { kind: 'photo', fileId: 'photo-file-86c' },
+        hasMediaAttachment: true,
+        richCaption: { ok: false, kind: 'caption', reason: 'caption_too_large' },
+      }),
+    );
+    expect(replyText(result)).toContain('could not be read safely');
     expect(fake.calls).toHaveLength(0);
   });
 
