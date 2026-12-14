@@ -30,6 +30,8 @@ ADR. New unresolved decisions would be added here with status Open.
 | OD-021 | Inbound rewrite: no external fact verification                                    | Closed   | 2026-11-28 | ADR-0073 |
 | OD-022 | Inbound preview: Approve = Publish, one button, no held queue                     | Closed   | 2026-11-28 | ADR-0073 |
 | OD-023 | Bridge livelock: fact-guard re-evaluation + gate-evaluation progress              | Closed   | 2026-11-28 | ADR-0074 |
+| OD-025 | Tools GitHub-releases list: approve repos before any enable                       | **Open** | —          | ADR-0112 |
+| OD-026 | GamerPower attribution hyperlink vs no-source-line rule                           | **Open** | —          | ADR-0112 |
 
 ---
 
@@ -584,3 +586,30 @@ recorded distinctly (`category_share_cap` / `guide_lane` /
 `rewrite_deferred`) and counts as a failure (+1), so repeatedly-deferred
 drafts sink below unevaluated ones in the existing
 `consecutive_failures` scan order (no scan change needed).
+
+---
+
+## OD-025 — Tools GitHub-releases list — **OPEN**
+
+**Context (Phase 81, ADR-0112):** `github_release_watchlist` is disabled
+and unconfigured. ADR-0112 proposes five grounded, low-cadence stable-
+release repos (shadPS4, PCSX2, PPSSPP, Heroic, Mod Organizer 2) plus a
+quality bar; no Farsi‌سازی or lore feed passed it. The config is not in
+code, seed, or D1.
+
+**Decision needed (owner):** approve, trim, or replace the repo list
+(and name any Persianization team/repo worth reviewing). Enabling also
+needs the small `github.com` title filter and interval retune in
+ADR-0112 — approval of the list alone does not switch the source on.
+
+---
+
+## OD-026 — GamerPower attribution — **OPEN**
+
+**Context (ADR-0103, design in ADR-0112):** GamerPower's documented API
+requires an active attribution hyperlink wherever its data is shown;
+channel posts carry no source line.
+
+**Decision needed (owner):** one line — either an attribution exception
+for GamerPower posts only, or the lane stays closed. No connector is
+built before this call.

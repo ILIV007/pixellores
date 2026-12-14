@@ -2339,3 +2339,10 @@ design; see the Phase 1B section above.)_
       first, guards bind); real Telegram spoiler entity over prose.
       Single-provider pipeline run and bot rewrite options not done
       (no safe small seam). No migration.
+
+## Phase 81 — parked lanes, default-off (ADR-0112, app 1.77.0)
+
+- [x] Docs only: watchlist refresh, entity catalog/mentions and P0
+      formally parked with exact revisit triggers; tools
+      GitHub-releases list proposed NOT applied (OD-025), GamerPower
+      design only (OD-026). Nothing enabled, no code/D1 change.
