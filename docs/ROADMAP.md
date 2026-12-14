@@ -2363,3 +2363,13 @@ design; see the Phase 1B section above.)_
       chrome filters, size-variant dedup, emoji-photo root fix.
       No migration/cron/send-path change. Natural distinct-album
       proof pending.
+
+## Phase 84 — direct video + article trailer links (ADR-0115, app 1.80.0)
+
+- [x] Trailer intake rejection removed; the shared direct article
+      fetch rescues a probed unsigned MP4 (video/mp4, at or under
+      20 MB) or the article's own clean YouTube link
+      («🎬 تماشای ویدیو») before AI, otherwise permanent
+      trailer_video_missing. PlayStation loops are separate
+      unlabelled animation, never trailers. No download/HLS/signed
+      players, no migration/cron change. Natural proof pending.

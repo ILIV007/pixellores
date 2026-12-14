@@ -127,6 +127,10 @@ export const JOB_ERROR_CODES = [
   // evidence, or download/magnet language in it. Terminal, zero AI.
   'editorial_crack_incomplete_report',
   'editorial_piracy_download',
+  // Phase 84 — a trailer/teaser subject with neither a probed direct
+  // MP4 nor a source-article YouTube link after the article fetch:
+  // terminal before any AI call (the scheduler re-checks at send).
+  'trailer_video_missing',
   'editorial_ai_refused',
   // R1.11.1 (Posidon correctness review): the stored source snapshot
   // changed BETWEEN the handler's identity-checked read and the atomic

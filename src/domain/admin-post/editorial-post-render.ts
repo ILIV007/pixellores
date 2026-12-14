@@ -136,6 +136,7 @@ import { SOUL_CATEGORY_EMOJIS } from '../ai/types';
 import { isVerbatimCredibleQuote } from '../editorial/quote-credibility';
 import { classifyGamePageUrl } from '../game-links/game-page-links';
 import { isCrackReportUrl } from '../publishing/topic-filter';
+import { isYouTubeTrailerLink } from '../media/image-url';
 
 /** Fixed Persian labels — stable authored constants, never user content. */
 export const EDITORIAL_POST_LABELS = {
@@ -550,7 +551,15 @@ export function splitTrailingPostscript(summary: string): {
 // ---------------------------------------------------------------------------
 
 type BlockRole =
-  'title' | 'body' | 'quote' | 'figures' | 'verdict' | 'report' | 'postscript' | 'footer';
+  | 'title'
+  | 'body'
+  | 'quote'
+  | 'figures'
+  | 'verdict'
+  | 'report'
+  | 'trailer'
+  | 'postscript'
+  | 'footer';
 
 interface RenderBlock {
   readonly role: BlockRole;
@@ -569,6 +578,7 @@ interface ParsedEditorialDocument {
   readonly gameName: string | undefined;
   readonly gamePageUrl: string | undefined;
   readonly reportUrl: string | undefined;
+  readonly trailerLinkUrl: string | undefined;
   readonly excerpt: string;
 }
 
@@ -678,6 +688,9 @@ function parseEditorialDocument(documentJson: string): ParseResult {
         typeof parsed['reportUrl'] === 'string' && isCrackReportUrl(parsed['reportUrl'])
           ? parsed['reportUrl']
           : undefined,
+      trailerLinkUrl: isYouTubeTrailerLink(parsed['trailerLinkUrl'])
+        ? parsed['trailerLinkUrl']
+        : undefined,
       excerpt: excerptText,
     },
   };
@@ -889,6 +902,20 @@ function buildBlocks(document: ParsedEditorialDocument): RenderBlock[] {
       entities: [{ type: 'text_link', offset: 0, length: label.length, url: document.reportUrl }],
     });
   }
+  if (document.trailerLinkUrl !== undefined) {
+    // Phase 84: the stored source-article YouTube link, rendered
+    // deterministically (never model prose) as a Persian text_link —
+    // no URL in the text, so no bidi flip and no source line. Before
+    // the postscript: a پ.ن stays the very last line before the footer.
+    const label = '🎬 تماشای ویدیو';
+    blocks.push({
+      role: 'trailer',
+      text: label,
+      entities: [
+        { type: 'text_link', offset: 0, length: label.length, url: document.trailerLinkUrl },
+      ],
+    });
+  }
   if (postscript !== undefined) {
     blocks.push(buildPostscriptBlock(postscript, isSpoiler(document)));
   }
@@ -950,6 +977,9 @@ const CAPTION_ROLE_PRIORITY: Readonly<Record<BlockRole, number>> = {
   // postscript that would push the caption over budget is trimmed with
   // the rest, never silently dropped ahead of the verdict.
   report: 1,
+  // Phase 84: the trailer link is why the post may publish at all —
+  // it outranks every other middle block in a trimmed caption.
+  trailer: 0,
   postscript: 5,
   footer: 6,
 };
@@ -1082,4 +1112,16 @@ export function renderEditorialPostCaption(documentJson: string): EditorialPostC
     return { ok: false, reason: outcome.reason };
   }
   return { ok: true, envelope: outcome.envelope, text, trimmed };
+}
+
+/** Phase 84: the validated trailer link a stored document renders,
+ * else null (the scheduler cross-checks it against the source item). */
+export function trailerLinkFromDocumentJson(documentJson: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(documentJson);
+    const v = isPlainObject(parsed) ? parsed['trailerLinkUrl'] : undefined;
+    return isYouTubeTrailerLink(v) ? v : null;
+  } catch {
+    return null;
+  }
 }

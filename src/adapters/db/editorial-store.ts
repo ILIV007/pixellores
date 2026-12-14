@@ -55,7 +55,13 @@ import {
   STORY_ENTITY_RELATION_MENTIONED,
 } from '../../domain/editorial/entity-mentions';
 import { isAppError } from '../../shared/errors/app-error';
-import { dedupeImageUrls, extractImageUrlsFromRawJson } from '../../domain/media/image-url';
+import {
+  dedupeImageUrls,
+  extractImageUrlsFromRawJson,
+  isDirectMp4Url,
+  isYouTubeTrailerLink,
+} from '../../domain/media/image-url';
+import type { ArticleVideo } from '../../domain/media/article-video';
 import { classifyGamePageUrl, GAME_PAGE_HREF_CAP } from '../../domain/game-links/game-page-links';
 import { awaitWithDeadline, type DeadlineTimeoutScheduler } from '../../shared/time/deadline-wait';
 
@@ -292,6 +298,37 @@ export async function addSourceItemGamePageUrls(
     sql: `UPDATE source_items SET raw_json = ? WHERE id = ?`,
     params: [json, id],
   });
+}
+
+/** Phase 84: merge article-fetched video into raw_json (validated at
+ * this boundary; an existing stored value is never overwritten).
+ * Returns false when nothing was durably stored. */
+export async function addSourceItemVideo(
+  executor: DbExecutor,
+  id: string,
+  video: ArticleVideo,
+): Promise<boolean> {
+  const raw = await findSourceItemRawJson(executor, id);
+  if (raw === null) return false;
+  let rec: Record<string, unknown>;
+  try {
+    rec = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  if (isDirectMp4Url(video.videoUrl) && !isDirectMp4Url(rec['videoUrl']))
+    rec['videoUrl'] = video.videoUrl;
+  if (isDirectMp4Url(video.animationUrl) && !isDirectMp4Url(rec['animationUrl']))
+    rec['animationUrl'] = video.animationUrl;
+  if (isYouTubeTrailerLink(video.trailerLinkUrl) && !isYouTubeTrailerLink(rec['trailerLinkUrl']))
+    rec['trailerLinkUrl'] = video.trailerLinkUrl;
+  const json = JSON.stringify(rec);
+  if (json.length > 16384) return false;
+  const meta = await executor.run({
+    sql: `UPDATE source_items SET raw_json = ? WHERE id = ?`,
+    params: [json, id],
+  });
+  return meta.changes === 1;
 }
 
 /**

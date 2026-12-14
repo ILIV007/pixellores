@@ -1045,6 +1045,130 @@ describe('publication-94 multi-photo from ONE source item (Order 6)', () => {
     expect(videos).toEqual(['https://cdn.example.com/t.mp4']);
     expect(t.photoCalls).toHaveLength(0);
   });
+  it('Phase 84: YouTube-only trailer publishes as album + deterministic link caption', async () => {
+    const LINK = 'https://www.youtube.com/watch?v=abcDEF123_-';
+    await insertStory('tr84');
+    await insertDraft('d-tr84', 'tr84');
+    await executor.run({
+      sql: `UPDATE drafts SET document_json=? WHERE id='d-tr84'`,
+      params: [
+        JSON.stringify({
+          schemaVersion: 1,
+          headlineFa: 'تریلر تازه بازی',
+          summaryFa: 'جزئیات تریلر بازی منتشر شد.',
+          modelClaims: [],
+          trailerLinkUrl: LINK,
+        }),
+      ],
+    });
+    await insertSourceItem('item-tr84', 'tr84', IMAGE_URL, 'https://example.com/game-trailer', [
+      IMAGE_URL,
+      'https://cdn.example.com/b.jpg',
+    ]);
+    await executor.run({
+      sql: `UPDATE source_items SET raw_json=? WHERE id='item-tr84'`,
+      params: [
+        JSON.stringify({
+          imageUrl: IMAGE_URL,
+          imageUrls: [IMAGE_URL, 'https://cdn.example.com/b.jpg'],
+          requiresVideo: true,
+          trailerLinkUrl: LINK,
+        }),
+      ],
+    });
+    const t = makeTransport();
+    const captions: { text: string; entities: readonly unknown[] }[] = [];
+    await enqueue('tr84');
+    const r = await buildScheduler({
+      ...t.transport,
+      sendMediaGroupRich: async (i) => {
+        captions.push(i.items[0]!.caption!);
+        return i.items.map((_x, n) => ({ messageId: 400 + n, fileId: `f${n}` }));
+      },
+    }).scanDuePublications();
+    expect(r.details[0]).toMatchObject({ outcome: 'sent' });
+    expect(captions[0]!.text).toContain('🎬 تماشای ویدیو');
+    expect(captions[0]!.text).not.toContain('youtube');
+    expect(captions[0]!.text.length).toBeLessThanOrEqual(1024);
+    expect(captions[0]!.entities).toContainEqual(
+      expect.objectContaining({ type: 'text_link', url: LINK }),
+    );
+  });
+  it('Phase 84: foreign document link and PlayStation loop never satisfy a trailer', async () => {
+    await insertStory('tr85');
+    await insertDraft('d-tr85', 'tr85');
+    await executor.run({
+      sql: `UPDATE drafts SET document_json=? WHERE id='d-tr85'`,
+      params: [
+        JSON.stringify({
+          schemaVersion: 1,
+          headlineFa: 'تریلر بازی',
+          summaryFa: 'جزئیات تریلر.',
+          modelClaims: [],
+          trailerLinkUrl: 'https://www.youtube.com/watch?v=zzzzzzzzzzz',
+        }),
+      ],
+    });
+    await insertSourceItem(
+      'item-tr85',
+      'tr85',
+      IMAGE_URL,
+      'https://blog.playstation.com/2026/trailer',
+    );
+    await executor.run({
+      sql: `UPDATE source_items SET raw_json=? WHERE id='item-tr85'`,
+      params: [
+        JSON.stringify({
+          imageUrl: IMAGE_URL,
+          requiresVideo: true,
+          animationUrl: 'https://cdn.example.com/loop.mp4',
+          trailerLinkUrl: 'https://www.youtube.com/watch?v=abcDEF123_-',
+        }),
+      ],
+    });
+    const t = makeTransport();
+    const videos: string[] = [];
+    await enqueue('tr85');
+    const r = await buildScheduler({
+      ...t.transport,
+      sendVideoRich: async (i) => {
+        videos.push(i.video);
+        return { messageId: 410 };
+      },
+    }).scanDuePublications();
+    expect(r.details[0]).toMatchObject({ outcome: 'dead_lettered', code: 'trailer_video_missing' });
+    expect(videos).toHaveLength(0);
+    expect(t.photoCalls).toHaveLength(0);
+  });
+  it('Phase 84: ordinary PlayStation loop sends as unlabelled video when no album', async () => {
+    await insertStory('ps84');
+    await insertDraft('d-ps84', 'ps84');
+    await insertSourceItem('item-ps84', 'ps84', IMAGE_URL, 'https://blog.playstation.com/2026/x');
+    await executor.run({
+      sql: `UPDATE source_items SET raw_json=? WHERE id='item-ps84'`,
+      params: [
+        JSON.stringify({
+          imageUrl: IMAGE_URL,
+          requiresVideo: false,
+          animationUrl: 'https://cdn.example.com/loop.mp4',
+        }),
+      ],
+    });
+    const t = makeTransport();
+    const videos: { video: string; caption?: string }[] = [];
+    await enqueue('ps84');
+    const r = await buildScheduler({
+      ...t.transport,
+      sendVideoRich: async (i) => {
+        videos.push({ video: i.video, caption: i.caption?.text });
+        return { messageId: 411, videoFileId: 'loop1' };
+      },
+    }).scanDuePublications();
+    expect(r.details[0]).toMatchObject({ outcome: 'sent' });
+    expect(videos[0]?.video).toBe('https://cdn.example.com/loop.mp4');
+    expect(videos[0]?.caption).not.toContain('تریلر');
+    expect(t.photoCalls).toHaveLength(0);
+  });
   it('Phase 70: invalid album photo falls back to a usable single photo', async () => {
     await insertOneItemThreePhotos('multi-bad');
     const t = makeTransport();

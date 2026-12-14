@@ -22,7 +22,6 @@ import { findEditorialSourceItem } from '../../adapters/db/editorial-store';
 import type { JobsEngine, CreateDurableJobResult } from '../jobs/engine';
 import { editorialPrepareDraftIdempotencyKey } from '../../domain/editorial/identity';
 import { categoriesFromRawJson, classifyEditorial } from '../../domain/publishing/topic-filter';
-import { extractVideoUrlFromRawJson, requiresVideoFromRawJson } from '../../domain/media/image-url';
 
 export interface EnqueueEditorialPrepareDraftInput {
   readonly engine: JobsEngine;
@@ -72,13 +71,11 @@ export async function enqueueEditorialPrepareDraft(
   if (topic.lane === 'reject') {
     return { kind: 'rejected', reason: 'off_topic_entertainment' };
   }
-  // Phase 70: a trailer subject without a lawful direct video asset
-  // never spends Exa/AI (send boundary re-checks older/DLQ rows).
-  if (
-    (requiresVideoFromRawJson(item.raw_json) ?? topic.requiresVideo) &&
-    extractVideoUrlFromRawJson(item.raw_json) === null
-  )
-    return { kind: 'rejected', reason: 'trailer_video_missing' };
+  // Phase 84: a trailer subject is NOT rejected here — the draft job's
+  // direct article fetch may still rescue a probed MP4 or the article's
+  // own YouTube link. Prepare-draft holds it pre-AI when neither exists
+  // (`trailer_video_missing` stays in the result union for old callers),
+  // and the scheduler is the send-boundary backstop.
   const idempotencyKey = await editorialPrepareDraftIdempotencyKey(item.id, item.content_hash);
   const result: CreateDurableJobResult = await input.engine.createDurableJob({
     type: 'editorial.prepare_draft',

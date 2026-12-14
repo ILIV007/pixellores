@@ -35,6 +35,7 @@ import type { EventRelationDecisionReport } from './event-relation-decision';
 import { isVerbatimCredibleQuote } from './quote-credibility';
 import { classifyGamePageUrl } from '../game-links/game-page-links';
 import { isCrackReportUrl } from '../publishing/topic-filter';
+import { isYouTubeTrailerLink } from '../media/image-url';
 
 /** Fixed draft layout id for this phase's renderer contract. */
 export const EDITORIAL_DRAFT_LAYOUT = 'news_v1' as const;
@@ -303,6 +304,10 @@ export function buildDraftDocument(input: {
   readonly gamePageUrl?: string;
   /** Phase 72: crack report-source URL (allowlisted hosts only). */
   readonly reportUrl?: string;
+  /** Phase 84: source-article YouTube trailer link (deterministic,
+   * never model output — the rewrite spreads the document, so Gemini
+   * can neither drop nor invent it). */
+  readonly trailerLinkUrl?: string;
 }): {
   readonly layout: typeof EDITORIAL_DRAFT_LAYOUT;
   readonly title: string;
@@ -347,6 +352,7 @@ export function buildDraftDocument(input: {
     readonly gameName?: string;
     readonly gamePageUrl?: string;
     readonly reportUrl?: string;
+    readonly trailerLinkUrl?: string;
     readonly evidenceGuard: EvidenceGuardReport;
     readonly candidateDiscovery: CandidateDiscoveryReport;
     readonly candidateAssessment: CandidateAssessmentReport;
@@ -454,6 +460,9 @@ export function buildDraftDocument(input: {
         : {}),
       ...(input.reportUrl !== undefined && isCrackReportUrl(input.reportUrl)
         ? { reportUrl: input.reportUrl }
+        : {}),
+      ...(isYouTubeTrailerLink(input.trailerLinkUrl)
+        ? { trailerLinkUrl: input.trailerLinkUrl }
         : {}),
       evidenceGuard: input.evidenceGuard,
       candidateDiscovery: input.candidateDiscovery,
