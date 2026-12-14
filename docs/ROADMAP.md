@@ -2373,3 +2373,9 @@ design; see the Phase 1B section above.)_
       trailer_video_missing. PlayStation loops are separate
       unlabelled animation, never trailers. No download/HLS/signed
       players, no migration/cron change. Natural proof pending.
+
+## Phase 85 — meaningful emoji (ADR-0116, app 1.81.0)
+
+- [x] Internal Soul category kept for scheduling; renderer prints no
+      generic opening emoji, only 🚨 official/confirmed decisive,
+      🏆 award/win, 🆓 explicitly free. 🎬 link and 👾 footer unchanged.

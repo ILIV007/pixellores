@@ -806,3 +806,25 @@ describe('phase 72 crack report link', () => {
     expect(bad.ok && bad.text).not.toContain('گزارش منبع');
   });
 });
+
+describe('Phase 85 — meaningful title markers only', () => {
+  const render = (categoryEmoji: string, trustLabel = '#گزارش‌شده', headlineFa = HEADLINE) =>
+    renderEditorialPostText(
+      gtaDocumentJson({ soulForm: { categoryEmoji, trustLabel }, headlineFa }),
+    );
+  it('drops generic categories and unconfirmed sirens', () => {
+    for (const e of ['🔵', '🔴', '🎮', '🟢', '🚨']) {
+      const o = render(e);
+      expect(o.ok).toBe(true);
+      if (o.ok) expect(o.text.startsWith(HEADLINE)).toBe(true);
+    }
+  });
+  it('keeps only real signals', () => {
+    const a = render('🚨', '#رسمی');
+    if (a.ok) expect(a.text.startsWith('🚨 ')).toBe(true);
+    const b = render('🏆');
+    if (b.ok) expect(b.text.startsWith('🏆 ')).toBe(true);
+    const c = render('🟢', '#رسمی', 'بازی تازه رایگان شد');
+    if (c.ok) expect(c.text.startsWith('🆓 ')).toBe(true);
+  });
+});
