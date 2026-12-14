@@ -124,9 +124,14 @@ describe('phase 72 provider filters', () => {
       'The Denuvo anti-tamper DRM was cracked by the EMPRESS group; status: cracked.',
     );
     expect(full.lane).not.toBe('reject');
+    // Phase 78: a report-outlet stub is DEFERRED to post-enrichment
+    // judging in prepare-draft; a non-report outlet still rejects here.
     expect(
-      c('Game cracked', 'https://www.dsogaming.com/news/y-cracked/', 'It happened.').reason,
-    ).toBe('crack_incomplete_report');
+      c('Game cracked', 'https://www.dsogaming.com/news/y-cracked/', 'It happened.').lane,
+    ).not.toBe('reject');
+    expect(c('Game cracked', 'https://www.ign.com/articles/y-cracked', 'It happened.').reason).toBe(
+      'crack_incomplete_report',
+    );
     expect(
       c(
         'Game cracked',

@@ -287,6 +287,7 @@ async function seedItem(
     readonly externalId?: string;
     /** Phase 76: keep the stub (the thin-evidence regression only). */
     readonly thin?: boolean;
+    readonly canonicalUrl?: string;
   },
 ): Promise<string> {
   // Phase 76: pipeline fixtures carry a full article at the evidence
@@ -305,7 +306,7 @@ async function seedItem(
       input.id,
       SOURCE_ID,
       input.externalId ?? `ext-${input.id}`,
-      `https://example.com/${input.id}`,
+      input.canonicalUrl ?? `https://example.com/${input.id}`,
       input.title,
       body ?? null,
       NOW,
@@ -1818,5 +1819,145 @@ describe('Phase 76 — thin evidence gets zero AI calls', () => {
       sql: "SELECT last_error FROM jobs WHERE type = 'editorial.prepare_draft'",
     });
     expect(job!.last_error).toBe('editorial_thin_evidence');
+  });
+});
+
+describe('Phase 78 — crack post-enrichment, hrefs, multi-claim fact-check', () => {
+  const DSO = 'https://www.dsogaming.com/news/game-x-cracked/';
+  const fake = (enrichedText: string, factCheck?: ExaEnrichmentService['factCheck']) =>
+    ({
+      enrichThinExcerpt: async (input) => {
+        input.captureGamePageUrls?.(['https://store.steampowered.com/app/123/GameX/']);
+        return {
+          text: enrichedText,
+          record: {
+            source: 'direct_fetch' as const,
+            fetchedAtMs: NOW,
+            chars: enrichedText.length,
+            originalChars: input.excerptText.length,
+          },
+        };
+      },
+      factCheck: factCheck ?? (async () => null),
+    }) satisfies ExaEnrichmentService;
+
+  it('a DSOGaming stub whose article names DRM+group drafts; store href stored+used', async () => {
+    const searches: string[] = [];
+    const service = fake(
+      'Game X has been cracked. The Denuvo anti-tamper DRM was cracked by the EMPRESS group ' +
+        'after 200 days, the report confirms, with the full status and timeline. '.repeat(16),
+      async (input) => {
+        searches.push(input.query);
+        return {
+          query: input.query,
+          searchedAtMs: NOW,
+          results: [],
+          matchedTokens: [],
+          source: 'exa_search' as const,
+        };
+      },
+    );
+    const harness = createHarness({
+      enrichment: { enabled: true, service },
+      factGuardEnabled: true,
+    });
+    await seedSource(harness.rawExecutor);
+    await seedItem(harness.rawExecutor, {
+      id: 'item-crack78',
+      title: 'Game X has been cracked',
+      body: 'It happened.',
+      thin: true,
+      canonicalUrl: DSO,
+    });
+    harness.setScript((_i, input) => {
+      const evidenceId =
+        EVIDENCE_HEADER_RE.exec(
+          input.messages.find((m) => m.role === 'user')?.content ?? '',
+        )?.[1] ?? 'missing';
+      return {
+        kind: 'ok',
+        rawText: JSON.stringify({
+          headlineFa: 'کرک بازی ایکس گزارش شد',
+          summaryFa: 'گزارش کامل وضعیت کرک و گروه منتشرکننده را مشخص می‌کند.',
+          claims: [
+            { text: 'فروش ۹ میلیون نسخه‌ای گزارش شد.', evidenceIds: [evidenceId] },
+            { text: 'شکایت سهامدار پس از ۲۰۰ روز ثبت شد.', evidenceIds: [evidenceId] },
+          ],
+        }),
+        usage: { inputTokens: 1, outputTokens: 1 },
+      };
+    });
+    // Intake defers (no crack_incomplete reject), the job drafts.
+    expect(
+      (
+        await enqueueEditorialPrepareDraft({
+          engine: harness.engine,
+          executor: harness.rawExecutor,
+          sourceItemId: 'item-crack78',
+        })
+      ).kind,
+    ).toBe('created');
+    expect(await runPipeline(harness)).toEqual(['ack:job_completed']);
+    expect(harness.providerCalls).toHaveLength(1);
+    // Both claims searched (unwitnessed/heavy), miss recorded, not invented.
+    expect(searches).toHaveLength(2);
+    const draft = await harness.rawExecutor.first<{ document_json: string }>({
+      sql: 'SELECT document_json FROM drafts',
+    });
+    const doc = JSON.parse(draft!.document_json) as {
+      gamePageUrl?: string;
+      reportUrl?: string;
+      externalCorroboration?: { checks?: unknown[]; heavyCorroborationMiss?: boolean };
+    };
+    expect(doc.gamePageUrl).toBe('https://store.steampowered.com/app/123/GameX/');
+    expect(doc.reportUrl).toBe(DSO);
+    expect(doc.externalCorroboration?.checks).toHaveLength(2);
+    expect(doc.externalCorroboration?.heavyCorroborationMiss).toBe(true);
+    const item = await harness.rawExecutor.first<{ raw_json: string }>({
+      sql: 'SELECT raw_json FROM source_items WHERE id = ?',
+      params: ['item-crack78'],
+    });
+    expect(JSON.parse(item!.raw_json).gamePageUrls).toEqual([
+      'https://store.steampowered.com/app/123/GameX/',
+    ]);
+  });
+
+  it.each([
+    [
+      'still incomplete after enrichment',
+      'Game X has been cracked, the article says, without naming anyone or anything. '.repeat(14),
+      'editorial_crack_incomplete_report',
+    ],
+    [
+      'download language in the full article',
+      'The Denuvo DRM was cracked by the EMPRESS group. Free download mirrors followed. '.repeat(
+        12,
+      ),
+      'editorial_piracy_download',
+    ],
+  ])('%s: terminal, zero AI calls', async (_name, enriched, code) => {
+    const harness = createHarness({
+      enrichment: { enabled: true, service: fake(enriched) },
+    });
+    await seedSource(harness.rawExecutor);
+    await seedItem(harness.rawExecutor, {
+      id: 'item-crack78-no',
+      title: 'Game X has been cracked',
+      body: 'It happened.',
+      thin: true,
+      canonicalUrl: DSO,
+    });
+    await enqueueEditorialPrepareDraft({
+      engine: harness.engine,
+      executor: harness.rawExecutor,
+      sourceItemId: 'item-crack78-no',
+    });
+    expect(await runPipeline(harness)).toEqual(['ack:job_dead_lettered']);
+    expect(harness.providerCalls).toHaveLength(0);
+    const job = await harness.rawExecutor.first<{ last_error: string }>({
+      sql: "SELECT last_error FROM jobs WHERE type = 'editorial.prepare_draft'",
+    });
+    expect(job!.last_error).toBe(code);
+    expect(await rowCount(harness.rawExecutor, 'drafts')).toBe(0);
   });
 });

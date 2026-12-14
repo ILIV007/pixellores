@@ -115,6 +115,28 @@ export function isCrackReportUrl(raw: string | null | undefined): boolean {
     return false;
   }
 }
+const PIRACY_DOWNLOAD =
+  /\b(free download|download (?:the )?(?:cracked|full) game|torrent (?:download|link)|magnet link|fitgirl|dodi repacks?|pirated copy)\b|magnet:\?/i;
+/** Download/magnet/piracy language — hard reject pre-AI at intake, and
+ * re-checked in prepare-draft over the FULL enriched crack evidence. */
+export function hasPiracyDownloadLanguage(text: string): boolean {
+  return PIRACY_DOWNLOAD.test(text);
+}
+/** Crack is the SUBJECT (title/slug/categories), the same lens the
+ * classifier uses — exported so prepare-draft re-judges the same items. */
+export function isCrackSubject(
+  title: string,
+  canonicalUrl: string | null | undefined,
+  categories: readonly string[] = [],
+): boolean {
+  let slug = '';
+  try {
+    slug = decodeURIComponent(new URL(canonicalUrl ?? '').pathname).replace(/[-_/]+/g, ' ');
+  } catch {
+    slug = '';
+  }
+  return /\bcrack(?:ed|ing|s)?\b/i.test(`${title}\n${slug}\n${categories.join(' ')}`);
+}
 export function isCompleteCrackReport(
   title: string,
   text: string,
@@ -180,12 +202,7 @@ export function classifyEditorial(input: EditorialClassifierInput): EditorialCla
     /\bguide\b/i.test(title)
   )
     return reject('guide_walkthrough');
-  if (
-    /\b(free download|download (?:the )?(?:cracked|full) game|torrent (?:download|link)|magnet link|fitgirl|dodi repacks?|pirated copy)\b/i.test(
-      lead,
-    )
-  )
-    return reject('piracy_download');
+  if (hasPiracyDownloadLanguage(lead)) return reject('piracy_download');
   if (/\b(nsfw|pornographic|explicit sex|nude leak)\b/i.test(lead)) return reject('nsfw');
   if (
     /\b(unverified leak|personal data leak|doxx(?:ed|ing)?|home address leak|source code leak|full game (?:leaked|leak)|playable build leaked|ending leaked|leaked ending)\b/i.test(
@@ -220,11 +237,13 @@ export function classifyEditorial(input: EditorialClassifierInput): EditorialCla
     return reject('provider_not_gaming', false, false);
   if (host === 'dsogaming.com' && /\bunofficial (?:pc )?port\b/i.test(lead))
     return reject('unofficial_port_unclear_rights', false, false);
-  if (
-    url &&
-    /\bcrack(?:ed|ing|s)?\b/i.test(subject) &&
-    !isCompleteCrackReport(title, joined, input.canonicalUrl)
-  )
+  // Phase 78: a report-outlet crack item is DEFERRED, not rejected on
+  // the intake excerpt — the full article may name the group/DRM the
+  // RSS stub omitted. Prepare-draft re-judges completeness (and piracy
+  // language) over the post-enrichment evidence, still before any AI
+  // call. A non-report outlet can never become a complete report (the
+  // host is fixed), so it stays an immediate reject.
+  if (url && /\bcrack(?:ed|ing|s)?\b/i.test(subject) && !isCrackReportUrl(input.canonicalUrl))
     return reject('crack_incomplete_report');
 
   const screenCategory = cats.some((c) =>

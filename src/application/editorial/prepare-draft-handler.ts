@@ -151,6 +151,7 @@ import type { JobHandler, HandlerOutcome, JobExecutionContext } from '../../doma
 import type { EditorialPrepareDraftPayload } from '../../domain/jobs/payloads';
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import {
+  addSourceItemGamePageUrls,
   addSourceItemImage,
   commitEditorialResult,
   commitEditorialReuse,
@@ -212,7 +213,7 @@ import type {
   ExaEnrichmentRecord,
   ExternalCorroborationRecord,
 } from '../../domain/editorial/exa-records';
-import type { ExaEnrichmentService } from './exa-enrichment';
+import { EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS, type ExaEnrichmentService } from './exa-enrichment';
 import { disabledEventRelationReport } from '../../domain/editorial/event-relation-decision';
 import {
   buildEventRelationCandidatesReport,
@@ -271,7 +272,12 @@ import {
   type RecentStoryRow,
 } from '../../adapters/db/near-dup-store';
 import { extractSourceGamePageUrl } from '../../domain/game-links/game-page-links';
-import { isCompleteCrackReport } from '../../domain/publishing/topic-filter';
+import {
+  categoriesFromRawJson,
+  hasPiracyDownloadLanguage,
+  isCompleteCrackReport,
+  isCrackSubject,
+} from '../../domain/publishing/topic-filter';
 import { randomToken } from '../../domain/admin-post/fingerprint';
 import { buildCandidateAssessmentReport } from '../../domain/editorial/candidate-assessment';
 import { buildCandidateMatchingReport } from '../../domain/editorial/candidate-matching';
@@ -360,10 +366,10 @@ export interface EditorialPrepareDraftHandlerOptions {
    * full-article enrichment + targeted fact-check search. Absent OR
    * disabled ⇒ NO enrichment payload is computed or stored (the
    * accepted document shape stays byte-identical) and NO Exa call is
-   * made. Enabled ⇒ thin excerpts are enriched from the full article
-   * BEFORE the AI call, and drafts whose fact guard reports missing
-   * number/date tokens get ONE Lite search whose lexical match rides
-   * as an observation. It NEVER implies EDITORIAL_ENABLED or
+   * made. Enabled ⇒ thin and uncertain-band excerpts are enriched from
+   * the full article BEFORE the AI call (Phase 78), and up to three
+   * unwitnessed/heavy claims each get one cached Lite search whose
+   * lexical match rides as an observation. It NEVER implies EDITORIAL_ENABLED or
    * AI_ENABLED, and it NEVER rewrites a claim's stored `unverified`
    * status.
    */
@@ -428,16 +434,30 @@ export function classifyAiOutcome(outcome: AiOutcome): EditorialAiStep {
   }
 }
 
+/** Phase 78: at most this many cached Lite searches per draft. */
+export const FACT_CHECK_MAX_CLAIMS = 3;
+
+export interface FactCheckCandidate {
+  readonly claimIndex: number;
+  readonly kind: 'unwitnessed_number' | 'heavy';
+  readonly claimText: string;
+  readonly tokens: readonly string[];
+}
+
 /**
- * Phase 66 (ADR-0096): the FIRST claim whose fact-guard report carries a
- * `number_not_observed_in_evidence` finding with tokens — the single
- * fact-check candidate. Null when no claim qualifies (the common case):
- * no search runs at all. Pure; the claim text is the search query.
+ * Phase 66/71/78: the fact-check candidates, unwitnessed-number claims
+ * first (fact-guard `number_not_observed_in_evidence` tokens), then
+ * HEAVY numeric/legal/rumor claims even when lexically grounded —
+ * deduped by claim, capped at FACT_CHECK_MAX_CLAIMS. Pure; the claim
+ * text is the search query. A search miss is an observation only: an
+ * unwitnessed claim is already reviewRequired in the fact guard, and a
+ * grounded heavy claim is never rejected on a lexical miss.
  */
-export function firstUnwitnessedNumberClaim(
+export function factCheckCandidates(
   factGuard: FactGuardReport,
   claims: readonly { readonly text: string }[],
-): { readonly claimText: string; readonly tokens: readonly string[] } | null {
+): readonly FactCheckCandidate[] {
+  const out: FactCheckCandidate[] = [];
   for (const claim of factGuard.claims) {
     const finding = claim.findings.find(
       (entry) =>
@@ -445,28 +465,41 @@ export function firstUnwitnessedNumberClaim(
         entry.tokens !== undefined &&
         entry.tokens.length > 0,
     );
-    if (finding === undefined || finding.tokens === undefined) {
-      continue;
-    }
     const draftClaim = claims[claim.claimIndex];
-    if (draftClaim === undefined || draftClaim.text.trim().length === 0) {
-      continue;
-    }
-    return { claimText: draftClaim.text, tokens: finding.tokens };
+    if (finding?.tokens === undefined || !draftClaim?.text.trim()) continue;
+    out.push({
+      claimIndex: claim.claimIndex,
+      kind: 'unwitnessed_number',
+      claimText: draftClaim.text,
+      tokens: finding.tokens,
+    });
   }
-  // Phase 71: heavy numeric/legal/rumor claims get the same ONE cached
-  // Exa search even when lexically grounded (msgs 52/72/82/83/94).
-  // Observation only: a search miss never blocks a grounded draft.
-  for (const claim of claims) {
+  claims.forEach((claim, claimIndex) => {
+    if (out.some((c) => c.claimIndex === claimIndex)) return;
     const heavy = claim.text.match(
-      /\b(lawsuit|shareholder|fraud|resign(?:ed|s)?|scandal|rumou?r|leak(?:ed|s)?|billion|million)\b|شکایت|سهامدار|استعفا|رسوایی|شایعه|میلیارد|میلیون|\d+(?:\.\d+)?\s*%/i,
+      /\b(lawsuit|shareholder|fraud|resign(?:ed|s)?|scandal|rumou?r|leak(?:ed|s)?|billion|million)\b|شکایت|سهامدار|استعفا|رسوایی|شایعه|میلیارد|میلیون|[0-9\u0660-\u0669\u06F0-\u06F9]+(?:\.[0-9\u0660-\u0669\u06F0-\u06F9]+)?\s*%/i,
     );
-    if (heavy) {
-      const numbers = claim.text.match(/\d[\d,.]*/g) ?? [];
-      return { claimText: claim.text, tokens: numbers.length ? numbers.slice(0, 4) : [heavy[0]] };
-    }
-  }
-  return null;
+    if (!heavy) return;
+    // Persian/Arabic digits count too (\d is ASCII-only); the search
+    // match folds digits, so «۲» can corroborate against "2".
+    const numbers =
+      claim.text.match(/[0-9\u0660-\u0669\u06F0-\u06F9][0-9\u0660-\u0669\u06F0-\u06F9,.]*/g) ?? [];
+    out.push({
+      claimIndex,
+      kind: 'heavy',
+      claimText: claim.text,
+      tokens: numbers.length ? numbers.slice(0, 4) : [heavy[0]],
+    });
+  });
+  return out.slice(0, FACT_CHECK_MAX_CLAIMS);
+}
+
+export function firstUnwitnessedNumberClaim(
+  factGuard: FactGuardReport,
+  claims: readonly { readonly text: string }[],
+): { readonly claimText: string; readonly tokens: readonly string[] } | null {
+  const first = factCheckCandidates(factGuard, claims)[0];
+  return first === undefined ? null : { claimText: first.claimText, tokens: first.tokens };
 }
 
 /** One real AI invocation observed by the handler (for ai_runs honesty). */
@@ -668,11 +701,16 @@ export function createEditorialPrepareDraftHandler(
     //          the AI call AND the evidence/fact guards all judge the
     //          SAME text. Every failure logs a stable reason code only.
     let enrichment: ExaEnrichmentRecord | undefined;
-    if (!hasSufficientEvidence(excerpt.text)) {
+    let capturedGamePageUrls: readonly string[] = [];
+    // Phase 78: thin AND uncertain-band (<2,000 chars) evidence gets
+    // the second look; rich evidence is never fetched.
+    if (excerpt.text.trim().length < EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS) {
       if (options.enrichment?.enabled !== true || item.canonical_url === null) {
-        logger?.warn('editorial.prepare_draft.enrichment_reason', {
-          reason: item.canonical_url === null ? 'enrichment_no_url' : 'enrichment_unavailable',
-        });
+        if (!hasSufficientEvidence(excerpt.text)) {
+          logger?.warn('editorial.prepare_draft.enrichment_reason', {
+            reason: item.canonical_url === null ? 'enrichment_no_url' : 'enrichment_unavailable',
+          });
+        }
       } else {
         try {
           const enriched = await options.enrichment.service.enrichThinExcerpt({
@@ -680,7 +718,18 @@ export function createEditorialPrepareDraftHandler(
             excerptText: excerpt.text,
             logReason: (reason) =>
               logger?.warn('editorial.prepare_draft.enrichment_reason', { reason }),
+            captureGamePageUrls: (urls) => {
+              capturedGamePageUrls = urls;
+            },
           });
+          if (capturedGamePageUrls.length > 0) {
+            // Best-effort provenance: a link merge never breaks a draft.
+            try {
+              await addSourceItemGamePageUrls(executor, item.id, capturedGamePageUrls);
+            } catch {
+              logger?.warn('editorial.prepare_draft.game_page_urls_store_failed');
+            }
+          }
           if (enriched !== null) {
             // Keep the item's own headline in the evidence: it carries
             // the question the post must answer (winners, composer...).
@@ -713,6 +762,26 @@ export function createEditorialPrepareDraftHandler(
     if (!hasSufficientEvidence(excerpt.text)) {
       logger?.warn('editorial.prepare_draft.thin_evidence', { chars: excerpt.text.trim().length });
       return { kind: 'permanent', reasonCode: 'editorial_thin_evidence' };
+    }
+    // ---- 5c. Phase 78 crack completeness, judged on the FULL
+    //          post-enrichment evidence (intake defers report-outlet
+    //          crack items; the article may name the group/DRM the RSS
+    //          stub omitted), still before any AI call. Download/magnet
+    //          language anywhere in title/URL/evidence is a hard reject
+    //          — no piracy links ever — and an incomplete report is
+    //          terminal with zero AI spend. No negative-cache row: a
+    //          transient enrichment failure must not blacklist the item.
+    if (isCrackSubject(item.title, item.canonical_url, categoriesFromRawJson(item.raw_json))) {
+      if (
+        hasPiracyDownloadLanguage(`${item.title}\n${item.canonical_url ?? ''}\n${excerpt.text}`)
+      ) {
+        logger?.warn('editorial.prepare_draft.piracy_download');
+        return { kind: 'permanent', reasonCode: 'editorial_piracy_download' };
+      }
+      if (!isCompleteCrackReport(item.title, excerpt.text, item.canonical_url)) {
+        logger?.warn('editorial.prepare_draft.crack_incomplete_report');
+        return { kind: 'permanent', reasonCode: 'editorial_crack_incomplete_report' };
+      }
     }
     const { snippet } = buildAiEvidenceInput(item.id, excerpt);
     const snippetBytes = new TextEncoder().encode(snippet.text).length;
@@ -2100,28 +2169,52 @@ export function createEditorialPrepareDraftHandler(
           unwitnessedClaims: factGuard.counts.unwitnessedClaims,
         });
       }
-      // ---- 7b'' Phase 66 (ADR-0096): targeted fact-check — ONLY under
-      //          the independent enrichment gate AND only when the fact
-      //          guard just reported missing number/date tokens: ONE
-      //          Lite search for the FIRST such claim, recorded as an
-      //          observation (lexical match only, never a truth verdict).
-      //          No unwitnessed numbers ⇒ no search, zero Exa calls.
+      // ---- 7b'' Phase 66/78: targeted fact-check — ONLY under the
+      //          independent enrichment gate, recorded as observations
+      //          (lexical match only, never a truth verdict). No
+      //          unwitnessed/heavy claim ⇒ no search, zero Exa calls.
       let externalCorroboration: ExternalCorroborationRecord | undefined;
       if (options.enrichment?.enabled === true && factGuard !== undefined) {
-        const missing = firstUnwitnessedNumberClaim(factGuard, outcome.draft.claims);
-        if (missing !== null) {
-          try {
-            externalCorroboration =
-              (await options.enrichment.service.factCheck({
-                query: missing.claimText,
-                missingTokens: missing.tokens,
-              })) ?? undefined;
-          } catch (error) {
-            // Fail-soft: a failed fact-check never breaks a draft.
-            logger?.warn('editorial.prepare_draft.fact_check_failed', {
-              error: error instanceof Error ? error.name : 'UnknownError',
-            });
-          }
+        // Phase 78: up to 3 claims (unwitnessed first, then heavy),
+        // each one KV-cached Lite search; a failed search is simply
+        // not recorded — corroboration is never invented.
+        const candidates = factCheckCandidates(factGuard, outcome.draft.claims);
+        const searched = await Promise.all(
+          candidates.map(async (candidate) => {
+            try {
+              const record = await options.enrichment!.service.factCheck({
+                query: candidate.claimText,
+                missingTokens: candidate.tokens,
+              });
+              return record === null ? null : { candidate, record };
+            } catch (error) {
+              // Fail-soft: a failed fact-check never breaks a draft.
+              logger?.warn('editorial.prepare_draft.fact_check_failed', {
+                error: error instanceof Error ? error.name : 'UnknownError',
+              });
+              return null;
+            }
+          }),
+        );
+        const done = searched.filter((entry) => entry !== null);
+        if (done.length > 0) {
+          externalCorroboration = {
+            ...done[0]!.record,
+            checks: done.map(({ candidate, record }) => ({
+              claimIndex: candidate.claimIndex,
+              kind: candidate.kind,
+              tokens: candidate.tokens,
+              matchedTokens: record.matchedTokens,
+              results: record.results,
+              source: record.source,
+            })),
+            ...(done.some(
+              ({ candidate, record }) =>
+                candidate.kind === 'heavy' && record.matchedTokens.length === 0,
+            )
+              ? { heavyCorroborationMiss: true }
+              : {}),
+          };
         }
       }
       const claimId = await sourceReportClaimId(storyId, item.id);
@@ -2161,7 +2254,9 @@ export function createEditorialPrepareDraftHandler(
           // enrichment gate, absent otherwise.
           enrichment,
           externalCorroboration,
-          gamePageUrl: extractSourceGamePageUrl(`${excerpt.text}\n${item.raw_json ?? ''}`),
+          gamePageUrl: extractSourceGamePageUrl(
+            `${excerpt.text}\n${item.raw_json ?? ''}\n${capturedGamePageUrls.join('\n')}`,
+          ),
           reportUrl: isCompleteCrackReport(item.title, excerpt.text, item.canonical_url)
             ? (item.canonical_url ?? undefined)
             : undefined,

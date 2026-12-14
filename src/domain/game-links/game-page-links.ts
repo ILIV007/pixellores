@@ -180,3 +180,26 @@ export function extractSourceGamePageUrl(text: string): string | undefined {
   }
   return undefined;
 }
+
+/** Phase 78: most store hrefs one article fetch may contribute. */
+export const GAME_PAGE_HREF_CAP = 4;
+
+/**
+ * Phase 78: allowlisted store hrefs from article HTML the pipeline
+ * already fetched (direct enrichment fetch) — the RSS excerpt strips
+ * hrefs, so store links the article itself carries were lost. Same
+ * allowlist as everything else (no new hosts), https only, root pages
+ * skipped (a store homepage is not a game page), deduped, bounded.
+ * The caller passes the article/main block only, never nav/sidebar.
+ */
+export function extractAllowlistedGamePageHrefs(html: string): readonly string[] {
+  const urls: string[] = [];
+  for (const m of html.matchAll(/href\s*=\s*["']([^"']+)["']/gi)) {
+    const url = m[1]!.replaceAll('&amp;', '&').trim();
+    if (urls.includes(url) || !classifyGamePageUrl(url).ok) continue;
+    if (new URL(url).pathname === '/') continue;
+    urls.push(url);
+    if (urls.length >= GAME_PAGE_HREF_CAP) break;
+  }
+  return urls;
+}

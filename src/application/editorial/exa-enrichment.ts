@@ -38,6 +38,22 @@
  * host and its www twin as the whole allowlist, validated redirects,
  * 10s deadline, 2 MiB body cap (512 KiB cut real article pages off).
  * Direct results are NOT cached; Exa results keep the 30-day cache.
+ *
+ * Phase 78 (owner: use Exa even when uncertain): the UNCERTAIN band —
+ * evidence at/above the 800 floor but under 2,000 chars — also gets a
+ * second look. Direct fetch still runs first; Exa (cache, then network)
+ * runs when direct failed, was short/marginal, or itself landed still
+ * uncertain, and the longest genuinely-better text wins. Rich evidence
+ * (≥2,000) is never fetched. There is NO spend counter in this codebase
+ * (KV has no compare-and-swap and is cache-only by AGENTS.md), so the
+ * free-tier cap is by construction: at most ONE /contents page and
+ * three Lite searches per draft, each KV-cached per URL/query for 30
+ * days (a retry re-runs only the free direct fetch), at the documented
+ * ~10-15 drafts/day ⇒ worst case ≈ $0.20/day, typically far less:
+ * direct fetch usually settles thin items and rich items skip entirely).
+ * The direct fetch also captures allowlisted store hrefs from the
+ * article block (Phase 78 #52), reported via `captureGamePageUrls`
+ * even when the fetched text does not replace the excerpt.
  */
 
 import { sha256Hex } from '../../shared/ids/idempotency-key';
@@ -51,6 +67,7 @@ import {
 } from '../../domain/editorial/mapper';
 import { foldDigitsForNumberMatch } from '../../domain/editorial/fact-guard';
 import { isDirectMp4Url, isHttpImageUrl } from '../../domain/media/image-url';
+import { extractAllowlistedGamePageHrefs } from '../../domain/game-links/game-page-links';
 import type {
   ExaEnrichmentRecord,
   ExternalCorroborationHit,
@@ -59,6 +76,16 @@ import type {
 
 /** Below this excerpt length a draft is "thin" (matches the provider-filter evidence floor). */
 export const EXA_ENRICHMENT_THIN_CHARS = EDITORIAL_EVIDENCE_MIN_CHARS;
+
+/** Phase 78: at/above this the evidence is rich — no second look. The
+ * uncertain band is [800, 2000): enough to draft, often missing the
+ * payoff a full article carries (excerpt cap is 4,000). */
+export const EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS = 2000;
+
+/** Phase 78: an uncertain excerpt is replaced only by text at least
+ * this much longer — a marginal re-extraction can lose RSS detail for
+ * no real gain. Thin items keep the Phase 76 rule (first sufficient). */
+export const EXA_ENRICHMENT_MIN_GAIN_CHARS = 200;
 
 /** Wall budget for one /contents call (Exa live-crawl default is 10s). */
 export const EXA_CONTENTS_DEADLINE_MS = 15_000;
@@ -103,6 +130,8 @@ export interface ExaEnrichmentService {
     readonly excerptText: string;
     /** Stable reason codes only (direct_thin, exa_transient, ...). */
     readonly logReason?: (code: string) => void;
+    /** Phase 78: allowlisted store hrefs from the direct article fetch. */
+    readonly captureGamePageUrls?: (urls: readonly string[]) => void;
   }): Promise<EnrichThinExcerptOutcome | null>;
   factCheck(input: {
     readonly query: string;
@@ -141,12 +170,20 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
     readonly canonicalUrl: string;
     readonly excerptText: string;
     readonly logReason?: (code: string) => void;
+    readonly captureGamePageUrls?: (urls: readonly string[]) => void;
   }): Promise<EnrichThinExcerptOutcome | null> {
     const reason = input.logReason ?? (() => undefined);
     const originalChars = input.excerptText.length;
-    if (hasSufficientEvidence(input.excerptText)) {
-      return null;
+    const originalTrimmed = input.excerptText.trim().length;
+    if (originalTrimmed >= EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS) {
+      return null; // rich evidence: no fetch, no Exa, no waste
     }
+    const thin = !hasSufficientEvidence(input.excerptText);
+    // Thin: Phase 76 acceptance (sufficient). Uncertain: sufficient AND
+    // genuinely longer, or the stored excerpt stays.
+    const accepts = (text: string) =>
+      hasSufficientEvidence(text) &&
+      (thin || text.trim().length >= originalTrimmed + EXA_ENRICHMENT_MIN_GAIN_CHARS);
     let host: string;
     try {
       const parsed = new URL(input.canonicalUrl);
@@ -163,25 +200,44 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
 
     // ---- 1. Direct article fetch first: free, and the article itself.
     const direct = await directFetchArticle(safeFetch, input.canonicalUrl, host);
-    if (direct.text !== null && hasSufficientEvidence(direct.text)) {
-      return {
+    if (direct.gamePageUrls.length > 0) input.captureGamePageUrls?.(direct.gamePageUrls);
+    let fallback: EnrichThinExcerptOutcome | null = null;
+    if (direct.text !== null && accepts(direct.text)) {
+      fallback = {
         text: direct.text,
         record: { source: 'direct_fetch', fetchedAtMs, chars: direct.text.length, originalChars },
       };
+      // Settled: a thin item rescued, or rich text. An uncertain-band
+      // result still under the rich line gets the Exa second look below.
+      if (thin || direct.text.trim().length >= EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS) return fallback;
+    } else {
+      reason(
+        direct.text === null
+          ? direct.reason
+          : hasSufficientEvidence(direct.text)
+            ? 'direct_marginal'
+            : 'direct_thin',
+      );
     }
-    reason(direct.text === null ? direct.reason : 'direct_thin');
 
     // ---- 2. KV-cached Exa: the same article is never paid for twice.
+    // A cached extraction is final for this URL (it was sufficient when
+    // stored) — marginal for THIS excerpt never re-buys the same page.
     const cacheKey = await contentsCacheKey(input.canonicalUrl);
     const cached = await cacheGet(cacheKey);
     if (cached !== null) {
       const hit = parseCachedContents(cached);
       if (hit !== null && hasSufficientEvidence(hit.text)) {
-        return {
+        if (!accepts(hit.text)) {
+          reason('exa_cache_marginal');
+          return fallback;
+        }
+        const outcome: EnrichThinExcerptOutcome = {
           ...(hit.imageUrl ? { imageUrl: hit.imageUrl } : {}),
           text: hit.text,
           record: { source: 'exa_cache', fetchedAtMs, chars: hit.text.length, originalChars },
         };
+        return fallback !== null && fallback.text.length >= hit.text.length ? fallback : outcome;
       }
       reason('exa_cache_thin');
     }
@@ -189,7 +245,7 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
     // ---- 3. Exa /contents (batch API, one URL for this job).
     if (deps.client === null) {
       reason('exa_unavailable');
-      return null;
+      return fallback;
     }
     const outcome = await deps.client.fetchContents([input.canonicalUrl], {
       maxCharacters: EDITORIAL_EXCERPT_MAX_CHARS,
@@ -197,25 +253,32 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
     });
     if (outcome.kind !== 'ok') {
       reason(`exa_${outcome.kind}`);
-      return null;
+      return fallback;
     }
     const text = pickContentsText(outcome.results[0]);
     if (text === null) {
       reason(outcome.results.length === 0 ? 'exa_no_result' : 'exa_empty');
-      return null;
+      return fallback;
     }
     if (!hasSufficientEvidence(text)) {
       reason('exa_thin');
-      return null;
+      return fallback;
     }
     const img = outcome.results[0]?.image;
     const imageUrl = isHttpImageUrl(img) && !isDirectMp4Url(img) ? img : undefined;
+    // Sufficient text is cached even when marginal/not chosen, so a
+    // retry of this URL never pays for the same page again.
     await cachePut(cacheKey, JSON.stringify({ text, ...(imageUrl ? { imageUrl } : {}) }));
-    return {
+    if (!accepts(text)) {
+      reason('exa_marginal');
+      return fallback;
+    }
+    const exa: EnrichThinExcerptOutcome = {
       ...(imageUrl ? { imageUrl } : {}),
       text,
       record: { source: 'exa_contents', fetchedAtMs, chars: text.length, originalChars },
     };
+    return fallback !== null && fallback.text.length >= text.length ? fallback : exa;
   }
 
   async function factCheck(input: {
@@ -394,7 +457,11 @@ async function directFetchArticle(
   safeFetch: SafeFetchExecutor,
   url: string,
   host: string,
-): Promise<{ readonly text: string | null; readonly reason: string }> {
+): Promise<{
+  readonly text: string | null;
+  readonly reason: string;
+  readonly gamePageUrls: readonly string[];
+}> {
   const twin = host.startsWith('www.') ? host.slice(4) : `www.${host}`;
   const result = await safeFetch({
     url,
@@ -404,24 +471,31 @@ async function directFetchArticle(
     maxRedirects: EXA_DIRECT_FETCH_MAX_REDIRECTS,
     allowedHosts: [host, twin],
   });
-  if (!result.ok) return { text: null, reason: `direct_${result.reason}` };
-  if (result.status !== 200) return { text: null, reason: `direct_http_${result.status}` };
+  if (!result.ok) return { text: null, reason: `direct_${result.reason}`, gamePageUrls: [] };
+  if (result.status !== 200)
+    return { text: null, reason: `direct_http_${result.status}`, gamePageUrls: [] };
   const text = htmlToText(result.bodyText);
+  // Phase 78: store hrefs from the SAME article block the text came
+  // from — nav/sidebar links (another game) never enter.
+  const gamePageUrls = extractAllowlistedGamePageHrefs(articleHtml(result.bodyText));
   return text.length > 0
-    ? { text: text.slice(0, EDITORIAL_EXCERPT_MAX_CHARS), reason: 'direct_ok' }
-    : { text: null, reason: 'direct_empty' };
+    ? { text: text.slice(0, EDITORIAL_EXCERPT_MAX_CHARS), reason: 'direct_ok', gamePageUrls }
+    : { text: null, reason: 'direct_empty', gamePageUrls };
 }
 
-/** Crude HTML→text: drop script/style/noscript blocks, strip tags, decode common entities. */
-export function htmlToText(html: string): string {
-  // ADR-0106: article/main only when present — nav/sidebar boilerplate
-  // (a sidebar 'rumour' headline) false-flagged 6/6 fact guards live.
+/** ADR-0106: article/main only when present — nav/sidebar boilerplate
+ * (a sidebar 'rumour' headline) false-flagged 6/6 fact guards live. */
+function articleHtml(html: string): string {
   const blocks = (tag: string) =>
     [...html.matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, 'gi'))].map((m) => m[1]!);
   const body =
     blocks('article').sort((a, b) => b.length - a.length)[0] ?? blocks('main')[0] ?? html;
-  return body
-    .replace(/<(nav|header|footer|aside)\b[\s\S]*?<\/\1>/gi, ' ')
+  return body.replace(/<(nav|header|footer|aside)\b[\s\S]*?<\/\1>/gi, ' ');
+}
+
+/** Crude HTML→text: drop script/style/noscript blocks, strip tags, decode common entities. */
+export function htmlToText(html: string): string {
+  return articleHtml(html)
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')

@@ -122,6 +122,11 @@ export const JOB_ERROR_CODES = [
   // Phase 76 — evidence still below the shared 800-char floor after
   // direct fetch + cached Exa + Exa: terminal, ZERO AI calls.
   'editorial_thin_evidence',
+  // Phase 78 — crack completeness judged AFTER enrichment in
+  // prepare-draft: still no named DRM/group/status in the full
+  // evidence, or download/magnet language in it. Terminal, zero AI.
+  'editorial_crack_incomplete_report',
+  'editorial_piracy_download',
   'editorial_ai_refused',
   // R1.11.1 (Posidon correctness review): the stored source snapshot
   // changed BETWEEN the handler's identity-checked read and the atomic

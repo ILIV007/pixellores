@@ -56,6 +56,7 @@ import {
 } from '../../domain/editorial/entity-mentions';
 import { isAppError } from '../../shared/errors/app-error';
 import { dedupeImageUrls, extractImageUrlsFromRawJson } from '../../domain/media/image-url';
+import { classifyGamePageUrl, GAME_PAGE_HREF_CAP } from '../../domain/game-links/game-page-links';
 import { awaitWithDeadline, type DeadlineTimeoutScheduler } from '../../shared/time/deadline-wait';
 
 /** Editorial-owned read shape of a source_items row (traceable fields only). */
@@ -242,6 +243,38 @@ export async function addSourceItemImage(
   rec['imageUrl'] = urls[0];
   if (urls.length > 1) rec['imageUrls'] = urls;
   else delete rec['imageUrls'];
+  const json = JSON.stringify(rec);
+  if (json.length > 16384) return;
+  await executor.run({
+    sql: `UPDATE source_items SET raw_json = ? WHERE id = ?`,
+    params: [json, id],
+  });
+}
+
+/** Phase 78: merge allowlisted store hrefs from the direct article
+ * fetch into raw_json (`gamePageUrls`, deduped, cap 4) — the shape the
+ * existing excerpt+raw_json game-page extraction already reads. */
+export async function addSourceItemGamePageUrls(
+  executor: DbExecutor,
+  id: string,
+  urls: readonly string[],
+): Promise<void> {
+  const raw = await findSourceItemRawJson(executor, id);
+  if (raw === null) return;
+  let rec: Record<string, unknown>;
+  try {
+    rec = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const existing = Array.isArray(rec['gamePageUrls'])
+    ? rec['gamePageUrls'].filter((u): u is string => typeof u === 'string')
+    : [];
+  const merged = [...new Set([...existing, ...urls])]
+    .filter((u) => classifyGamePageUrl(u).ok)
+    .slice(0, GAME_PAGE_HREF_CAP);
+  if (!merged.length) return;
+  rec['gamePageUrls'] = merged;
   const json = JSON.stringify(rec);
   if (json.length > 16384) return;
   await executor.run({

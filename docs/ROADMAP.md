@@ -2308,3 +2308,17 @@ design; see the Phase 1B section above.)_
       requirements/filler; exact digit-token guard both directions,
       Persian digits folded. Supply diagnosed thin, no supply code
       change. No migration, no gate weakening.
+
+## Phase 78 — evidence (ADR-0109, app 1.74.0)
+
+- [x] Exa uncertain band [800,2000): direct fetch first, then cached
+      Exa, +200-char gain bar, rich >=2000 never fetched, stable
+      reasons, per-draft cap by construction (no spend counter — KV
+      has no CAS). Fact-check up to 3 heavy claims (`checks[]`); a
+      heavy miss is a gate limitation label, not a hold (bridge
+      retires requires_review after 3 ticks). Crack report-outlet
+      deferred to post-enrichment; piracy/download/magnet terminal
+      pre-AI; incomplete terminal, zero AI. Allowlisted store hrefs
+      from the article block into raw_json.gamePageUrls (cap 4),
+      render unchanged, Nintendo not allowlisted. No migration, no
+      gate weakening.
