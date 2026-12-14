@@ -28,6 +28,7 @@ import {
 import { listTodayPublished } from '../../adapters/db/publication-outbox-store';
 import { readAiBudget } from '../../adapters/db/ai-budget-store';
 import { applyIntakeFunnel } from './intake-funnel';
+import { stampIntakeVerdicts } from '../../adapters/db/intake-verdict-store';
 import { selectTopCandidates } from '../../domain/editorial/selection';
 import {
   DRAFT_MAX_AGE_MS,
@@ -339,6 +340,22 @@ export async function resurrectDeadLetters(input: {
   report.heldNearDup = funnel.heldNearDup;
   report.filteredProvider = funnel.filteredProvider;
   report.entityLookupTruncated = funnel.entityLookupTruncated;
+  // Phase 79 (#58): same change-only verdict stamp as the drain (keys are
+  // job ids here); observability only, never blocks resurrection.
+  try {
+    const byJob = new Map(rows.map((row) => [row.job_id, row]));
+    await stampIntakeVerdicts(input.executor, {
+      atMs: input.nowMs,
+      rows: funnel.verdicts.flatMap(({ key, verdict }) => {
+        const row = byJob.get(key);
+        return row === undefined
+          ? []
+          : [{ sourceItemId: row.item_id, rawJson: row.raw_json, verdict }];
+      }),
+    });
+  } catch {
+    input.logger?.warn('editorial.dlq.intake_verdict_stamp_failed');
+  }
   if (funnel.kept.length === 0) {
     return report;
   }

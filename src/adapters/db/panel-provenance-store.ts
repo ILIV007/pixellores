@@ -2,9 +2,9 @@
  * ADR-0104 — bounded, read-only panel provenance. Manual admin screen
  * only (never cron): every list is capped, no raw feed JSON, URLs,
  * secrets or provider responses leave this boundary in the API shape
- * built by the service. Intake reject reasons were never persisted, so
- * the service re-derives the deterministic classifier verdict from the
- * stored title/excerpt and labels it as derived.
+ * built by the service. Phase 79: intake verdicts are persisted in
+ * raw_json at funnel time; the service re-derives (labelled derived)
+ * only for rows that predate the stamp.
  */
 import type { DbExecutor } from './db-executor';
 

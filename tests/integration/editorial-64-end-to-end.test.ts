@@ -377,13 +377,15 @@ describe('Phase 6.4 — failure paths along the REAL end-to-end chain', () => {
     // attempts in minutes. Budget failures still park to midnight.
     expect(job?.run_after).toBe(NOW + 15 * 60 * 1000);
 
-    // The provider DID run and stays honestly auditable; zero usage invented.
+    // Phase 79: both real ladder calls stay honestly auditable; zero usage invented.
     const runs = await h.aiRunRows();
-    expect(runs).toHaveLength(1);
-    expect(runs[0]?.status).toBe('failed');
-    expect(runs[0]?.error_code).toBe('deadline_exceeded');
-    expect(runs[0]?.input_tokens).toBeNull();
-    expect(runs[0]?.output_tokens).toBeNull();
+    expect(runs).toHaveLength(2);
+    for (const run of runs) {
+      expect(run.status).toBe('failed');
+      expect(run.error_code).toBe('deadline_exceeded');
+      expect(run.input_tokens).toBeNull();
+      expect(run.output_tokens).toBeNull();
+    }
 
     expect(await h.draftRows()).toHaveLength(0);
   });
@@ -428,15 +430,13 @@ describe('Phase 6.4 — failure paths along the REAL end-to-end chain', () => {
       JSON.parse((await h.draftRows())[0]!.documentJson) as { headlineFa: string },
     ).toMatchObject({ headlineFa: 'تیتر سرتاسری دوم' });
 
-    // ONE honest ai_run for the invocation (the succeeded fallback —
-    // the handler records one row per invocation; the absorbed deadline
-    // attempt rides the outcome's attempts array, as any multi-attempt
-    // success does).
+    // Phase 79: one row per real call — absorbed deadline + succeeded fallback.
     const runs = await h.aiRunRows();
-    expect(runs).toHaveLength(1);
-    expect(runs[0]?.status).toBe('succeeded');
-    expect(runs[0]?.input_tokens).toBe(300);
-    expect(runs[0]?.output_tokens).toBe(90);
+    expect(runs).toHaveLength(2);
+    const succeeded = runs.find((run) => run.status === 'succeeded');
+    expect(succeeded?.input_tokens).toBe(300);
+    expect(succeeded?.output_tokens).toBe(90);
+    expect(runs.filter((run) => run.status === 'failed')).toHaveLength(1);
     // Charge-on-success: the absorbed deadline attempt was refunded (0),
     // the fallback success keeps its charge (1) — total 1, not 2.
     expect(await h.workersAiBudget()).toBe(1);
@@ -474,12 +474,8 @@ describe('Phase 6.4 — failure paths along the REAL end-to-end chain', () => {
     expect(job?.run_after).toBe(NOW + msUntilNextBudgetResume(NOW));
     expect(await h.draftRows()).toHaveLength(0);
 
-    // The ledger observed the denial honestly (no usage, no success row).
-    const runs = await h.aiRunRows();
-    expect(runs).toHaveLength(1);
-    expect(runs[0]?.status).toBe('failed');
-    expect(runs[0]?.error_code).toBe('budget_denied');
-    expect(runs[0]?.input_tokens).toBeNull();
+    // Phase 79: a pre-call budget denial never ran a provider, so no ai_runs row.
+    expect(await h.aiRunRows()).toHaveLength(0);
   });
 
   it('invalid provider output (unknown evidence reference) → invalid_output, ladder exhausts, typed retry, no draft, no usage charge', async () => {
@@ -509,10 +505,11 @@ describe('Phase 6.4 — failure paths along the REAL end-to-end chain', () => {
     expect(await h.workersAiBudget()).toBe(3);
     expect(await h.draftRows()).toHaveLength(0);
 
+    // Phase 79: primary + repair + alternate, one row per real call.
     const runs = await h.aiRunRows();
-    expect(runs).toHaveLength(1);
-    expect(runs[0]?.status).toBe('failed');
-    expect(runs[0]?.error_code).toBe('provider_unavailable');
+    expect(runs).toHaveLength(3);
+    expect(runs.some((run) => run.error_code === 'provider_unavailable')).toBe(true);
+    expect(runs.filter((run) => run.status === 'invalid')).toHaveLength(2);
   });
 
   it('retry exhaustion with a persistently failing provider → dead_letter job_exhausted, still NO draft', async () => {
@@ -533,7 +530,8 @@ describe('Phase 6.4 — failure paths along the REAL end-to-end chain', () => {
     expect(await h.draftRows()).toHaveLength(0);
 
     const runs = await h.aiRunRows();
-    expect(runs).toHaveLength(3);
+    // Phase 79: 3 invocations x 2 real ladder calls.
+    expect(runs).toHaveLength(6);
     for (const run of runs) {
       expect(run.status).toBe('failed');
       expect(run.error_code).toBe('deadline_exceeded');

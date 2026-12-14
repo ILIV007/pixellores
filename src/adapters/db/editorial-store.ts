@@ -1304,6 +1304,10 @@ export interface EditorialCommitInput {
    * never ran is never fabricated.
    */
   readonly eventRelationAiRuns?: readonly EditorialCommitInput['aiRun'][];
+  /** Phase 79 (B1): the OTHER real news_draft provider attempts (<=2 beside
+   * the primary aiRun), same batch/fences/gate; drafts.ai_run_id stays the
+   * primary. Empty/absent writes nothing. */
+  readonly draftAttemptAiRuns?: readonly EditorialCommitInput['aiRun'][];
   /**
    * R1.17 (Phase 5E-1): the mutable candidate bases the event-relation
    * decision REALLY evaluated (≤2, one per evaluated pair's side B).
@@ -2086,6 +2090,11 @@ async function buildAndRunCommitBatch(
     // decision runs settle atomically WITH the ledger that references
     // them; a predicate failure leaves NO orphan run behind.
     ...(input.eventRelationAiRuns ?? []).map((run) =>
+      eventRelationRunStatement(input, run, fenceParams, snapshotParams, gate),
+    ),
+    // Phase 79 (B1): other real draft attempts — after the relation rows so
+    // every existing meta index is unchanged, before the anchor.
+    ...(input.draftAttemptAiRuns ?? []).map((run) =>
       eventRelationRunStatement(input, run, fenceParams, snapshotParams, gate),
     ),
     // R1.15: the exact-content group anchor — LAST, deliberately unguarded
