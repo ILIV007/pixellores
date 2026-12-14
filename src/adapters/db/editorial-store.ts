@@ -409,11 +409,28 @@ export async function findLastGateOutcome(
 }
 
 /**
- * ADR-0085 — the panel v2 manual trigger (By Category): the OLDEST ready
- * draft of one story content type (bridge order — oldest first). One
- * bounded query; an unclassifiable story never matches a type.
+ * Phase 80 (#33) — manual triggers take the FRESHEST ready draft, not
+ * the oldest: freshest source `published_at` through the ingestion
+ * linkage first (a backlog draft created late must not beat fresh
+ * news), draft creation as the tiebreak / sourceless fallback.
  */
-export async function findOldestReadyDraftByContentType(
+const FRESHEST_SOURCE_MS = `(SELECT MAX(si.published_at) FROM claims c
+              JOIN evidence e ON e.claim_id = c.id
+              JOIN source_items si ON si.id = e.source_item_id
+             WHERE c.story_id = d.story_id)`;
+
+export async function findFreshestReadyDraft(executor: DbExecutor): Promise<ReadyDraftRow | null> {
+  const row = await executor.first<ReadyDraftRow>({
+    sql: `SELECT d.id, d.story_id, d.document_json, d.created_at FROM drafts d
+           WHERE d.status = 'ready'
+           ORDER BY ${FRESHEST_SOURCE_MS} DESC, d.created_at DESC, d.id ASC
+           LIMIT 1`,
+    params: [],
+  });
+  return row ?? null;
+}
+
+export async function findFreshestReadyDraftByContentType(
   executor: DbExecutor,
   input: { readonly contentType: string },
 ): Promise<ReadyDraftRow | null> {
@@ -422,21 +439,16 @@ export async function findOldestReadyDraftByContentType(
             FROM drafts d
             JOIN stories s ON s.id = d.story_id
            WHERE d.status = 'ready' AND s.content_type = ?
-           ORDER BY d.created_at ASC, d.id ASC
+           ORDER BY ${FRESHEST_SOURCE_MS} DESC, d.created_at DESC, d.id ASC
            LIMIT 1`,
     params: [input.contentType],
   });
   return row ?? null;
 }
 
-/**
- * ADR-0085 — the panel v2 manual trigger (By Provider): the OLDEST ready
- * draft attributed to one source through the ingestion linkage
- * (`source_items → evidence → claims → stories → drafts` — the same
- * linkage `listProvidersWithHealth` counts). A multi-source story
- * matches EACH of its sources (attribution, not a partition).
- */
-export async function findOldestReadyDraftBySource(
+/** By Provider: freshest item OF THAT source (multi-source stories
+ *  match each source — attribution, not a partition). */
+export async function findFreshestReadyDraftBySource(
   executor: DbExecutor,
   input: { readonly sourceId: string },
 ): Promise<ReadyDraftRow | null> {
@@ -448,7 +460,7 @@ export async function findOldestReadyDraftBySource(
             JOIN evidence e ON e.claim_id = c.id
             JOIN source_items si ON si.id = e.source_item_id
            WHERE d.status = 'ready' AND si.source_id = ?
-           ORDER BY d.created_at ASC, d.id ASC
+           ORDER BY si.published_at DESC, d.created_at DESC, d.id ASC
            LIMIT 1`,
     params: [input.sourceId],
   });

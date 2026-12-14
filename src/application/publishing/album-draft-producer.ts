@@ -327,7 +327,8 @@ export type AlbumEnqueueRejectedReason =
   | 'invalid_draft_id'
   | 'invalid_destination'
   | 'invalid_score'
-  | 'invalid_soul_version';
+  | 'invalid_soul_version'
+  | 'invalid_run_after';
 
 export type AlbumEnqueueOutcome =
   | { readonly kind: 'created'; readonly publicationId: string; readonly idempotencyKey: string }

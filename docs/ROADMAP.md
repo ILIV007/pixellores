@@ -2330,3 +2330,12 @@ design; see the Phase 1B section above.)_
       draft provider attempt (<=3, primary id unchanged, skips and
       pre-call denials never fabricated); provenance 47-95 read
       read-only. No migration, no gate weakening.
+
+## Phase 80 — panel + spoiler (ADR-0111, app 1.76.0)
+
+- [x] Freshest ready draft for all manual triggers (honest copy, no
+      pipeline poll claimed); web scheduled post at a Tehran time
+      (quiet/stale/rewrite/auto refusals before approval, due row
+      first, guards bind); real Telegram spoiler entity over prose.
+      Single-provider pipeline run and bot rewrite options not done
+      (no safe small seam). No migration.

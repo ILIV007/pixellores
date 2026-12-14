@@ -700,15 +700,30 @@ function normalizeGameName(text: string, gameName: string | undefined): string {
 const SPOILER =
   /\b(spoiler|ending|final boss|plot twist|story leak|leaked story)\b|اسپویل|پایان داستان|لو رفتن داستان/i;
 
+function isSpoiler(document: ParsedEditorialDocument): boolean {
+  return SPOILER.test(`${document.headline}\n${document.summary}\n${document.excerpt}`);
+}
+
+/**
+ * Phase 80 (#11) — a spoiler post's PROSE (body, verdict, postscript)
+ * rides a real Telegram `spoiler` entity, not just the title label.
+ * Channel posts are classic text+entities / caption+caption_entities
+ * (sendMessage/sendPhoto), never sendRichMessage blocks, so the
+ * entity works on every transport path. Title, quote, figures, report
+ * link and footer stay visible (the label warns; blockquote/code
+ * nesting with spoiler is not risked).
+ */
+function spoilerEntity(text: string): RichTextEntity[] {
+  return text.length > 0 ? [{ type: 'spoiler', offset: 0, length: text.length }] : [];
+}
+
 function buildTitleBlock(document: ParsedEditorialDocument): RenderBlock {
   // ADR-0086 §1 (owner order 2026-11-28 16:16): NO standalone game-name
   // line at all — bold title only. The stored `gameName` is validated
   // in parseEditorialDocument but never rendered.
   const raw = normalizeGameName(document.headline, document.gameName);
   const headline = isolateLatinSpan(foldDigitsToLatin(raw));
-  const spoiler = SPOILER.test(`${document.headline}\n${document.summary}\n${document.excerpt}`)
-    ? '⚠️ اسپویلر | '
-    : '';
+  const spoiler = isSpoiler(document) ? '⚠️ اسپویلر | ' : '';
   const titleLine =
     document.categoryEmoji !== undefined
       ? `${document.categoryEmoji} ${spoiler}${headline}`
@@ -734,7 +749,11 @@ function buildBodyBlock(summary: string, document: ParsedEditorialDocument): Ren
           },
         ]
       : [];
-  return { role: 'body', text, entities };
+  return {
+    role: 'body',
+    text,
+    entities: isSpoiler(document) ? [...entities, ...spoilerEntity(text)] : entities,
+  };
 }
 
 /** Strip ONE layer of outer quote marks (Persian «» or straight/curly ""). */
@@ -793,20 +812,14 @@ function buildFiguresBlock(figures: readonly RenderFigure[]): RenderBlock {
   return { role: 'figures', text, entities };
 }
 
-function buildVerdictBlock(verdict: string): RenderBlock {
-  return {
-    role: 'verdict',
-    text: isolateLatinSpan(foldDigitsToLatin(verdict)),
-    entities: [],
-  };
+function buildVerdictBlock(verdict: string, spoiler: boolean): RenderBlock {
+  const text = isolateLatinSpan(foldDigitsToLatin(verdict));
+  return { role: 'verdict', text, entities: spoiler ? spoilerEntity(text) : [] };
 }
 
-function buildPostscriptBlock(postscript: string): RenderBlock {
-  return {
-    role: 'postscript',
-    text: isolateLatinSpan(foldDigitsToLatin(postscript)),
-    entities: [],
-  };
+function buildPostscriptBlock(postscript: string, spoiler: boolean): RenderBlock {
+  const text = isolateLatinSpan(foldDigitsToLatin(postscript));
+  return { role: 'postscript', text, entities: spoiler ? spoilerEntity(text) : [] };
 }
 
 function buildFooterBlock(): RenderBlock {
@@ -864,7 +877,7 @@ function buildBlocks(document: ParsedEditorialDocument): RenderBlock[] {
     blocks.push(buildFiguresBlock(figures));
   }
   if (document.verdict !== undefined) {
-    blocks.push(buildVerdictBlock(document.verdict));
+    blocks.push(buildVerdictBlock(document.verdict, isSpoiler(document)));
   }
   if (document.reportUrl !== undefined) {
     // Phase 72: the ONE source link the owner ordered (crack full report);
@@ -877,7 +890,7 @@ function buildBlocks(document: ParsedEditorialDocument): RenderBlock[] {
     });
   }
   if (postscript !== undefined) {
-    blocks.push(buildPostscriptBlock(postscript));
+    blocks.push(buildPostscriptBlock(postscript, isSpoiler(document)));
   }
   blocks.push(buildFooterBlock());
   return blocks;
@@ -986,7 +999,15 @@ function wordTrimBlock(block: RenderBlock, room: number): RenderBlock | null {
     return null;
   }
   const text = `${cut}…`;
-  const entities = block.entities.filter((entity) => entity.offset + entity.length <= text.length);
+  // Phase 80: a trimmed spoiler body stays hidden — clamp the spoiler
+  // to the trimmed text instead of dropping it with the other entities.
+  const entities = block.entities.flatMap((entity) =>
+    entity.type === 'spoiler' && entity.offset < text.length
+      ? [{ ...entity, length: Math.min(entity.length, text.length - entity.offset) }]
+      : entity.offset + entity.length <= text.length
+        ? [entity]
+        : [],
+  );
   return { ...block, text, entities };
 }
 
