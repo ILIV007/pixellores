@@ -285,7 +285,9 @@ function readClaims(value: unknown): RenderClaim[] | null {
  * shape is still validated, like `sourceReport`, so a half-written
  * soulForm fails the render instead of silently rendering half a form.
  */
-function readSoulForm(value: unknown): { readonly categoryEmoji: string } | null | undefined {
+function readSoulForm(
+  value: unknown,
+): { readonly categoryEmoji: string; readonly trustLabel: string } | null | undefined {
   if (value === undefined) {
     return undefined;
   }
@@ -303,7 +305,7 @@ function readSoulForm(value: unknown): { readonly categoryEmoji: string } | null
   if (typeof trustLabel !== 'string') {
     return null;
   }
-  return { categoryEmoji };
+  return { categoryEmoji, trustLabel };
 }
 
 /**
@@ -572,6 +574,7 @@ interface ParsedEditorialDocument {
   readonly summary: string;
   readonly claims: readonly RenderClaim[];
   readonly categoryEmoji: string | undefined;
+  readonly trustLabel: string | undefined;
   readonly figures: readonly RenderFigure[] | undefined;
   readonly quote: RenderQuote | undefined;
   readonly verdict: string | undefined;
@@ -679,6 +682,7 @@ function parseEditorialDocument(documentJson: string): ParseResult {
       summary,
       claims,
       categoryEmoji: soulForm?.categoryEmoji,
+      trustLabel: soulForm?.trustLabel,
       figures: figures ?? undefined,
       quote: quote ?? undefined,
       verdict: verdict ?? undefined,
@@ -737,10 +741,21 @@ function buildTitleBlock(document: ParsedEditorialDocument): RenderBlock {
   const raw = normalizeGameName(document.headline, document.gameName);
   const headline = isolateLatinSpan(foldDigitsToLatin(raw));
   const spoiler = isSpoiler(document) ? '⚠️ اسپویلر | ' : '';
-  const titleLine =
-    document.categoryEmoji !== undefined
-      ? `${document.categoryEmoji} ${spoiler}${headline}`
-      : `${spoiler}${headline}`;
+  // Phase 85: the internal category still drives scheduling, but a
+  // generic marker is visual noise (14 of 20 live posts were 🔵).
+  // Print only a real signal: guarded decisive + official/confirmed,
+  // award/win, or an explicitly free game. 🎬 stays on the video link.
+  const marker =
+    document.categoryEmoji === '🚨' &&
+    (document.trustLabel === '#رسمی' || document.trustLabel === '#تأییدشده')
+      ? '🚨 '
+      : document.categoryEmoji === '🏆'
+        ? '🏆 '
+        : document.categoryEmoji === '🟢' &&
+            /رایگان|\bfree\b/i.test(`${document.headline}\n${document.summary}`)
+          ? '🆓 '
+          : '';
+  const titleLine = `${marker}${spoiler}${headline}`;
   const entities: RichTextEntity[] = [{ type: 'bold', offset: 0, length: titleLine.length }];
   return { role: 'title', text: titleLine, entities };
 }
