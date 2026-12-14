@@ -180,14 +180,14 @@ export function telegramBlockquote(text: string): TelegramSafeHtml {
 
 /**
  * Wrap an ALREADY-SAFE fragment in an allowlisted tag. The tag name is
- * restricted to 'b' | 'blockquote' and the inner fragment is already
+ * restricted to 'b' | 'blockquote' | 'code' and the inner fragment is already
  * TelegramSafeHtml — no untrusted markup can enter through either side.
  * Used by renderers that nest formatting (e.g. a bold span inside a
  * quote): the leaf builders above escape their input, so they cannot
  * wrap a fragment that already carries tags.
  */
 export function wrapTelegramHtml(
-  tag: 'b' | 'blockquote',
+  tag: 'b' | 'blockquote' | 'code',
   inner: TelegramSafeHtml,
 ): TelegramSafeHtml {
   return `<${tag}>${inner}</${tag}>` as TelegramSafeHtml;
@@ -205,6 +205,20 @@ export function telegramLink(href: string, text: string): TelegramSafeHtml {
     throw new Error('unsafe link target rejected');
   }
   return `<a href="${escapeHtmlAttribute(canonical)}">${escapeTelegramHtml(text)}</a>` as TelegramSafeHtml;
+}
+
+/**
+ * Wrap an ALREADY-SAFE fragment in a link (Phase 86: a hidden text_link
+ * whose label may carry nested formatting). Null when the target is not
+ * a safe https URL — the caller decides the honest fallback, the URL is
+ * never interpolated unchecked.
+ */
+export function wrapTelegramLink(href: string, inner: TelegramSafeHtml): TelegramSafeHtml | null {
+  const canonical = safeHrefCanonical(href);
+  if (canonical === null) {
+    return null;
+  }
+  return `<a href="${escapeHtmlAttribute(canonical)}">${inner}</a>` as TelegramSafeHtml;
 }
 
 /** Join validated fragments with newlines into one safe message. */

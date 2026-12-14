@@ -2379,3 +2379,13 @@ design; see the Phase 1B section above.)_
 - [x] Internal Soul category kept for scheduling; renderer prints no
       generic opening emoji, only 🚨 official/confirmed decisive,
       🏆 award/win, 🆓 explicitly free. 🎬 link and 👾 footer unchanged.
+
+## Phase 86 — forwarded post fidelity (ADR-0117, app 1.82.0)
+
+- [x] AI-admin parity slice 1: media captions actually read (honest
+      rejection when typed-bad), hidden text_link/bold/code/quote survive
+      entities → markdown → Soul (prompt v2) → entities, classic <a>
+      fallback, markdown-aware cleaner (foreign signature/contact/invite,
+      hashtag wall/spam, via/source, forward header, discount lines,
+      source dropped whole), piracy/download refusal. 👾 footer, no
+      migration/cron. Live phone proof pending.

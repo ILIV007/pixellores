@@ -16,7 +16,7 @@
 import type { GamingCategory } from '../inbound/classifier';
 
 /** Prompt version for the inbound Soul rewrite (Soul v1 encoded). */
-export const AI_INBOUND_REWRITE_PROMPT_VERSION = 'pixel-inbound-soul-rewrite-v1';
+export const AI_INBOUND_REWRITE_PROMPT_VERSION = 'pixel-inbound-soul-rewrite-v2';
 
 /** Soul version encoded by this prompt version (see module header). */
 export const AI_INBOUND_REWRITE_SOUL_VERSION = 'v1';
@@ -67,8 +67,12 @@ export function buildInboundRewriteSystemPrompt(): string {
     '   در خط بعد > — نام). اگر نقل‌قول نیست، blockquote هم نیست.',
     '   ج. خط «تأییدنشده» و خط منبع نزن؛ فوتر (`👾 @pixellores`) را تو',
     '   اضافه نکن — رندر اضافه می‌کند. هشتگ نزن.',
-    '6. خروجی Telegram HTML ممنوع است؛ متن سادهٔ فارسی با همان دو علامت',
-    '   ** و > بنویس. چیزی منتشر نکن و قصد انتشار نداشته باش.',
+    '   چ. لینک پنهان به شکل [متن](https://…) در ورودی می‌آید؛ هر لینک',
+    '   را با همان شکل و همان URL دقیق، داخل همان جمله نگه دار — URL',
+    '   را حذف، کوتاه یا عوض نکن و لینک تازه نساز.',
+    '6. خروجی Telegram HTML ممنوع است؛ متن سادهٔ فارسی با همان علامت‌ها',
+    '   (** و > و لینک [متن](url)) بنویس. چیزی منتشر نکن و قصد انتشار',
+    '   نداشته باش.',
   ].join('\n');
 }
 
