@@ -220,6 +220,7 @@ export type EnqueueOutcome =
         | 'invalid_destination'
         | 'invalid_score'
         | 'invalid_soul_version'
+        | 'invalid_run_after'
         | 'draft_not_found'
         | 'draft_not_sendable'
         | 'mode_status_mismatch';
@@ -256,6 +257,10 @@ export async function enqueuePublication(
      * valid Soul stamp is never created quietly).
      */
     readonly soulVersion?: number | null;
+    /** Phase 80 — owner-scheduled instant: stored as BOTH
+     *  `scheduled_at` and `run_after`, so the due scan cannot claim
+     *  the row before it. Absent = due now, `scheduled_at` NULL. */
+    readonly runAfterMs?: number;
   },
 ): Promise<EnqueueOutcome> {
   if (
@@ -278,6 +283,12 @@ export async function enqueuePublication(
     (!Number.isSafeInteger(input.soulVersion) || input.soulVersion < 1)
   ) {
     return { kind: 'rejected', reason: 'invalid_soul_version' };
+  }
+  if (
+    input.runAfterMs !== undefined &&
+    (!Number.isSafeInteger(input.runAfterMs) || input.runAfterMs < input.nowMs)
+  ) {
+    return { kind: 'rejected', reason: 'invalid_run_after' };
   }
   const budget = publicationMaxAttempts(input.priorityScore);
   if (!budget.ok) {
@@ -318,14 +329,15 @@ export async function enqueuePublication(
       sql: `INSERT INTO publications (id, story_id, draft_id, status, priority, approval_mode,
               scheduled_at, run_after, claimed_at, lease_until, published_at, attempts,
               max_attempts, idempotency_key, last_error, created_at, updated_at, soul_version)
-            VALUES (?, ?, ?, 'pending', ?, ?, NULL, ?, NULL, NULL, NULL, 0, ?, ?, NULL, ?, ?, ?)`,
+            VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?, NULL, ?, ?, ?)`,
       params: [
         input.publicationId,
         draft.story_id,
         input.draftId,
         input.priorityScore,
         input.approvalMode,
-        input.nowMs,
+        input.runAfterMs ?? null,
+        input.runAfterMs ?? input.nowMs,
         budget.value,
         key.key,
         input.nowMs,
@@ -371,7 +383,8 @@ export async function findPublicationById(
  * whose (absent) lease has expired, highest priority first, then the
  * oldest ENQUEUE (ADR-0105: run_after is a mutable deferral slot, so
  * ordering by it let newer rows jump a deferred row every tick — the
- * Dec 7 Japan delay). The due index bounds the set; sorting it is tiny.
+ * Dec 7 Japan delay). Phase 80: due owner-scheduled rows first, so
+ * the scan limit cannot starve an ordered time. Sorting is tiny.
  */
 export async function listDuePublications(
   executor: DbExecutor,
@@ -383,7 +396,7 @@ export async function listDuePublications(
           WHERE status IN ('pending', 'retry_wait')
             AND run_after <= ?
             AND (lease_until IS NULL OR lease_until < ?)
-          ORDER BY priority DESC, created_at ASC, id ASC
+          ORDER BY (id LIKE 'pub:scheduled:%') DESC, priority DESC, created_at ASC, id ASC
           LIMIT ?`,
     params: [input.nowMs, input.nowMs, limit],
   });

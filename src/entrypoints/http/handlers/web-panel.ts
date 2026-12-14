@@ -657,6 +657,20 @@ export async function handleWebPanel(
     logMutation('drafts.rewrite', outcome.kind);
     return jsonResponse(200, outcome);
   }
+  if (method === 'POST' && resource === 'drafts' && id !== undefined && action === 'schedule') {
+    const body = await readJsonBody(request);
+    if (!isValidId(id) || body === null || typeof body.tehranLocal !== 'string') {
+      throw new AppError('bad_request');
+    }
+    const outcome = await service.scheduleDraft({
+      telegramUserId: identity.userId,
+      role: identity.role,
+      draftId: decodeURIComponent(id),
+      tehranLocal: body.tehranLocal,
+    });
+    logMutation('drafts.schedule', outcome.kind);
+    return jsonResponse(200, outcome);
+  }
   if (method === 'POST' && resource === 'schedule' && id === 'auto-post') {
     const body = await readJsonBody(request);
     if (body === null || typeof body.enabled !== 'boolean') throw new AppError('bad_request');

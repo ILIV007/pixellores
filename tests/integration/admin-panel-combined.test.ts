@@ -742,7 +742,7 @@ describe('the Manual Post screen (design §8)', () => {
       uiLanguage: 'en',
       screen: 'manual',
     });
-    expect(manual.text).toContain('Trigger an immediate post.');
+    expect(manual.text).toContain('Publish the freshest ready draft now.');
     expect(manual.text).toContain('─── By Provider ───');
     expect(manual.text).toContain('─── By Category ───');
     const labels = manual.buttons?.flat().map((b) => b.text) ?? [];
@@ -753,7 +753,7 @@ describe('the Manual Post screen (design §8)', () => {
     expect(labels).toContain('← Back');
   });
 
-  it('a category trigger approves + enqueues the oldest ready draft (stock-based)', async () => {
+  it('a category trigger approves + enqueues the freshest ready draft (stock-based)', async () => {
     await seedReadyDraft('draft-manual-1', 'Manual trigger draft');
     const panel = buildPanel();
     const manual = await panel.screen({

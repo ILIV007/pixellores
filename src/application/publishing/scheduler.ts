@@ -111,6 +111,7 @@ import {
 } from '../../domain/publishing/photo-less-policy';
 import { planPublicationTime } from '../../domain/publishing/publication-schedule';
 import {
+  isInPublishWindow,
   publishWindowStartMs,
   resolvePacingSlot,
   type PublishPriority,
@@ -1042,6 +1043,11 @@ export function createPublicationScheduler(deps: {
     sources: ReadonlyMap<string, DueStorySource>,
   ): PublicationRow[] {
     return [...rows].sort((a, b) => {
+      // Phase 80: a due owner-scheduled row takes the tick first (cap
+      // must not be consumed ahead of the ordered time).
+      const aSched = a.id.startsWith('pub:scheduled:');
+      const bSched = b.id.startsWith('pub:scheduled:');
+      if (aSched !== bSched) return aSched ? -1 : 1;
       if (a.priority !== b.priority) return b.priority - a.priority;
       const aClass = classifyPriority(a.priority);
       const bClass = classifyPriority(b.priority);
@@ -1085,6 +1091,7 @@ export function createPublicationScheduler(deps: {
   ): PublicationRow[] {
     if (rows.length < 2) return [...rows];
     const first = rows[0]!;
+    if (first.id.startsWith('pub:scheduled:')) return [...rows]; // Phase 80
     const firstClass = classifyPriority(first.priority);
     if (!firstClass.ok || firstClass.value.class === 'P0') return [...rows];
     const firstProvider = sources.get(first.story_id)?.sourceId;
@@ -3711,6 +3718,22 @@ export function createPublicationScheduler(deps: {
         });
         if (contentRejected !== null) {
           details.push(contentRejected);
+          continue;
+        }
+        // Phase 80 — an owner-SCHEDULED row (`pub:scheduled:`) is due
+        // only at its run_after (the claim enforced that), and like
+        // publishOne it skips the timing policy (gap/mix/pacing would
+        // move it off the ordered time); claim, freshness, Soul, cap
+        // and evidence guards above/inside sendClaimed still bind.
+        // Outside the posting window it falls through to the policy,
+        // whose window gate defers it — a night Force tick or a cap
+        // retry landing in 02:00-07:00 Tehran never sends at night.
+        if (row.id.startsWith('pub:scheduled:') && isInPublishWindow(nowMs)) {
+          const sent = await sendClaimed(row, generation, draft, nowMs, true);
+          if (sent.outcome === 'sent' || sent.outcome === 'healed_from_evidence') {
+            historyCache.history = undefined;
+          }
+          details.push(sent);
           continue;
         }
         const decision = await buildPolicyDecision(row, draft, nowMs, poolCategories, poolLayouts, {

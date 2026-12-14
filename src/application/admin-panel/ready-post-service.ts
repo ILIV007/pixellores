@@ -387,7 +387,8 @@ function publishedWhy(
   approvalMode: 'auto' | 'safe_auto' | 'approval',
   strings: AdminPanelUiStrings,
 ): string {
-  if (publicationId.startsWith('pub:manual:')) return strings.publishedWhyManual;
+  if (publicationId.startsWith('pub:manual:') || publicationId.startsWith('pub:scheduled:'))
+    return strings.publishedWhyManual;
   if (publicationId.startsWith('pub:human:')) return strings.publishedWhyHuman;
   if (publicationId.startsWith('pub:auto:')) return strings.publishedWhyAuto;
   return approvalMode === 'approval' ? strings.publishedWhyHuman : strings.publishedWhyAuto;

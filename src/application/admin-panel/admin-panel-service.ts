@@ -25,7 +25,7 @@
  * - manual: By Provider (enabled only, lane-label rows) + By Category
  *   (the closed 24-label vocabulary, live ready counts) + Dry run.
  *   STOCK-BASED by design (§19.4 deviation, ADR-0085): the trigger
- *   takes the OLDEST ready draft of the provider/category — the
+ *   takes the FRESHEST ready draft of the provider/category — the
  *   editorial pipeline is async queue work and cannot complete inside
  *   a webhook callback; a fresh fetch is follow-up work.
  * - providers: joined health (source_state + source_items counts) +
@@ -128,8 +128,9 @@ import {
   countEditorialTotals,
   countReadyDraftsByContentType,
   findDraftById,
-  findOldestReadyDraftByContentType,
-  findOldestReadyDraftBySource,
+  findFreshestReadyDraft,
+  findFreshestReadyDraftByContentType,
+  findFreshestReadyDraftBySource,
   findStorySourceForManual,
   listReadyDrafts,
   type ReadyDraftRow,
@@ -3141,7 +3142,7 @@ export function createAdminPanelService(deps: {
 
   /**
    * The Manual trigger (design §8, stock-based per ADR-0085): the
-   * OLDEST ready draft of the provider/category → approve → enqueue
+   * FRESHEST ready draft of the provider/category → approve → enqueue
    * `pub:manual:<draftId>` → auto: publish immediately + the PM
    * report; approval: the READY preview (the ingress sends it).
    * A duplicate is unreachable on this path (ready drafts have no
@@ -3235,9 +3236,8 @@ export function createAdminPanelService(deps: {
     if (!roleHasPermission(input.role, 'publication.publish')) {
       return answer(s.callbackPermissionDenied);
     }
-    const drafts = await listReadyDrafts(executor, { limit: 1 });
-    const head = drafts[0];
-    if (head === undefined) {
+    const head = await findFreshestReadyDraft(executor);
+    if (head === null) {
       return answer(s.callbackManualNoDrafts);
     }
     return { kind: 'ready_post', publicationId: '', draftId: head.id, mode: 'auto', dryRun: true };
@@ -3701,7 +3701,7 @@ export function createAdminPanelService(deps: {
         }
         const providers = await listProvidersWithHealth(executor);
         const provider = providers.find((row) => row.id === payload.sourceId);
-        const draft = await findOldestReadyDraftBySource(executor, {
+        const draft = await findFreshestReadyDraftBySource(executor, {
           sourceId: payload.sourceId,
         });
         if (draft === null) {
@@ -3721,7 +3721,7 @@ export function createAdminPanelService(deps: {
         if (!roleHasPermission(role, 'publication.publish')) {
           return answer(s.callbackPermissionDenied);
         }
-        const draft = await findOldestReadyDraftByContentType(executor, {
+        const draft = await findFreshestReadyDraftByContentType(executor, {
           contentType: payload.category,
         });
         if (draft === null) {

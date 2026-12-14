@@ -58,3 +58,26 @@ export function tehranTimeHHMM(nowMs: number): string {
   const minutes = String(shifted.getUTCMinutes()).padStart(2, '0');
   return `${hours}:${minutes}`;
 }
+
+/**
+ * Phase 80 — parse a Tehran wall-clock `YYYY-MM-DDTHH:MM` (the web
+ * panel's datetime-local value, read as Tehran time whatever the
+ * browser's own zone is) to epoch ms. Fixed +03:30 like the rest of
+ * this module; a rollover date (Feb 31) or any other shape is null.
+ */
+export function parseTehranLocalMinute(value: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
+  if (m === null) return null;
+  const [y, mo, d, h, mi] = m.slice(1).map(Number) as [number, number, number, number, number];
+  const utcMs = Date.UTC(y, mo - 1, d, h, mi);
+  const back = new Date(utcMs);
+  if (
+    back.getUTCFullYear() !== y ||
+    back.getUTCMonth() !== mo - 1 ||
+    back.getUTCDate() !== d ||
+    back.getUTCHours() !== h ||
+    back.getUTCMinutes() !== mi
+  )
+    return null;
+  return utcMs - TEHRAN_OFFSET_MINUTES * 60 * 1000;
+}

@@ -45,8 +45,10 @@ import {
   countEditorialTotals,
   countAiRunsByProvider,
   countReadyDraftsByContentType,
-  findOldestReadyDraftByContentType,
-  findOldestReadyDraftBySource,
+  findFreshestReadyDraft,
+  findFreshestReadyDraftByContentType,
+  findFreshestReadyDraftBySource,
+  findStoryReferenceItems,
   findStorySourceForManual,
   getDraftById,
   listReadyDrafts,
@@ -130,13 +132,25 @@ import {
   effectiveDailyCap,
   canChangePublishingSettings,
   dailyPublishSlots,
+  isInPublishWindow,
+  PUBLISH_WINDOW_MS,
   isPublishMode,
   publishWindowStartMs,
   tehranDateOf,
   type PublishMode,
 } from '../../domain/publishing/publishing-settings';
 import type { ChannelPostRefType, RetentionRule } from '../../domain/publishing/post-management';
-import { msUntilNextTehranMidnight, tehranBudgetDay } from '../../shared/time/tehran-day';
+import {
+  msUntilNextTehranMidnight,
+  parseTehranLocalMinute,
+  tehranBudgetDay,
+} from '../../shared/time/tehran-day';
+import { readRewriteStatus } from '../../domain/editorial/mapper';
+import {
+  FRESHNESS_MAX_AGE_MS,
+  isDraftStale,
+  readDraftClaimDatePhrases,
+} from '../../domain/publishing/draft-freshness';
 import { readPanelProvenance } from '../../adapters/db/panel-provenance-store';
 import { intakeVerdictFromRawJson } from '../../domain/editorial/intake-verdict';
 import { enqueueRewriteDraftForDraft } from '../editorial/enqueue-rewrite-draft';
@@ -442,6 +456,25 @@ export type ManualTriggerOutcome =
   /** ADR-0094 — the Soul rewrite failed; the draft needs human review. */
   | { readonly kind: 'rewrite_failed' };
 
+export type ScheduleDraftOutcome =
+  | { readonly kind: 'scheduled'; readonly publicationId: string; readonly runAfterMs: number }
+  | {
+      readonly kind:
+        | 'denied'
+        | 'stale_at_time'
+        | 'invalid_time'
+        | 'quiet_hours'
+        | 'not_auto'
+        | 'not_found'
+        | 'not_ready'
+        | 'rewrite_pending'
+        | 'rewrite_failed'
+        | 'already_processed'
+        | 'paused'
+        | 'no_destination'
+        | 'enqueue_failed';
+    };
+
 export type ManualDryRunOutcome =
   | { readonly kind: 'preview_sent'; readonly draftId: string }
   | { readonly kind: 'preview_failed' }
@@ -546,6 +579,13 @@ export interface WebPanelService {
     readonly role: AdminRole;
     readonly category: string;
   }): Promise<ManualTriggerOutcome>;
+  scheduleDraft(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly draftId: string;
+    /** `YYYY-MM-DDTHH:MM` Tehran wall clock. */
+    readonly tehranLocal: string;
+  }): Promise<ScheduleDraftOutcome>;
   manualDryRun(input: {
     readonly telegramUserId: number;
     readonly role: AdminRole;
@@ -1013,14 +1053,16 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
   async function approveAndEnqueue(input: {
     readonly draftId: string;
     readonly actorId: number;
-    readonly prefix: 'pub:human' | 'pub:manual';
+    readonly prefix: 'pub:human' | 'pub:manual' | 'pub:scheduled';
     readonly nowMs: number;
+    readonly runAfterMs?: number;
   }): Promise<
     | {
         readonly kind: 'ok';
         readonly publicationId: string;
         readonly approvalMode: 'approval' | 'safe_auto' | 'auto';
         readonly alreadyApproved: boolean;
+        readonly created: boolean;
       }
     | {
         /** ADR-0094 — the Soul rewrite is still running: the draft is
@@ -1093,13 +1135,16 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       approvalMode,
       nowMs: input.nowMs,
       soulVersion,
+      ...(input.runAfterMs !== undefined ? { runAfterMs: input.runAfterMs } : {}),
     });
     if (outcome.kind === 'created' || outcome.kind === 'duplicate') {
       return {
         kind: 'ok',
-        publicationId: `${input.prefix}:${input.draftId}`,
+        // The ACTUAL row: a duplicate keeps its first id/prefix.
+        publicationId: outcome.publicationId,
         approvalMode,
         alreadyApproved: approval.kind === 'already_approved',
+        created: outcome.kind === 'created',
       };
     }
     // The draft stays `approved` — the next Approve tap retries the
@@ -1442,7 +1487,7 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
 
     /**
      * ADR-0089 — Manual trigger, By Provider: the bot's stock-based
-     * path (oldest ready draft attributed to the source → approve +
+     * path (freshest ready draft attributed to the source → approve +
      * `pub:manual:` enqueue → publish now / READY preview).
      */
     async manualProvider(input): Promise<ManualTriggerOutcome> {
@@ -1452,7 +1497,7 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       const providers = await listProvidersWithHealth(executor);
       const provider = providers.find((row) => row.id === input.sourceId);
       if (provider?.enabled === false) return { kind: 'manual_no_items' };
-      const draft = await findOldestReadyDraftBySource(executor, { sourceId: input.sourceId });
+      const draft = await findFreshestReadyDraftBySource(executor, { sourceId: input.sourceId });
       if (draft === null) {
         return { kind: 'manual_no_items' };
       }
@@ -1465,13 +1510,13 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       });
     },
 
-    /** ADR-0089 — Manual trigger, By Category: oldest ready draft of
+    /** ADR-0089 — Manual trigger, By Category: freshest ready draft of
      *  the type, then the same publish step as By Provider. */
     async manualCategory(input): Promise<ManualTriggerOutcome> {
       if (!roleHasPermission(input.role, 'publication.publish')) {
         return { kind: 'denied' };
       }
-      const draft = await findOldestReadyDraftByContentType(executor, {
+      const draft = await findFreshestReadyDraftByContentType(executor, {
         contentType: input.category,
       });
       if (draft === null) {
@@ -1484,6 +1529,71 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       });
     },
 
+    /**
+     * Phase 80 (#33) — schedule ONE ready draft at a Tehran time via
+     * the outbox `run_after`/`scheduled_at` (`pub:scheduled:`). All
+     * refusals run BEFORE the approval, so a refused schedule leaves
+     * the draft ready: bad/past/>48h time (48h = the send freshness
+     * limit), quiet hours 02:00-07:00 Tehran (no cron exists then;
+     * rejected, never silently clamped), approval/paused/auto-post
+     * OFF (the cron scan gate would never fire it), and a Soul
+     * rewrite not yet landed (the sweeper would enqueue it unscheduled).
+     * Fires on the first 5-minute cron tick at/after the time while
+     * auto-post stays on; cap/freshness/photo guards can still delay
+     * or refuse it at send time.
+     */
+    async scheduleDraft(input): Promise<ScheduleDraftOutcome> {
+      if (!roleHasPermission(input.role, 'publication.publish')) return { kind: 'denied' };
+      const nowMs = clock.now();
+      const runAfterMs = parseTehranLocalMinute(input.tehranLocal);
+      if (runAfterMs === null || runAfterMs <= nowMs || runAfterMs > nowMs + 48 * 60 * 60 * 1000) {
+        return { kind: 'invalid_time' };
+      }
+      // Last cron tick is 01:55 Tehran: 01:56-01:59 would silently
+      // wait until 07:00, so it is refused like quiet hours.
+      if (
+        !isInPublishWindow(runAfterMs) ||
+        runAfterMs > publishWindowStartMs(runAfterMs) + PUBLISH_WINDOW_MS - 5 * 60 * 1000
+      ) {
+        return { kind: 'quiet_hours' };
+      }
+      const settings = await readPublishingSettings(executor);
+      if ((settings.mode !== 'auto' && settings.mode !== 'safe-auto') || !settings.autoPost) {
+        return { kind: 'not_auto' };
+      }
+      const draft = await getDraftById(executor, input.draftId);
+      if (draft === null) return { kind: 'not_found' };
+      if (draft.status !== 'ready') return { kind: 'not_ready' };
+      if (aiFlags.geminiRewriteEnabled && readRewriteStatus(draft.document_json) !== 'rewritten') {
+        return { kind: 'rewrite_pending' };
+      }
+      // Refuse a slot the send freshness gate would dead-letter (same
+      // primary reference item + claim dates, at slot + one tick).
+      const reference = (await findStoryReferenceItems(executor, draft.story_id, 1))[0];
+      if (
+        reference !== undefined &&
+        isDraftStale({
+          sourcePublishedAtMs: reference.published_at_ms,
+          claimDatePhrases: readDraftClaimDatePhrases(draft.document_json),
+          nowMs: runAfterMs + 5 * 60 * 1000,
+          maxAgeMs: FRESHNESS_MAX_AGE_MS,
+        }).stale
+      ) {
+        return { kind: 'stale_at_time' };
+      }
+      const approved = await approveAndEnqueue({
+        draftId: input.draftId,
+        actorId: input.telegramUserId,
+        prefix: 'pub:scheduled',
+        nowMs,
+        runAfterMs,
+      });
+      if (approved.kind === 'rewrite_pending') return { kind: 'rewrite_pending' };
+      if (approved.kind === 'error') return { kind: approved.reason };
+      if (!approved.created) return { kind: 'already_processed' };
+      return { kind: 'scheduled', publicationId: approved.publicationId, runAfterMs };
+    },
+
     /** ADR-0089 — Manual dry run: the queue head's preview to the
      *  owner's PV — no publish, no queue (the bot's `manualDryRun`,
      *  via the same ready-post service). */
@@ -1491,9 +1601,8 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
       if (!roleHasPermission(input.role, 'publication.publish')) {
         return { kind: 'denied' };
       }
-      const drafts = await listReadyDrafts(executor, { limit: 1 });
-      const head = drafts[0];
-      if (head === undefined) {
+      const head = await findFreshestReadyDraft(executor);
+      if (head === null) {
         return { kind: 'manual_no_drafts' };
       }
       const readyPost = buildReadyPost();

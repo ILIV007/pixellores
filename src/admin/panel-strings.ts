@@ -517,7 +517,8 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     draftDetailRejectButton: '❌ Reject',
     draftDetailReevaluateButton: '🔄 Re-evaluate',
     manualTitle: '✍️ Manual Post',
-    manualSubtitle: 'Trigger an immediate post. The pipeline runs once and publishes.',
+    manualSubtitle:
+      'Publish the freshest ready draft now. This does not poll the provider or run the pipeline.',
     manualByProviderLabel: '─── By Provider ───',
     manualByCategoryLabel: '─── By Category ───',
     manualProviderButton: (name, items, ready) => `📰 ${name} — ${items} items · ${ready} ready`,
@@ -829,7 +830,8 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     draftDetailRejectButton: '❌ رد',
     draftDetailReevaluateButton: '🔄 ارزیابی دوباره',
     manualTitle: '✍️ پست دستی',
-    manualSubtitle: 'یک پست فوری تریگر کن. پایپ‌لاین یک بار اجرا و منتشر می‌شود.',
+    manualSubtitle:
+      'تازه‌ترین درفت آماده همین حالا منتشر می‌شود. منبع دوباره خوانده نمی‌شود و پایپ‌لاین اجرا نمی‌شود.',
     manualByProviderLabel: '─── بر اساس منبع ───',
     manualByCategoryLabel: '─── بر اساس دسته ───',
     manualProviderButton: (name, items, ready) => `📰 ${name} — ${items} آیتم · ${ready} آماده`,

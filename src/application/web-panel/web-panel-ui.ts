@@ -191,8 +191,11 @@ export const ADMIN_APP_JS = `
         '<button class="btn small danger" data-action="reject" data-id="' + esc(dft.id) + '">Reject</button><br>' +
         '<select id="closer-' + esc(dft.id) + '"><option value="none">no closer</option><option value="ps">پ.ن</option><option value="question">question</option><option value="reaction">reaction</option><option value="context">context</option></select> ' +
         '<label class="small"><input type="checkbox" id="iran-' + esc(dft.id) + '"> Iran angle</label> ' +
-        '<button class="btn small" data-action="rewrite" data-id="' + esc(dft.id) + '">Re-rewrite (Gemini Soul)</button></span></div>';
+        '<button class="btn small" data-action="rewrite" data-id="' + esc(dft.id) + '">Re-rewrite (Gemini Soul)</button><br>' +
+        '<input type="datetime-local" id="sched-' + esc(dft.id) + '"> ' +
+        '<button class="btn small" data-action="schedule-draft" data-id="' + esc(dft.id) + '">Schedule (Tehran)</button></span></div>';
     });
+    html += '<p class="muted">Schedule: Tehran time, within 48h, not 02:00-07:00, auto-post on, Soul rewrite done. Fires on the first 5-min tick at/after it; cap/freshness can still delay or refuse.</p>';
     html += '<h3>Scheduled (' + q.counts.pending + ')</h3>';
     if (q.publications.length === 0) html += '<p class="muted">Nothing scheduled.</p>';
     q.publications.forEach(function (p) {
@@ -332,7 +335,7 @@ export const ADMIN_APP_JS = `
 
   function manualHtml(m) {
     var html = '<div class="card"><h2>Manual Post</h2>';
-    html += '<p class="muted">Pick a provider: publish its oldest ready draft (approval mode sends the ready post to your PV). Force tick runs the pipeline.</p>';
+    html += '<p class="muted">Publish the freshest ready draft now (approval mode sends the ready post to your PV). This does not poll the provider or run the pipeline; Force tick runs the bridge + publish scan only. Schedule a draft from Queue.</p>';
     html += '<h3>Providers</h3>';
     m.providers.forEach(function (p) {
       html += '<div class="row"><span>' + esc(p.name) + (p.enabled ? '' : ' (off)') + ' · ' + p.readyCount + ' ready</span>' +
@@ -438,6 +441,12 @@ export const ADMIN_APP_JS = `
       if (kind === 'paused') { toast('Paused'); return; }
       if (kind === 'rewrite_queued') { toast('Rewrite queued'); render(); return; }
       if (kind === 'rewrite_disabled') { toast('Rewrite off'); return; }
+      if (kind === 'scheduled') { toast('Scheduled'); render(); return; }
+      if (kind === 'invalid_time') { toast('Bad time: future, within 48h'); return; }
+      if (kind === 'quiet_hours') { toast('Quiet hours 02:00-07:00 Tehran'); return; }
+      if (kind === 'not_auto') { toast('Needs auto/safe-auto + auto-post on'); return; }
+      if (kind === 'stale_at_time') { toast('News would be stale by then'); return; }
+      if (kind === 'rewrite_pending' || kind === 'rewrite_failed') { toast('Soul rewrite not ready'); return; }
       toast(kind === 'applied' ? 'Saved' : 'Done');
       if (done) done(res.body);
       render();
@@ -468,6 +477,11 @@ export const ADMIN_APP_JS = `
     if (action === 'rewrite') {
       var rid = t.getAttribute('data-id');
       postAction('/api/admin/drafts/' + encodeURIComponent(rid) + '/rewrite', { closerShape: ($('closer-' + rid) || {}).value || 'none', iranAngle: !!($('iran-' + rid) || {}).checked });
+      return;
+    }
+    if (action === 'schedule-draft') {
+      var sid = t.getAttribute('data-id');
+      postAction('/api/admin/drafts/' + encodeURIComponent(sid) + '/schedule', { tehranLocal: ($('sched-' + sid) || {}).value || '' });
       return;
     }
     if (action === 'approve') { postAction('/api/admin/drafts/' + encodeURIComponent(t.getAttribute('data-id')) + '/approve', {}); return; }
