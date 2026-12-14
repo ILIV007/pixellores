@@ -180,6 +180,13 @@ export interface AiAttemptRecord {
     'malformed_json' | 'schema_mismatch' | 'unknown_evidence_id' | 'empty_output';
   /** Phase 76: this attempt was the one cheap primary-model repair. */
   readonly repair?: true;
+  /** Phase 79 (B1): the provider port was actually invoked. Skips and a
+   * pre-call budget `quota_denied` are false, so ai_runs gets one row per
+   * REAL call and never a fabricated one. Absent = legacy/mock record. */
+  readonly providerCalled?: boolean;
+  /** Phase 79: provider-reported tokens for THIS attempt, when reported. */
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
 }
 
 /** Terminal provider safety refusal — never retried on another model. */

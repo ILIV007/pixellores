@@ -134,6 +134,28 @@ export async function aiRunIdForAttempt(jobId: string, generation: number): Prom
 }
 
 /**
+ * Phase 79 (B1) — deterministic ai_runs id for a NON-primary real draft
+ * provider attempt (8B invalid, its repair, a transient alternate…),
+ * seeded with the attempt's index in the service outcome. The primary
+ * (succeeded, or last real) row keeps the legacy `aiRunIdForAttempt` id
+ * drafts.ai_run_id already points at; these never collide with it, with
+ * each other, or across generations, and the own-row guard makes a
+ * re-record a no-op.
+ */
+export async function aiRunIdForDraftProviderAttempt(
+  jobId: string,
+  generation: number,
+  attemptIndex: number,
+): Promise<string> {
+  return prefixedId(AI_RUN_ID_PREFIX, [
+    'ai_run_news_draft_attempt',
+    jobId,
+    String(generation),
+    String(attemptIndex),
+  ]);
+}
+
+/**
  * R1.17 — deterministic ai_runs row id for ONE event-relation provider
  * attempt: seeded with the pair id and the pair-local attempt ordinal so a
  * relation run NEVER collides with the news_draft run of the same job

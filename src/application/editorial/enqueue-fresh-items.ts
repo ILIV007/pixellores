@@ -45,6 +45,7 @@ import {
 import type { JobsEngine } from '../jobs/engine';
 import { enqueueEditorialPrepareDraft } from './enqueue-prepare-draft';
 import { applyIntakeFunnel } from './intake-funnel';
+import { stampIntakeVerdicts } from '../../adapters/db/intake-verdict-store';
 import { selectTopCandidates } from '../../domain/editorial/selection';
 import { DRAFT_MAX_AGE_MS } from '../../domain/publishing/draft-freshness';
 import { categoriesFromRawJson } from '../../domain/publishing/topic-filter';
@@ -86,9 +87,10 @@ export async function enqueueFreshSourceItems(input: {
   readonly nowMs?: number;
 }): Promise<EnqueueFreshSourceItemsReport> {
   const passLimit = input.limit ?? FRESH_ITEMS_DRAIN_LIMIT;
+  const nowMs = input.nowMs ?? Date.now();
   const fresh = await listFreshSourceItems(input.executor, {
     limit: FRESH_ITEMS_DRAIN_OVERSCAN,
-    freshAfterMs: (input.nowMs ?? Date.now()) - DRAFT_MAX_AGE_MS,
+    freshAfterMs: nowMs - DRAFT_MAX_AGE_MS,
   });
   // Stages 1–3 — the shared deterministic intake funnel. Stage-1 drops
   // (deal + entertainment) are terminally rejected below (zero AI);
@@ -112,6 +114,21 @@ export async function enqueueFreshSourceItems(input: {
     })),
     nowMs: input.nowMs,
   });
+  // Phase 79 (#58): persist the verdicts this pass reached (change-only,
+  // CAS on raw_json). Observability only — a stamp failure never blocks
+  // intake, and the next pass re-stamps.
+  try {
+    const byId = new Map(fresh.map((item) => [item.id, item]));
+    await stampIntakeVerdicts(input.executor, {
+      atMs: nowMs,
+      rows: funnel.verdicts.flatMap(({ key, verdict }) => {
+        const item = byId.get(key);
+        return item === undefined ? [] : [{ sourceItemId: key, rawJson: item.raw_json, verdict }];
+      }),
+    });
+  } catch {
+    input.logger?.warn('editorial.drain.intake_verdict_stamp_failed');
+  }
   let enqueued = 0;
   let alreadyQueued = 0;
   let rejected = 0;

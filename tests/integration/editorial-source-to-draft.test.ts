@@ -1961,3 +1961,48 @@ describe('Phase 78 — crack post-enrichment, hrefs, multi-claim fact-check', ()
     expect(await rowCount(harness.rawExecutor, 'drafts')).toBe(0);
   });
 });
+
+describe('Phase 79 (B1) — one ai_runs row per real draft provider attempt', () => {
+  it('8B invalid -> repair invalid -> alternate success = 3 rows, draft points at the primary', async () => {
+    const harness = createHarness();
+    harness.setScript((callIndex, input) =>
+      callIndex < 2
+        ? { kind: 'ok', rawText: 'not json', usage: { inputTokens: 10, outputTokens: 3 } }
+        : {
+            kind: 'ok',
+            rawText: buildTracedDraftJson(
+              input.messages.find((message) => message.role === 'user')?.content,
+            ),
+            usage: { inputTokens: 42, outputTokens: 17 },
+          },
+    );
+    await seedSource(harness.rawExecutor);
+    await seedItem(harness.rawExecutor, { id: 'item-b1', title: 'بازی آزمایشی عرضه شد' });
+    await enqueueEditorialPrepareDraft({
+      engine: harness.engine,
+      executor: harness.rawExecutor,
+      sourceItemId: 'item-b1',
+    });
+    expect(await runPipeline(harness)).toEqual(['ack:job_completed']);
+    expect(harness.providerCalls).toHaveLength(3);
+    const runs = await harness.rawExecutor.query<{
+      model: string;
+      status: string;
+      error_code: string | null;
+      input_tokens: number | null;
+    }>({
+      sql: 'SELECT model, status, error_code, input_tokens FROM ai_runs ORDER BY status, error_code',
+    });
+    expect(runs.rows).toHaveLength(3);
+    expect(runs.rows.filter((r) => r.status === 'invalid').map((r) => r.error_code)).toEqual([
+      'invalid_output:malformed_json',
+      'repair_invalid_output:malformed_json',
+    ]);
+    expect(runs.rows.find((r) => r.status === 'invalid')!.input_tokens).toBe(10);
+    const linked = await harness.rawExecutor.first<{ status: string; model: string }>({
+      sql: 'SELECT r.status, r.model FROM drafts d JOIN ai_runs r ON r.id = d.ai_run_id',
+    });
+    expect(linked!.status).toBe('succeeded');
+    expect(linked!.model).toBe(harness.providerCalls[2]!.modelId);
+  });
+});

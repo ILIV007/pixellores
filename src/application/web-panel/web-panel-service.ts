@@ -138,6 +138,7 @@ import {
 import type { ChannelPostRefType, RetentionRule } from '../../domain/publishing/post-management';
 import { msUntilNextTehranMidnight, tehranBudgetDay } from '../../shared/time/tehran-day';
 import { readPanelProvenance } from '../../adapters/db/panel-provenance-store';
+import { intakeVerdictFromRawJson } from '../../domain/editorial/intake-verdict';
 import { enqueueRewriteDraftForDraft } from '../editorial/enqueue-rewrite-draft';
 import { categoriesFromRawJson, classifyEditorial } from '../../domain/publishing/topic-filter';
 import {
@@ -1878,6 +1879,26 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
             };
           }),
           intake: rows.items.map((i) => {
+            // Phase 79 (#58): the persisted intake verdict wins; only a
+            // pre-stamp row falls through to the labelled re-derivation
+            // (whose coverage is assumed, hence coverageSources: null).
+            const stamp = intakeVerdictFromRawJson(str(i.raw_json));
+            if (stamp !== null) {
+              return {
+                title: i.title,
+                source: i.source_name,
+                status: i.processing_status,
+                lane: stamp.lane,
+                reason: stamp.reason,
+                score: stamp.score,
+                requiresVideo: stamp.requiresVideo,
+                coverageSources: stamp.coverageSources,
+                providerFilter: stamp.providerFilter,
+                disposition: stamp.disposition,
+                verdictAtMs: stamp.atMs,
+                derived: false,
+              };
+            }
             const c = classifyEditorial({
               title: str(i.title),
               excerpt: str(i.body_excerpt),
@@ -1902,6 +1923,7 @@ export function createWebPanelService(deps: WebPanelServiceDeps): WebPanelServic
               lane: c.lane,
               reason: c.reason,
               requiresVideo: c.requiresVideo,
+              coverageSources: null,
               providerFilter: pf.pass ? 'pass' : pf.reason,
               derived: true,
             };

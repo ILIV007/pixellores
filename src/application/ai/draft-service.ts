@@ -271,6 +271,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
     const sharedQuotaProviders = new Set<AiProvider>();
     const authFailedProviders = new Set<AiProvider>();
     let providerCalls = 0;
+    let providerCallStarted = false;
     let knownRetryAfterMs = 0;
     let sawHardQuotaDenial = false;
     let sawReservePressure = false;
@@ -284,6 +285,8 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
         readonly transportErrorName?: string;
         // Phase 76: stable rejection code only, never raw output.
         readonly rejectionCode?: AiOutputRejectCode;
+        readonly inputTokens?: number;
+        readonly outputTokens?: number;
       } = {},
     ): void => {
       const repair = candidate.repairSuffix !== undefined ? { repair: true as const } : {};
@@ -295,6 +298,9 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
         durationMs,
         ...(detail.rejectionCode !== undefined ? { rejectionCode: detail.rejectionCode } : {}),
         ...repair,
+        providerCalled: providerCallStarted,
+        ...(detail.inputTokens !== undefined ? { inputTokens: detail.inputTokens } : {}),
+        ...(detail.outputTokens !== undefined ? { outputTokens: detail.outputTokens } : {}),
       });
       deps.logger.info('ai.draft.attempt', {
         provider: candidate.provider,
@@ -426,6 +432,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
       });
     };
     while (queue.length > 0) {
+      providerCallStarted = false;
       const candidate = queue.shift()!;
       // The ≤3 cap counts REAL provider calls; ledger skips do not.
       if (providerCalls >= AI_BOUNDS.maxProviderAttempts) {
@@ -583,6 +590,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
       // model cannot eat the whole 60 s wall — the ladder continues to
       // the next candidate while wall remains.
       providerCalls += 1;
+      providerCallStarted = true;
       const attemptStartedAt = deps.clock.now();
       const attemptDeadlineAtMs = Math.min(
         deadlineAtMs,
@@ -680,7 +688,11 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
             // The provider answered but its output failed validation: the
             // charge stays (the provider did the work) and the breaker
             // does not move — this is not a provider failure.
-            record(candidate, 'invalid_output', durationMs, { rejectionCode: parsed.code });
+            record(candidate, 'invalid_output', durationMs, {
+              rejectionCode: parsed.code,
+              inputTokens: callOutcome.usage?.inputTokens,
+              outputTokens: callOutcome.usage?.outputTokens,
+            });
             enqueueRepair(candidate, parsed.code, callOutcome.rawText);
             break;
           }
@@ -693,6 +705,8 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
           if (unknownReference) {
             record(candidate, 'invalid_output', durationMs, {
               rejectionCode: 'unknown_evidence_id',
+              inputTokens: callOutcome.usage?.inputTokens,
+              outputTokens: callOutcome.usage?.outputTokens,
             });
             enqueueRepair(candidate, 'unknown_evidence_id', callOutcome.rawText);
             break;
@@ -745,7 +759,10 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
           } catch {
             deps.logger.warn('ai.draft.usage_record_failed', { provider: candidate.provider });
           }
-          record(candidate, 'succeeded', durationMs);
+          record(candidate, 'succeeded', durationMs, {
+            inputTokens: usageEntry.inputTokens,
+            outputTokens: usageEntry.outputTokens,
+          });
           // The provider answered: reset THAT account's breaker counter
           // (a half-open probe success closes it) and keep the charge.
           await noteBreakerSuccess(candidate.provider);

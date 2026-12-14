@@ -2322,3 +2322,11 @@ design; see the Phase 1B section above.)_
       from the article block into raw_json.gamePageUrls (cap 4),
       render unchanged, Nintendo not allowlisted. No migration, no
       gate weakening.
+
+## Phase 79 — observability (ADR-0110, app 1.75.0)
+
+- [x] Intake verdicts persisted in raw_json (change-only CAS, panel
+      reads stamp, derived only pre-stamp); one ai_runs row per real
+      draft provider attempt (<=3, primary id unchanged, skips and
+      pre-call denials never fabricated); provenance 47-95 read
+      read-only. No migration, no gate weakening.

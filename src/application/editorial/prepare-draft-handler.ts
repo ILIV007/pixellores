@@ -179,13 +179,14 @@ import type {
   EventRelationOutcome,
   EventRelationPairOutcome,
 } from '../../domain/ai/event-relation-types';
-import type { AiDeferredReason, AiOutcome } from '../../domain/ai/types';
+import type { AiAttemptRecord, AiDeferredReason, AiOutcome } from '../../domain/ai/types';
 import { AI_BOUNDS } from '../../domain/ai/policy';
 import { AI_CIRCUIT_BREAKER_COOLDOWN_MS } from '../ai/ai-circuit-breaker';
 import { canonicalizeJson } from '../../domain/jobs/payloads';
 import { sha256Hex } from '../../shared/ids/idempotency-key';
 import {
   aiRunIdForAttempt,
+  aiRunIdForDraftProviderAttempt,
   aiRunIdForRelationAttempt,
   draftIdForStory,
   editorialAiInputHash,
@@ -503,7 +504,7 @@ export function firstUnwitnessedNumberClaim(
 }
 
 /** One real AI invocation observed by the handler (for ai_runs honesty). */
-interface ObservedAiRun {
+interface ObservedAiRunFields {
   readonly provider: string;
   readonly model: string;
   readonly promptVersion: string;
@@ -514,56 +515,99 @@ interface ObservedAiRun {
   readonly errorCode: string | null;
 }
 
+/**
+ * Phase 79 (B1): the primary row (legacy id, drafts.ai_run_id) plus every
+ * OTHER real provider attempt of the same invocation — 8B invalid, its
+ * repair, a transient alternate — each its own ai_runs row. At most
+ * AI_BOUNDS.maxProviderAttempts (3) real calls exist, so at most 3 rows.
+ */
+interface ObservedAiRun extends ObservedAiRunFields {
+  readonly otherAttempts?: readonly (ObservedAiRunFields & { readonly attemptIndex: number })[];
+}
+
+/** A real provider call: not a skip, and not a pre-call budget denial
+ * (providerCalled false). Absent flag = legacy record, judged by outcome. */
+function isRealDraftAttempt(attempt: AiAttemptRecord): boolean {
+  return attempt.providerCalled !== false && !attempt.outcome.startsWith('skipped_');
+}
+
+function observedAttemptFields(attempt: AiAttemptRecord): ObservedAiRunFields {
+  return {
+    provider: attempt.provider,
+    model: attempt.modelId,
+    promptVersion: attempt.promptVersion,
+    status:
+      attempt.outcome === 'succeeded'
+        ? 'succeeded'
+        : attempt.outcome === 'invalid_output'
+          ? 'invalid'
+          : 'failed',
+    latencyMs: attempt.durationMs,
+    inputTokens: attempt.inputTokens ?? null,
+    outputTokens: attempt.outputTokens ?? null,
+    errorCode:
+      attempt.outcome === 'succeeded'
+        ? null
+        : `${attempt.repair === true ? 'repair_' : ''}${attempt.outcome}` +
+          (attempt.rejectionCode === undefined ? '' : `:${attempt.rejectionCode}`),
+  };
+}
+
 /** Derive the real ai_runs fields from the outcome (never invent usage). */
 export function observeAiRun(
   outcome: AiOutcome,
   startedAtMs: number,
   finishedAtMs: number,
 ): ObservedAiRun | null {
+  const real = outcome.attempts
+    .map((attempt, attemptIndex) => ({ attempt, attemptIndex }))
+    .filter(({ attempt }) => isRealDraftAttempt(attempt));
+  const others = (primaryIndex: number | undefined) =>
+    real
+      .filter(({ attemptIndex }) => attemptIndex !== primaryIndex)
+      .map(({ attempt, attemptIndex }) => ({ ...observedAttemptFields(attempt), attemptIndex }));
   if (outcome.kind === 'draft') {
     const usage = outcome.usage[0];
-    const succeededAttempt = [...outcome.attempts]
-      .reverse()
-      .find((attempt) => attempt.outcome === 'succeeded');
+    const succeeded = [...real].reverse().find(({ attempt }) => attempt.outcome === 'succeeded');
     return {
-      provider: usage?.provider ?? succeededAttempt?.provider ?? 'workers-ai',
-      model: usage?.modelId ?? succeededAttempt?.modelId ?? '',
-      promptVersion: usage?.promptVersion ?? succeededAttempt?.promptVersion ?? '',
+      provider: usage?.provider ?? succeeded?.attempt.provider ?? 'workers-ai',
+      model: usage?.modelId ?? succeeded?.attempt.modelId ?? '',
+      promptVersion: usage?.promptVersion ?? succeeded?.attempt.promptVersion ?? '',
       status: 'succeeded',
-      latencyMs: succeededAttempt?.durationMs ?? finishedAtMs - startedAtMs,
-      inputTokens: usage?.inputTokens ?? null,
-      outputTokens: usage?.outputTokens ?? null,
+      latencyMs: succeeded?.attempt.durationMs ?? finishedAtMs - startedAtMs,
+      inputTokens: usage?.inputTokens ?? succeeded?.attempt.inputTokens ?? null,
+      outputTokens: usage?.outputTokens ?? succeeded?.attempt.outputTokens ?? null,
       errorCode: null,
+      otherAttempts: others(succeeded?.attemptIndex),
     };
   }
-  const lastAttempt = outcome.attempts.at(-1);
-  if (lastAttempt === undefined) {
-    // Zero real provider involvement (e.g. ai_disabled / pre-AI input
-    // rejection): NO ai_runs row — a provider that never ran is never
-    // fabricated (Posidon R1.11: provider انجام‌نشده جعل نشود).
+  // The last REAL call, not a trailing skip: a deadline skip after an 8B
+  // invalid must not become the row (Phase 79 — it never ran).
+  const last = real.at(-1);
+  if (last === undefined) {
+    // Zero real provider involvement (e.g. ai_disabled, pre-AI input
+    // rejection, or only skips / a pre-call budget denial): NO ai_runs
+    // row — a provider that never ran is never fabricated.
     return null;
   }
   if (outcome.kind === 'refusal') {
     return {
       provider: outcome.provider,
       model: outcome.modelId,
-      promptVersion: lastAttempt.promptVersion,
+      promptVersion: last.attempt.promptVersion,
       status: 'failed',
-      latencyMs: lastAttempt.durationMs,
+      latencyMs: last.attempt.durationMs,
       inputTokens: null,
       outputTokens: null,
       errorCode: 'provider_safety_refusal',
+      otherAttempts: others(last.attemptIndex),
     };
   }
   return {
-    provider: lastAttempt.provider,
-    model: lastAttempt.modelId,
-    promptVersion: lastAttempt.promptVersion,
+    ...observedAttemptFields(last.attempt),
     status: 'failed',
-    latencyMs: lastAttempt.durationMs,
-    inputTokens: null,
-    outputTokens: null,
     errorCode: outcome.reason,
+    otherAttempts: others(last.attemptIndex),
   };
 }
 
@@ -2221,6 +2265,26 @@ export function createEditorialPrepareDraftHandler(
       const evidenceId = await mentionsEvidenceId(claimId, item.id);
       const draftId = await draftIdForStory(storyId);
       const aiRunId = await aiRunIdForAttempt(jobId, generation);
+      // Phase 79 (B1): the other real attempts ride the SAME fenced atomic
+      // batch as the draft (deterministic ids, own-row guard).
+      const draftAttemptAiRuns = await Promise.all(
+        (observed?.otherAttempts ?? []).map(async (attempt) => ({
+          id: await aiRunIdForDraftProviderAttempt(jobId, generation, attempt.attemptIndex),
+          task: 'news_draft',
+          provider: attempt.provider,
+          model: attempt.model,
+          promptVersion: attempt.promptVersion,
+          inputHash,
+          status: attempt.status,
+          latencyMs: attempt.latencyMs,
+          inputTokens: attempt.inputTokens,
+          outputTokens: attempt.outputTokens,
+          errorCode: attempt.errorCode,
+          errorMessage: null,
+          createdAt: aiStartedAtMs,
+          completedAt: aiFinishedAtMs,
+        })),
+      );
       const sourceReportClaim = buildSourceReportClaim({
         sourceName: source.name,
         excerpt,
@@ -2362,6 +2426,7 @@ export function createEditorialPrepareDraftHandler(
           // and the evaluated candidate bases are re-verified INSIDE this
           // batch by the SQL basis gate (typed eventRelationBasisChanged).
           eventRelationAiRuns: relationRunRows.map((entry) => entry.run),
+          draftAttemptAiRuns,
           eventRelationBases: relationBases,
         };
       };
@@ -2587,7 +2652,9 @@ export function createEditorialPrepareDraftHandler(
   return { type: 'editorial.prepare_draft', execute };
 }
 
-/** Record the REAL ai_run row for deferred/refusal paths (fenced insert). */
+/** Record the REAL ai_runs rows for deferred/refusal paths (fenced
+ * inserts): the primary plus, Phase 79, every other real provider attempt
+ * (<=3 total). Each insert is independent — one failure never skips the rest. */
 async function recordRealAiRun(
   executor: DbExecutor,
   jobId: string,
@@ -2596,37 +2663,45 @@ async function recordRealAiRun(
   inputHash: string,
   fenceNowMs: number,
 ): Promise<void> {
-  const id = await aiRunIdForAttempt(jobId, generation);
-  const now = fenceNowMs;
-  try {
-    await recordEditorialAiRun(executor, {
-      jobId,
-      generation,
-      fenceNowMs,
-      aiRun: {
-        id,
-        task: 'news_draft',
-        provider: observed.provider,
-        model: observed.model,
-        promptVersion: observed.promptVersion,
-        inputHash,
-        status: observed.status,
-        latencyMs: observed.latencyMs,
-        inputTokens: observed.inputTokens,
-        outputTokens: observed.outputTokens,
-        errorCode: observed.errorCode,
-        errorMessage: null,
-        createdAt: now,
-        completedAt: now,
-      },
-    });
-  } catch {
-    // The ai_runs row for a NON-success path is observability, not the
-    // durable outcome: its failure never changes the handler's typed
-    // result (the engine's own bookkeeping carries the reason code).
+  const rows = [
+    { id: await aiRunIdForAttempt(jobId, generation), fields: observed },
+    ...(await Promise.all(
+      (observed.otherAttempts ?? []).map(async (attempt) => ({
+        id: await aiRunIdForDraftProviderAttempt(jobId, generation, attempt.attemptIndex),
+        fields: attempt,
+      })),
+    )),
+  ];
+  for (const { id, fields } of rows) {
+    try {
+      await recordEditorialAiRun(executor, {
+        jobId,
+        generation,
+        fenceNowMs,
+        aiRun: {
+          id,
+          task: 'news_draft',
+          provider: fields.provider,
+          model: fields.model,
+          promptVersion: fields.promptVersion,
+          inputHash,
+          status: fields.status,
+          latencyMs: fields.latencyMs,
+          inputTokens: fields.inputTokens,
+          outputTokens: fields.outputTokens,
+          errorCode: fields.errorCode,
+          errorMessage: null,
+          createdAt: fenceNowMs,
+          completedAt: fenceNowMs,
+        },
+      });
+    } catch {
+      // The ai_runs rows for a NON-success path are observability, not the
+      // durable outcome: their failure never changes the handler's typed
+      // result (the engine's own bookkeeping carries the reason code).
+    }
   }
 }
-
 /**
  * R1.17 — record the REAL event-relation adjudication runs for every
  * NON-commit path AND every post-provider failure exit (R1.17.1/A1):

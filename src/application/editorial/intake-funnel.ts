@@ -34,6 +34,7 @@ import {
   evaluateProviderFilter,
   parseProviderFilterConfig,
 } from '../../domain/publishing/provider-filter';
+import type { IntakeDisposition, IntakeVerdict } from '../../domain/editorial/intake-verdict';
 
 /**
  * Entity-phrase union cap for one funnel run (ADR-0088 §2 stage 2):
@@ -84,6 +85,10 @@ export interface IntakeFunnelResult {
   readonly filteredProviderKeys: readonly string[];
   /** The entity lookup hit the phrase cap (dedup ran title-only). */
   readonly entityLookupTruncated: boolean;
+  /** Phase 79 (#58): the verdict this pass ACTUALLY reached, per candidate
+   * key (every candidate, drops included) — the caller stamps it into
+   * raw_json so provenance is read, never re-derived. */
+  readonly verdicts: readonly { readonly key: string; readonly verdict: IntakeVerdict }[];
 }
 
 export async function applyIntakeFunnel(input: {
@@ -102,6 +107,7 @@ export async function applyIntakeFunnel(input: {
     filteredProvider: number;
     filteredProviderKeys: string[];
     entityLookupTruncated: boolean;
+    verdicts: { key: string; verdict: IntakeVerdict }[];
   } = {
     kept: [],
     droppedDeal: 0,
@@ -113,7 +119,19 @@ export async function applyIntakeFunnel(input: {
     filteredProvider: 0,
     filteredProviderKeys: [],
     entityLookupTruncated: false,
+    verdicts: [],
   };
+  const verdictOf = (
+    key: string,
+    c: EditorialClassification,
+    disposition: IntakeDisposition,
+    coverageSources: number | null = null,
+    providerFilter = 'not_evaluated',
+  ) =>
+    result.verdicts.push({
+      key,
+      verdict: { ...c, coverageSources, providerFilter, disposition },
+    });
 
   // ---- Stage 1 — topic filter (deal + entertainment), over the stored
   // title + excerpt. The verdict is deterministic on stored bytes.
@@ -132,11 +150,13 @@ export async function applyIntakeFunnel(input: {
     if (topic.lane === 'reject' && topic.commerce) {
       result.droppedDeal += 1;
       result.droppedDealKeys.push(row.key);
+      verdictOf(row.key, topic, 'dropped_deal');
       continue;
     }
     if (topic.lane === 'reject') {
       result.droppedEntertainment += 1;
       result.droppedEntertainmentKeys.push(row.key);
+      verdictOf(row.key, topic, 'dropped_entertainment');
       continue;
     }
     stage1.push({ ...row, editorial: topic });
@@ -188,6 +208,7 @@ export async function applyIntakeFunnel(input: {
     ),
   );
   const dropped = new Set<string>();
+  const nearDupDisposition = new Map<string, IntakeDisposition>();
   for (let i = 0; i < ranked.length; i++) {
     for (let j = i + 1; j < ranked.length; j++) {
       const a = ranked[i]!;
@@ -208,10 +229,12 @@ export async function applyIntakeFunnel(input: {
           : classifyNearDupScore(score);
       if (disposition === 'merged_as_update') {
         dropped.add(b.row.key);
+        nearDupDisposition.set(b.row.key, 'deduped_near_dup');
         result.dedupedNearDup += 1;
       } else if (disposition === 'needs_review') {
         const newer = a.row.publishedAtMs >= b.row.publishedAtMs ? a.row : b.row;
         dropped.add(newer.key);
+        nearDupDisposition.set(newer.key, 'held_near_dup');
         result.heldNearDup += 1;
       }
     }
@@ -254,6 +277,12 @@ export async function applyIntakeFunnel(input: {
       }
     }
   }
+  for (const row of stage1) {
+    const disposition = nearDupDisposition.get(row.key);
+    if (disposition !== undefined && row.editorial !== undefined) {
+      verdictOf(row.key, row.editorial, disposition, coverageByKey.get(row.key)?.size ?? 0);
+    }
+  }
   const stage3: FunnelInputRow[] = [];
   for (const row of result.kept) {
     const verdict = evaluateProviderFilter({
@@ -266,22 +295,30 @@ export async function applyIntakeFunnel(input: {
     if (!verdict.pass) {
       result.filteredProvider += 1;
       result.filteredProviderKeys.push(row.key);
+      if (row.editorial !== undefined) {
+        verdictOf(
+          row.key,
+          row.editorial,
+          'filtered_provider',
+          coverageByKey.get(row.key)?.size ?? 0,
+          verdict.reason,
+        );
+      }
       continue;
     }
-    stage3.push({
-      ...row,
-      editorial: classifyEditorial({
-        title: row.title,
-        excerpt: row.excerpt ?? undefined,
-        canonicalUrl: row.canonicalUrl,
-        categories: row.categories,
-        trustTier: row.trustTier,
-        hasPhoto: row.hasPhoto,
-        coverageSources: coverageByKey.get(row.key)?.size ?? 0,
-        publishedAtMs: row.publishedAtMs,
-        nowMs: input.nowMs,
-      }),
+    const editorial = classifyEditorial({
+      title: row.title,
+      excerpt: row.excerpt ?? undefined,
+      canonicalUrl: row.canonicalUrl,
+      categories: row.categories,
+      trustTier: row.trustTier,
+      hasPhoto: row.hasPhoto,
+      coverageSources: coverageByKey.get(row.key)?.size ?? 0,
+      publishedAtMs: row.publishedAtMs,
+      nowMs: input.nowMs,
     });
+    verdictOf(row.key, editorial, 'kept', coverageByKey.get(row.key)?.size ?? 0, 'pass');
+    stage3.push({ ...row, editorial });
   }
   result.kept = stage3;
   return result;
