@@ -2346,3 +2346,10 @@ design; see the Phase 1B section above.)_
       formally parked with exact revisit triggers; tools
       GitHub-releases list proposed NOT applied (OD-025), GamerPower
       design only (OD-026). Nothing enabled, no code/D1 change.
+
+## Phase 82 — checkup fixes (ADR-0113, app 1.78.0)
+
+- [x] Msg 106: stale-prompt recovery drafts retired; rewrite v7
+      excerpt truth check + claimsContradicted guard; per-attempt
+      Gemini ai_runs; closed safe Telegram error detail in
+      last_error. Manual pipeline run honestly still partial.

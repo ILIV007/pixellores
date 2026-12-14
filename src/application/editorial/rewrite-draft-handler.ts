@@ -67,11 +67,8 @@
  *   as transient (`job_internal_error`) and reschedules; the atomic
  *   batch guarantees NO partial editorial state.
  *
- * Honest scope limits (recorded, never hidden): one ai_runs row per
- * rewrite invocation (task 'news_rewrite', the last attempt — mirroring
- * the draft path's one-row-per-invocation honesty); the service's
- * per-model attempts ride inside that row's latency/model fields, not
- * as separate rows. A crash after Gemini answered but before the commit
+ * Phase 82: one ai_runs row per REAL Gemini call (primary keeps the
+ * legacy ordinal-0 id). A crash after Gemini answered but before the commit
  * loses the ai_runs row WITH the document — the retry is a NEW
  * generation that legitimately calls Gemini again.
  */
@@ -85,7 +82,11 @@ import {
   type EditorialCommitInput,
 } from '../../adapters/db/editorial-store';
 import type { AiRewriteOutcome, AiRewriteService } from '../ai/rewrite-service';
-import { AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT, isRewriteRecoveryDue } from '../../domain/ai/policy';
+import {
+  AI_PROMPT_VERSION,
+  AI_REWRITE_MAX_ATTEMPTS_PER_DRAFT,
+  isRewriteRecoveryDue,
+} from '../../domain/ai/policy';
 import { AI_CIRCUIT_BREAKER_COOLDOWN_MS } from '../ai/ai-circuit-breaker';
 import { AI_REWRITE_PROMPT_VERSION, AI_REWRITE_SOUL_VERSION } from '../../domain/ai/rewrite-prompt';
 import {
@@ -116,6 +117,10 @@ export interface EditorialRewriteDraftHandlerOptions {
 
 /** One real rewrite invocation observed by the handler (for ai_runs honesty). */
 interface ObservedRewriteRun {
+  /** Phase 82: other REAL Gemini calls of this invocation. */
+  readonly otherAttempts?: readonly (Omit<ObservedRewriteRun, 'otherAttempts'> & {
+    readonly attemptIndex: number;
+  })[];
   readonly provider: string;
   readonly model: string;
   readonly promptVersion: string;
@@ -126,17 +131,46 @@ interface ObservedRewriteRun {
   readonly errorCode: string | null;
 }
 
+/** Phase 82: a real Gemini call (not a skip / pre-call denial). */
+function rewriteAttemptFields(
+  attempt: AiRewriteOutcome['attempts'][number],
+): Omit<ObservedRewriteRun, 'otherAttempts'> {
+  return {
+    provider: attempt.provider,
+    model: attempt.modelId,
+    promptVersion: attempt.promptVersion,
+    status:
+      attempt.outcome === 'succeeded'
+        ? 'succeeded'
+        : attempt.outcome === 'invalid_output'
+          ? 'invalid'
+          : 'failed',
+    latencyMs: attempt.durationMs,
+    inputTokens: attempt.inputTokens ?? null,
+    outputTokens: attempt.outputTokens ?? null,
+    errorCode: attempt.outcome === 'succeeded' ? null : attempt.outcome,
+  };
+}
+
 /** Derive the real ai_runs fields from the outcome (never invent usage). */
 export function observeRewriteRun(
   outcome: AiRewriteOutcome,
   startedAtMs: number,
   finishedAtMs: number,
 ): ObservedRewriteRun | null {
+  const real = outcome.attempts
+    .map((attempt, attemptIndex) => ({ attempt, attemptIndex }))
+    .filter(
+      ({ attempt }) => attempt.providerCalled !== false && !attempt.outcome.startsWith('skipped_'),
+    );
+  const others = (primaryIndex: number | undefined) =>
+    real
+      .filter(({ attemptIndex }) => attemptIndex !== primaryIndex)
+      .map(({ attempt, attemptIndex }) => ({ ...rewriteAttemptFields(attempt), attemptIndex }));
   if (outcome.kind === 'rewritten') {
     const usage = outcome.usage[0];
-    const succeededAttempt = [...outcome.attempts]
-      .reverse()
-      .find((attempt) => attempt.outcome === 'succeeded');
+    const succeeded = [...real].reverse().find(({ attempt }) => attempt.outcome === 'succeeded');
+    const succeededAttempt = succeeded?.attempt;
     return {
       provider: usage?.provider ?? succeededAttempt?.provider ?? 'gemini',
       model: usage?.modelId ?? succeededAttempt?.modelId ?? outcome.modelId,
@@ -147,9 +181,13 @@ export function observeRewriteRun(
       inputTokens: usage?.inputTokens ?? null,
       outputTokens: usage?.outputTokens ?? null,
       errorCode: null,
+      otherAttempts: others(succeeded?.attemptIndex),
     };
   }
-  const lastAttempt = outcome.attempts.at(-1);
+  // Last REAL call; legacy last attempt only when nothing ran (a budget
+  // denial row / deadline skip keeps its existing deferral semantics).
+  const last = real.at(-1);
+  const lastAttempt = last?.attempt ?? outcome.attempts.at(-1);
   if (lastAttempt === undefined) {
     // Zero real provider involvement (e.g. a flag gate / pre-service
     // rejection): NO ai_runs row — a provider that never ran is never
@@ -166,6 +204,7 @@ export function observeRewriteRun(
       inputTokens: null,
       outputTokens: null,
       errorCode: 'provider_safety_refusal',
+      otherAttempts: others(last?.attemptIndex),
     };
   }
   // An invalid-output / guard-refusal ending is 'invalid' (the provider
@@ -181,6 +220,7 @@ export function observeRewriteRun(
     inputTokens: null,
     outputTokens: null,
     errorCode: invalidEnding ? 'invalid_output' : outcome.reason,
+    otherAttempts: others(last?.attemptIndex),
   };
 }
 
@@ -196,35 +236,44 @@ export function createEditorialRewriteDraftHandler(
     inputHash: string,
     fenceNowMs: number,
   ): Promise<void> {
-    const id = await aiRunIdForRewriteAttempt(jobId, generation, 0);
-    try {
-      await recordEditorialAiRun(executor, {
-        jobId,
-        generation,
-        fenceNowMs,
-        aiRun: {
-          id,
-          task: 'news_rewrite',
-          provider: observed.provider,
-          model: observed.model,
-          promptVersion: observed.promptVersion,
-          inputHash,
-          status: observed.status,
-          latencyMs: observed.latencyMs,
-          inputTokens: observed.inputTokens,
-          outputTokens: observed.outputTokens,
-          errorCode: observed.errorCode,
-          errorMessage: null,
-          createdAt: fenceNowMs,
-          completedAt: fenceNowMs,
-        },
-      });
-    } catch {
-      // The ai_runs row for a NON-commit path is observability, not the
-      // durable outcome: its failure never changes the handler's typed
-      // result (the engine's own bookkeeping carries the reason code).
-      logger?.warn('editorial.rewrite_draft.ai_run_record_failed');
-    }
+    const rows = [
+      { id: await aiRunIdForRewriteAttempt(jobId, generation, 0), fields: observed },
+      ...(await Promise.all(
+        (observed.otherAttempts ?? []).map(async (a) => ({
+          id: await aiRunIdForRewriteAttempt(jobId, generation, a.attemptIndex + 1),
+          fields: a,
+        })),
+      )),
+    ];
+    for (const { id, fields: observed } of rows)
+      try {
+        await recordEditorialAiRun(executor, {
+          jobId,
+          generation,
+          fenceNowMs,
+          aiRun: {
+            id,
+            task: 'news_rewrite',
+            provider: observed.provider,
+            model: observed.model,
+            promptVersion: observed.promptVersion,
+            inputHash,
+            status: observed.status,
+            latencyMs: observed.latencyMs,
+            inputTokens: observed.inputTokens,
+            outputTokens: observed.outputTokens,
+            errorCode: observed.errorCode,
+            errorMessage: null,
+            createdAt: fenceNowMs,
+            completedAt: fenceNowMs,
+          },
+        });
+      } catch {
+        // The ai_runs row for a NON-commit path is observability, not the
+        // durable outcome: its failure never changes the handler's typed
+        // result (the engine's own bookkeeping carries the reason code).
+        logger?.warn('editorial.rewrite_draft.ai_run_record_failed');
+      }
   }
 
   function buildAiRun(
@@ -333,6 +382,40 @@ export function createEditorialRewriteDraftHandler(
       return { kind: 'success' };
     }
 
+    // ---- 5b. Phase 82 (msg 106): a RECOVERY draft whose claims were
+    // extracted by an older draft prompt is retired, never rewritten —
+    // its unverified claims may invert the source (semifinal win became
+    // champion) and digit guards cannot see it. Terminal reason (not in
+    // the recoverable set); zero provider calls; manual/fresh untouched.
+    if (
+      recovery &&
+      draft.draft_prompt_version != null &&
+      draft.draft_prompt_version !== AI_PROMPT_VERSION
+    ) {
+      const retired = markRewriteFailedOnDocument(parsed.document, {
+        reason: 'stale_draft_prompt',
+        promptVersion: AI_REWRITE_PROMPT_VERSION,
+        soulVersion: AI_REWRITE_SOUL_VERSION,
+        attempts: attemptsSpent,
+        failedAtMs: nowMs(),
+      });
+      const commit = await commitRewriteResult(executor, {
+        jobId,
+        generation,
+        fenceNowMs: nowMs(),
+        draftId: draft.id,
+        documentJson: JSON.stringify(retired),
+        title: null,
+        aiRun: null,
+        expectedDocumentJson: draft.document_json,
+      });
+      if (!commit.documentUpdated) {
+        return { kind: 'retry', reasonCode: 'job_handler_retryable_error' };
+      }
+      logger?.info('editorial.rewrite_draft.stale_draft_prompt', { draftId: draft.id });
+      return { kind: 'success' };
+    }
+
     // ---- 6. Defensive correction: the spent count already hit the
     // initial budget without a failed marking (a crash between
     // invocations, or a hand-written block). Mark it failed — no
@@ -383,6 +466,7 @@ export function createEditorialRewriteDraftHandler(
       summaryFa,
       claimTexts: parsed.claimTexts,
       sourceName: parsed.sourceName,
+      excerptText: parsed.excerptText.slice(0, 4000),
       ...(manual === undefined
         ? {}
         : { closerShape: manual.closerShape, iranAngle: manual.iranAngle }),
@@ -427,6 +511,12 @@ export function createEditorialRewriteDraftHandler(
       ...buildAiRun(observed, inputHash, rewriteFinishedAtMs),
       id: aiRunId,
     };
+    const otherAiRuns = await Promise.all(
+      (observed.otherAttempts ?? []).map(async (a) => ({
+        ...buildAiRun(a, inputHash, rewriteFinishedAtMs),
+        id: await aiRunIdForRewriteAttempt(jobId, generation, a.attemptIndex + 1),
+      })),
+    );
 
     // ---- 8a. SUCCESS: the rewritten text replaces the raw text in
     // place (raw preserved for audit); the fenced batch is the
@@ -453,6 +543,7 @@ export function createEditorialRewriteDraftHandler(
         documentJson: JSON.stringify(rewritten),
         title: outcome.rewrite.headlineFa,
         aiRun,
+        otherAiRuns,
         expectedDocumentJson: draft.document_json,
       });
       if (!commit.documentUpdated) {
@@ -486,6 +577,7 @@ export function createEditorialRewriteDraftHandler(
         documentJson: JSON.stringify(failed),
         title: null,
         aiRun,
+        otherAiRuns,
         expectedDocumentJson: draft.document_json,
       });
       if (!commit.documentUpdated) {
@@ -556,6 +648,7 @@ export function createEditorialRewriteDraftHandler(
       documentJson: JSON.stringify(nextDocument),
       title: null,
       aiRun,
+      otherAiRuns,
       expectedDocumentJson: draft.document_json,
     });
     if (!commit.documentUpdated) {

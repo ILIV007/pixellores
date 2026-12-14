@@ -133,6 +133,7 @@ const rewriteRequestSchema = z
     sourceName: z.string().min(1).max(200),
     closerShape: z.enum(['ps', 'question', 'reaction', 'context', 'none']).optional(),
     iranAngle: z.boolean().optional(),
+    excerptText: z.string().max(4000).optional(),
   })
   .strict();
 
@@ -350,6 +351,7 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
 
     const attempts: AiAttemptRecord[] = [];
     let providerCalls = 0;
+    let providerCallStarted = false;
     let knownRetryAfterMs = 0;
 
     const record = (
@@ -357,6 +359,7 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
       outcome: AiAttemptRecord['outcome'],
       durationMs: number,
       transportErrorName?: string,
+      usage?: { readonly inputTokens?: number; readonly outputTokens?: number },
     ): void => {
       attempts.push({
         provider: 'gemini',
@@ -364,6 +367,10 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
         promptVersion,
         outcome,
         durationMs,
+        // Phase 82: one ai_runs row per REAL Gemini call.
+        providerCalled: providerCallStarted,
+        ...(usage?.inputTokens !== undefined ? { inputTokens: usage.inputTokens } : {}),
+        ...(usage?.outputTokens !== undefined ? { outputTokens: usage.outputTokens } : {}),
       });
       deps.logger.info(`${logPrefix}.attempt`, {
         provider: 'gemini',
@@ -414,6 +421,7 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
     }
 
     for (const model of geminiCandidates) {
+      providerCallStarted = false;
       if (providerCalls >= AI_BOUNDS.maxProviderAttempts) {
         break;
       }
@@ -494,6 +502,7 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
       }
 
       providerCalls += 1;
+      providerCallStarted = true;
       const attemptStartedAt = deps.clock.now();
       const messages = [
         { role: 'system' as const, content: systemPrompt },
@@ -561,7 +570,7 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
             // The provider answered but its output failed validation: the
             // charge stays and the breaker does not move — fall through
             // to the next Gemini model.
-            record(model.modelId, 'invalid_output', durationMs);
+            record(model.modelId, 'invalid_output', durationMs, undefined, callOutcome.usage);
             break;
           }
           // The claim-preservation guard runs BEFORE success is
@@ -573,7 +582,7 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
               code: guardResult.code,
               modelId: model.modelId,
             });
-            record(model.modelId, 'invalid_output', durationMs);
+            record(model.modelId, 'invalid_output', durationMs, undefined, callOutcome.usage);
             break;
           }
           const usageEntry: AiRewriteUsageEntry = {
@@ -609,7 +618,7 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
           } catch {
             deps.logger.warn(`${logPrefix}.usage_record_failed`, { provider: 'gemini' });
           }
-          record(model.modelId, 'succeeded', durationMs);
+          record(model.modelId, 'succeeded', durationMs, undefined, callOutcome.usage);
           await noteBreakerSuccess();
           deps.logger.info(`${logPrefix}.result`, {
             kind: 'rewritten',
@@ -718,14 +727,27 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
     // assigned deterministically from the draft id and passed to the
     // prompt, so the shape varies from post to post by construction.
     const closerShape = parsedRequest.data.closerShape ?? pickCloserShape(draftId);
-    const userPrompt = buildNewsRewriteUserPrompt({
-      headlineFa,
-      summaryFa,
-      claimTexts,
-      sourceName,
-      closerShape,
-      iranAngle: parsedRequest.data.iranAngle,
-    });
+    // Phase 82: excerpt truth check, shrunk (never the claims) to fit
+    // the input cap so a long article cannot terminally invalid a draft.
+    let excerptText = parsedRequest.data.excerptText ?? '';
+    const buildPrompt = () =>
+      buildNewsRewriteUserPrompt({
+        headlineFa,
+        summaryFa,
+        claimTexts,
+        sourceName,
+        closerShape,
+        iranAngle: parsedRequest.data.iranAngle,
+        excerptText,
+      });
+    let userPrompt = buildPrompt();
+    while (
+      encoder.encode(userPrompt).length > AI_BOUNDS.maxInputUtf8Bytes &&
+      excerptText.length > 0
+    ) {
+      excerptText = excerptText.slice(0, Math.floor(excerptText.length / 2));
+      userPrompt = buildPrompt();
+    }
     if (encoder.encode(userPrompt).length > AI_BOUNDS.maxInputUtf8Bytes) {
       return { kind: 'deferred', reason: 'input_invalid', attempts: [] };
     }
@@ -758,6 +780,10 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
         };
       },
       guard: (parsed) => {
+        // Phase 82 (msg 106): contradicted claims refuse before anything.
+        if (parsed.claimsContradicted === true) {
+          return { ok: false as const, code: 'claims_contradicted' };
+        }
         // Numbers first, then spelling, then repetition, then dryness —
         // first failure wins, same rejected-attempt semantics (falls to
         // the next Gemini model).

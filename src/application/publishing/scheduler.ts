@@ -1886,7 +1886,7 @@ export function createPublicationScheduler(deps: {
       }
       // Phase 70: proved non-delivery bad_request (one invalid photo can
       // kill a group) -> try each photo alone; uncertain stops at once.
-      if (outcome.code === 'telegram_bad_request' && deps.transport.sendPhotoRich) {
+      if (outcome.code.startsWith('telegram_bad_request') && deps.transport.sendPhotoRich) {
         for (const item of album.items) {
           try {
             const one = await deps.transport.sendPhotoRich({
@@ -1942,7 +1942,7 @@ export function createPublicationScheduler(deps: {
                   }
                 : { publicationId: row.id, draftId: row.draft_id, outcome: 'fence_rejected' };
             }
-            if (o.code !== 'telegram_bad_request') break;
+            if (!o.code.startsWith('telegram_bad_request')) break;
           }
         }
       }

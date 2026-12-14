@@ -877,6 +877,8 @@ export interface EditorialDraftRow {
    * here. Drafts are write-once (no update path exists), so the basis read
    * here is the snapshot content the draft was REALLY built from. */
   readonly document_json: string;
+  /** Phase 82: news_draft prompt that built the claims (findDraftById). */
+  readonly draft_prompt_version?: string | null;
 }
 
 export async function findDraftForStory(
@@ -901,7 +903,9 @@ export async function findDraftById(
   draftId: string,
 ): Promise<EditorialDraftRow | null> {
   return executor.first<EditorialDraftRow>({
-    sql: `SELECT id, story_id, status, version, document_json
+    sql: `SELECT id, story_id, status, version, document_json,
+                   (SELECT prompt_version FROM ai_runs WHERE id = drafts.ai_run_id)
+                     AS draft_prompt_version
             FROM drafts WHERE id = ?`,
     params: [draftId],
   });
@@ -1560,6 +1564,8 @@ export interface RewriteCommitInput {
   /** The REAL rewrite ai_runs row (task 'news_rewrite'), or null when no
    * provider attempt happened in this invocation. */
   readonly aiRun: EditorialCommitInput['aiRun'] | null;
+  /** Phase 82: other REAL Gemini attempts, same fenced batch. */
+  readonly otherAiRuns?: readonly EditorialCommitInput['aiRun'][];
   /** The document_json the handler READ — the batch refuses to overwrite
    * a draft whose document changed underneath. */
   readonly expectedDocumentJson: string;
@@ -1595,7 +1601,10 @@ export async function commitRewriteResult(
       ],
     },
   ];
-  if (run !== null) {
+  for (const run of [
+    ...(input.aiRun === null ? [] : [input.aiRun]),
+    ...(input.otherAiRuns ?? []),
+  ]) {
     statements.push({
       sql: `INSERT INTO ai_runs (id, task, provider, model, prompt_version, input_hash, status,
                                   latency_ms, input_tokens, output_tokens, error_code,
