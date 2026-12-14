@@ -120,14 +120,18 @@ import type { MixCategory } from '../../domain/publishing/anti-robot';
 import {
   renderEditorialPostCaption,
   renderEditorialPostText,
+  trailerLinkFromDocumentJson,
 } from '../../domain/admin-post/editorial-post-render';
 import { contentTextHash } from '../../domain/publishing/publication-identity';
 import { readRewriteStatus } from '../../domain/editorial/mapper';
 import { findSourceItemRawJson, findStoryReferenceItems } from '../../adapters/db/editorial-store';
 import {
   dedupeImageUrls,
+  extractAnimationUrlFromRawJson,
   extractImageUrlsFromRawJson,
+  extractTrailerLinkFromRawJson,
   extractVideoUrlFromRawJson,
+  isPlayStationBlogUrl,
   imageUrlHost,
   requiresVideoFromRawJson,
 } from '../../domain/media/image-url';
@@ -1526,7 +1530,12 @@ export function createPublicationScheduler(deps: {
     readonly documentJson: string;
     readonly nowMs: number;
   }): Promise<EditorialPhotoPlan> {
-    // Phase 70 send boundary: trailer subject => direct video or no post.
+    // Phase 70/84 send boundary: a trailer subject needs a direct MP4
+    // or the source article's own YouTube link (document link
+    // cross-checked against the item's raw_json — model prose or a
+    // foreign document value never qualifies). A PlayStation gameplay
+    // loop never satisfies it; unlabelled, it may still carry a post
+    // that has no album (under two source photos).
     if (deps.mediaAssets !== undefined) {
       try {
         const refs = await findStoryReferenceItems(
@@ -1543,25 +1552,58 @@ export function createPublicationScheduler(deps: {
               categories: categoriesFromRawJson(r.raw_json),
             }).requiresVideo,
         );
-        if (trailer) {
-          const ref = refs.find((r) => extractVideoUrlFromRawJson(r.raw_json));
-          if (!ref || deps.transport?.sendVideoRich === undefined)
-            return { kind: 'none', reason: 'trailer_video_missing' };
+        const videoPlan = async (
+          ref: (typeof refs)[number],
+          url: string,
+        ): Promise<EditorialPhotoPlan | null> => {
+          if (deps.transport?.sendVideoRich === undefined) return null;
           const asset = await resolveOneEditorialPhotoAsset({
-            imageUrl: extractVideoUrlFromRawJson(ref.raw_json)!,
+            imageUrl: url,
             sourceItemId: ref.id,
             nowMs: input.nowMs,
             type: 'video',
           });
           const cap = renderEditorialPostCaption(input.documentJson);
-          if (!asset.ok || !cap.ok) return { kind: 'none', reason: 'trailer_video_missing' };
-          return {
-            kind: 'video',
-            photo: asset.item.photo,
-            caption: cap.envelope,
-            assetId: asset.item.assetId,
-            sentByUrl: asset.item.sentByUrl,
-          };
+          return asset.ok && cap.ok
+            ? {
+                kind: 'video',
+                photo: asset.item.photo,
+                caption: cap.envelope,
+                assetId: asset.item.assetId,
+                sentByUrl: asset.item.sentByUrl,
+              }
+            : null;
+        };
+        const direct = refs.find(
+          (r) => !isPlayStationBlogUrl(r.canonical_url) && extractVideoUrlFromRawJson(r.raw_json),
+        );
+        const docLink = trailerLinkFromDocumentJson(input.documentJson);
+        const linked =
+          docLink !== null &&
+          refs.some((r) => extractTrailerLinkFromRawJson(r.raw_json) === docLink);
+        if (trailer && direct) {
+          const plan = await videoPlan(direct, extractVideoUrlFromRawJson(direct.raw_json)!);
+          if (plan) return plan;
+          if (!linked) return { kind: 'none', reason: 'trailer_video_missing' };
+        } else if (trailer && !linked) {
+          return { kind: 'none', reason: 'trailer_video_missing' };
+        }
+        const loopRef = refs.find(
+          (r) =>
+            extractAnimationUrlFromRawJson(r.raw_json) ??
+            (isPlayStationBlogUrl(r.canonical_url) ? extractVideoUrlFromRawJson(r.raw_json) : null),
+        );
+        const photoCount = dedupeImageUrls(
+          refs.flatMap((r) => extractImageUrlsFromRawJson(r.raw_json)),
+          Number.MAX_SAFE_INTEGER,
+        ).length;
+        if (loopRef && photoCount < 2) {
+          const plan = await videoPlan(
+            loopRef,
+            (extractAnimationUrlFromRawJson(loopRef.raw_json) ??
+              extractVideoUrlFromRawJson(loopRef.raw_json))!,
+          );
+          if (plan) return plan;
         }
       } catch {
         return { kind: 'none', reason: 'photo_resolution_failed' };

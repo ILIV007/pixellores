@@ -66,8 +66,9 @@ import {
   hasSufficientEvidence,
 } from '../../domain/editorial/mapper';
 import { foldDigitsForNumberMatch } from '../../domain/editorial/fact-guard';
-import { isDirectMp4Url, isHttpImageUrl } from '../../domain/media/image-url';
+import { VIDEO_URL_MAX_BYTES, isDirectMp4Url, isHttpImageUrl } from '../../domain/media/image-url';
 import { extractArticleImages, isArticleAlbumUrl } from '../../domain/media/article-images';
+import { extractArticleVideo, type ArticleVideo } from '../../domain/media/article-video';
 import { extractAllowlistedGamePageHrefs } from '../../domain/game-links/game-page-links';
 import type {
   ExaEnrichmentRecord,
@@ -139,6 +140,11 @@ export interface EnrichThinExcerptInput {
   /** Phase 83: headline, for the extractor's listicle guard. */
   readonly title?: string;
   readonly captureArticleImages?: (urls: readonly string[]) => void;
+  /** Phase 84: the item needs article video (trailer without a direct
+   * MP4/link, or a PlayStation loop) — one direct fetch runs even for
+   * rich evidence, never Exa, and the probed result rides captureVideo. */
+  readonly wantVideo?: boolean;
+  readonly captureVideo?: (video: ArticleVideo) => void;
 }
 
 export interface ExaEnrichmentService {
@@ -183,7 +189,11 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
     const originalChars = input.excerptText.length;
     const originalTrimmed = input.excerptText.trim().length;
     const rich = originalTrimmed >= EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS;
-    if (rich && !(input.wantMedia === true && isArticleAlbumUrl(input.canonicalUrl))) {
+    if (
+      rich &&
+      !(input.wantMedia === true && isArticleAlbumUrl(input.canonicalUrl)) &&
+      input.wantVideo !== true
+    ) {
       return null; // rich evidence: no fetch, no Exa, no waste
     }
     const thin = !hasSufficientEvidence(input.excerptText);
@@ -210,7 +220,8 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
     const direct = await directFetchArticle(safeFetch, input.canonicalUrl, host, input);
     if (direct.gamePageUrls.length > 0) input.captureGamePageUrls?.(direct.gamePageUrls);
     if (direct.articleImages.length > 0) input.captureArticleImages?.(direct.articleImages);
-    // Phase 83 media-only: rich text is never replaced and Exa never runs.
+    if (direct.video !== null) input.captureVideo?.(direct.video);
+    // Phase 83/84 media-only: rich text is never replaced and Exa never runs.
     if (rich) return null;
     let fallback: EnrichThinExcerptOutcome | null = null;
     if (direct.text !== null && accepts(direct.text)) {
@@ -468,12 +479,13 @@ async function directFetchArticle(
   safeFetch: SafeFetchExecutor,
   url: string,
   host: string,
-  media: { readonly wantMedia?: boolean; readonly title?: string },
+  media: { readonly wantMedia?: boolean; readonly title?: string; readonly wantVideo?: boolean },
 ): Promise<{
   readonly text: string | null;
   readonly reason: string;
   readonly gamePageUrls: readonly string[];
   readonly articleImages: readonly string[];
+  readonly video: ArticleVideo | null;
 }> {
   const twin = host.startsWith('www.') ? host.slice(4) : `www.${host}`;
   const result = await safeFetch({
@@ -485,13 +497,20 @@ async function directFetchArticle(
     allowedHosts: [host, twin],
   });
   if (!result.ok)
-    return { text: null, reason: `direct_${result.reason}`, gamePageUrls: [], articleImages: [] };
+    return {
+      text: null,
+      reason: `direct_${result.reason}`,
+      gamePageUrls: [],
+      articleImages: [],
+      video: null,
+    };
   if (result.status !== 200)
     return {
       text: null,
       reason: `direct_http_${result.status}`,
       gamePageUrls: [],
       articleImages: [],
+      video: null,
     };
   const text = htmlToText(result.bodyText);
   // Phase 78: store hrefs from the SAME article block the text came
@@ -509,14 +528,56 @@ async function directFetchArticle(
           title: media.title,
         })
       : [];
+  // Phase 84: video from the SAME fetch; a direct MP4 survives only a
+  // probed type/size check, the YouTube link is never fetched at all.
+  let video: ArticleVideo | null = null;
+  if (media.wantVideo === true) {
+    const found = extractArticleVideo(result.bodyText, block, url);
+    const mp4 = found.videoUrl ?? found.animationUrl;
+    video =
+      mp4 === undefined || (await probeMp4(safeFetch, mp4))
+        ? found
+        : { ...(found.trailerLinkUrl ? { trailerLinkUrl: found.trailerLinkUrl } : {}) };
+  }
   return text.length > 0
     ? {
         text: text.slice(0, EDITORIAL_EXCERPT_MAX_CHARS),
         reason: 'direct_ok',
         gamePageUrls,
         articleImages,
+        video,
       }
-    : { text: null, reason: 'direct_empty', gamePageUrls, articleImages };
+    : { text: null, reason: 'direct_empty', gamePageUrls, articleImages, video };
+}
+
+/**
+ * Phase 84 tiny-range probe (safe-fetch has no HEAD): one byte of the
+ * article-provided MP4, its own host only. Accepted only as video/mp4
+ * whose declared total (Content-Range, else Content-Length) fits
+ * Telegram's 20 MB by-URL bound. A server that ignores Range, hides
+ * its size, or serves another type fails closed — the link fallback
+ * or the trailer hold decides, never a guessed send.
+ */
+async function probeMp4(safeFetch: SafeFetchExecutor, url: string): Promise<boolean> {
+  try {
+    const result = await safeFetch({
+      url,
+      headers: { accept: 'video/mp4', range: 'bytes=0-0' },
+      byteCap: 1024,
+      timeoutMs: 5_000,
+      maxRedirects: EXA_DIRECT_FETCH_MAX_REDIRECTS,
+      allowedHosts: [new URL(url).hostname],
+    });
+    if (!result.ok || (result.status !== 206 && result.status !== 200)) return false;
+    if (!/^video\/mp4\b/i.test(result.headers.get('content-type') ?? '')) return false;
+    const total = Number(
+      /\/(\d+)$/.exec(result.headers.get('content-range') ?? '')?.[1] ??
+        result.headers.get('content-length'),
+    );
+    return Number.isFinite(total) && total > 0 && total <= VIDEO_URL_MAX_BYTES;
+  } catch {
+    return false;
+  }
 }
 
 /** ADR-0106: article/main only when present — nav/sidebar boilerplate

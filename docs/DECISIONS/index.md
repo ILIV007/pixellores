@@ -149,3 +149,4 @@ ADR is written only when a decision is actually made.
 - [ADR-0112 — Parked lanes + default-off tools source (Phase 81: watchlist/entity/P0 parked with triggers, tools list OD-025, GamerPower design OD-026; docs only, app 1.77.0 schema 17)](adr-0112-parked-lanes.md)
 - [ADR-0113 — Checkup fixes (Phase 82: msg 106 stale-prompt retirement + rewrite v7 excerpt truth check, per-attempt Gemini ai_runs, closed Telegram detail; app 1.78.0 schema 17)](adr-0113-checkup-fixes.md)
 - [ADR-0114 — Article albums (Phase 83: Xbox/PS/Gematsu/VGC scoped article-body images on the enrichment fetch, wantMedia, hero first cap 4, listicle/chrome filters, emoji root fix; app 1.79.0 schema 17)](adr-0114-article-albums.md)
+- [ADR-0115 — Direct video + article trailer links (Phase 84: probed unsigned MP4 up to 20 MB on the enrichment fetch, PS loops separate, clean article YouTube link or pre-AI hold; app 1.80.0 schema 17)](adr-0115-video-links.md)

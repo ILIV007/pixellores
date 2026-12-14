@@ -106,6 +106,25 @@ export const VIDEO_URL_MAX_BYTES = 20 * 1024 * 1024;
  * feed/article itself provides. Player pages and YouTube/googlevideo
  * hosts are never video assets (no downloading/scraping route exists).
  */
+/** Signed-URL query keys: a signed/expiring player URL is never a
+ * lawful direct asset (Phase 84 — unsigned source MP4s only). */
+const SIGNED_URL_PARAMS = new Set([
+  'signature',
+  'sig',
+  'token',
+  'access_token',
+  'auth',
+  'hmac',
+  'expires',
+  'exp',
+  'policy',
+  'key-pair-id',
+  'hdnea',
+  'x-amz-signature',
+  'x-amz-credential',
+  'x-amz-expires',
+  'x-goog-signature',
+]);
 export function isDirectMp4Url(value: unknown): value is string {
   if (!isHttpImageUrl(value)) return false;
   try {
@@ -114,8 +133,30 @@ export function isDirectMp4Url(value: unknown): value is string {
       u.username === '' &&
       u.password === '' &&
       u.pathname.toLowerCase().endsWith('.mp4') &&
+      ![...u.searchParams.keys()].some((k) => SIGNED_URL_PARAMS.has(k.toLowerCase())) &&
       !/(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|googlevideo\.com)$/.test(u.hostname)
     );
+  } catch {
+    return false;
+  }
+}
+
+/** Phase 84: the ONE stored trailer-link shape — a clean YouTube watch
+ * URL with an 11-char video id, extracted from the source article
+ * itself. Never a download route; anything else is not a trailer link. */
+export function isYouTubeTrailerLink(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^https:\/\/www\.youtube\.com\/watch\?v=[A-Za-z0-9_-]{11}$/.test(value)
+  );
+}
+
+/** PlayStation Blog direct MP4s are gameplay loops, never trailers
+ * (live sample 2026-12-14: only unsigned og:video loops, trailers are
+ * YouTube embeds) — they never satisfy `requiresVideo`. */
+export function isPlayStationBlogUrl(value: unknown): boolean {
+  try {
+    return typeof value === 'string' && new URL(value).hostname === 'blog.playstation.com';
   } catch {
     return false;
   }
@@ -137,6 +178,16 @@ function rawRecord(rawJson: unknown): Record<string, unknown> | null {
 export function extractVideoUrlFromRawJson(rawJson: unknown): string | null {
   const v = rawRecord(rawJson)?.['videoUrl'];
   return isDirectMp4Url(v) ? v : null;
+}
+/** Phase 84: stored gameplay-loop MP4 (animation, never a trailer). */
+export function extractAnimationUrlFromRawJson(rawJson: unknown): string | null {
+  const v = rawRecord(rawJson)?.['animationUrl'];
+  return isDirectMp4Url(v) ? v : null;
+}
+/** Phase 84: stored source-article YouTube trailer link, else null. */
+export function extractTrailerLinkFromRawJson(rawJson: unknown): string | null {
+  const v = rawRecord(rawJson)?.['trailerLinkUrl'];
+  return isYouTubeTrailerLink(v) ? v : null;
 }
 /** Persisted classifier verdict; null = row predates Phase 70. */
 export function requiresVideoFromRawJson(rawJson: unknown): boolean | null {

@@ -1962,6 +1962,97 @@ describe('Phase 78 — crack post-enrichment, hrefs, multi-claim fact-check', ()
   });
 });
 
+describe('Phase 84 — trailer article rescue before AI', () => {
+  const LINK = 'https://www.youtube.com/watch?v=abcDEF123_-';
+  const fake = (video: object | null, seen: boolean[]) =>
+    ({
+      enrichThinExcerpt: async (input) => {
+        seen.push(input.wantVideo === true);
+        if (video !== null) input.captureVideo?.(video);
+        const text =
+          'Game X official trailer revealed with gameplay, a release window and platform detail. '.repeat(
+            14,
+          );
+        return {
+          text,
+          record: {
+            source: 'direct_fetch' as const,
+            fetchedAtMs: NOW,
+            chars: text.length,
+            originalChars: input.excerptText.length,
+          },
+        };
+      },
+      factCheck: async () => null,
+    }) satisfies ExaEnrichmentService;
+  async function run(video: object | null) {
+    const seen: boolean[] = [];
+    const harness = createHarness({ enrichment: { enabled: true, service: fake(video, seen) } });
+    await seedSource(harness.rawExecutor);
+    await seedItem(harness.rawExecutor, {
+      id: 'item-trailer84',
+      title: 'Game X official trailer revealed',
+      body: 'Watch it.',
+      thin: true,
+      canonicalUrl: 'https://example.com/game-x-trailer',
+    });
+    // Intake no longer rejects: the article fetch gets its chance.
+    expect(
+      (
+        await enqueueEditorialPrepareDraft({
+          engine: harness.engine,
+          executor: harness.rawExecutor,
+          sourceItemId: 'item-trailer84',
+        })
+      ).kind,
+    ).toBe('created');
+    const outcomes = await runPipeline(harness);
+    return { harness, seen, outcomes };
+  }
+
+  it('probed direct MP4 rescues, stored in raw_json, no link in document', async () => {
+    const { harness, seen, outcomes } = await run({
+      videoUrl: 'https://cdn.example.com/t.mp4',
+      trailerLinkUrl: LINK,
+    });
+    expect(seen).toEqual([true]);
+    expect(outcomes).toEqual(['ack:job_completed']);
+    expect(harness.providerCalls).toHaveLength(1);
+    const item = await harness.rawExecutor.first<{ raw_json: string }>({
+      sql: 'SELECT raw_json FROM source_items',
+    });
+    expect(JSON.parse(item!.raw_json).videoUrl).toBe('https://cdn.example.com/t.mp4');
+    const draft = await harness.rawExecutor.first<{ document_json: string }>({
+      sql: 'SELECT document_json FROM drafts',
+    });
+    expect(JSON.parse(draft!.document_json).trailerLinkUrl).toBeUndefined();
+  });
+
+  it('YouTube-only article drafts with the stored deterministic link', async () => {
+    const { harness, outcomes } = await run({ trailerLinkUrl: LINK });
+    expect(outcomes).toEqual(['ack:job_completed']);
+    const item = await harness.rawExecutor.first<{ raw_json: string }>({
+      sql: 'SELECT raw_json FROM source_items',
+    });
+    expect(JSON.parse(item!.raw_json).trailerLinkUrl).toBe(LINK);
+    const draft = await harness.rawExecutor.first<{ document_json: string }>({
+      sql: 'SELECT document_json FROM drafts',
+    });
+    expect(JSON.parse(draft!.document_json).trailerLinkUrl).toBe(LINK);
+  });
+
+  it('neither MP4 nor link: trailer_video_missing pre-AI, zero provider calls', async () => {
+    const { harness, outcomes } = await run({});
+    expect(outcomes).toEqual(['ack:job_dead_lettered']);
+    expect(harness.providerCalls).toHaveLength(0);
+    const job = await harness.rawExecutor.first<{ last_error: string }>({
+      sql: "SELECT last_error FROM jobs WHERE type = 'editorial.prepare_draft'",
+    });
+    expect(job!.last_error).toBe('trailer_video_missing');
+    expect(await rowCount(harness.rawExecutor, 'drafts')).toBe(0);
+  });
+});
+
 describe('Phase 79 (B1) — one ai_runs row per real draft provider attempt', () => {
   it('8B invalid -> repair invalid -> alternate success = 3 rows, draft points at the primary', async () => {
     const harness = createHarness();

@@ -154,6 +154,7 @@ import {
   addSourceItemGamePageUrls,
   addSourceItemImage,
   addSourceItemImages,
+  addSourceItemVideo,
   commitEditorialResult,
   commitEditorialReuse,
   findDraftForStory,
@@ -276,7 +277,16 @@ import {
 import { extractSourceGamePageUrl } from '../../domain/game-links/game-page-links';
 import { extractImageUrlsFromRawJson } from '../../domain/media/image-url';
 import {
+  extractAnimationUrlFromRawJson,
+  extractTrailerLinkFromRawJson,
+  extractVideoUrlFromRawJson,
+  isPlayStationBlogUrl,
+  requiresVideoFromRawJson,
+} from '../../domain/media/image-url';
+import type { ArticleVideo } from '../../domain/media/article-video';
+import {
   categoriesFromRawJson,
+  classifyEditorial,
   hasPiracyDownloadLanguage,
   isCompleteCrackReport,
   isCrackSubject,
@@ -753,9 +763,30 @@ export function createEditorialPrepareDraftHandler(
     // album media from the same direct fetch (rich text: one direct
     // fetch only, album hosts only, never Exa — service-gated).
     const wantMedia = extractImageUrlsFromRawJson(item.raw_json).length < 2;
+    // Phase 84: trailer video state. A PlayStation Blog MP4 is a
+    // gameplay loop (even when RSS stored it as videoUrl), never the
+    // trailer. The direct article fetch below may rescue a probed MP4
+    // or the article's own YouTube link before any AI spend.
+    const playstation = isPlayStationBlogUrl(item.canonical_url);
+    const requiresVideo =
+      requiresVideoFromRawJson(item.raw_json) ??
+      classifyEditorial({
+        title: item.title,
+        canonicalUrl: item.canonical_url,
+        categories: categoriesFromRawJson(item.raw_json),
+      }).requiresVideo;
+    let videoUrl = playstation ? null : extractVideoUrlFromRawJson(item.raw_json);
+    let animationUrl =
+      extractAnimationUrlFromRawJson(item.raw_json) ??
+      (playstation ? extractVideoUrlFromRawJson(item.raw_json) : null);
+    let trailerLinkUrl = extractTrailerLinkFromRawJson(item.raw_json);
+    let capturedVideo: ArticleVideo | null = null;
+    const wantVideo =
+      (requiresVideo && videoUrl === null && trailerLinkUrl === null) ||
+      (playstation && animationUrl === null);
     // Phase 78: thin AND uncertain-band (<2,000 chars) evidence gets
-    // the second look; rich evidence is fetched only for Phase 83 media.
-    if (excerpt.text.trim().length < EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS || wantMedia) {
+    // the second look; rich evidence is fetched only for Phase 83/84 media.
+    if (excerpt.text.trim().length < EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS || wantMedia || wantVideo) {
       if (options.enrichment?.enabled !== true || item.canonical_url === null) {
         if (!hasSufficientEvidence(excerpt.text)) {
           logger?.warn('editorial.prepare_draft.enrichment_reason', {
@@ -777,7 +808,25 @@ export function createEditorialPrepareDraftHandler(
             captureArticleImages: (urls) => {
               capturedArticleImages = urls;
             },
+            wantVideo,
+            captureVideo: (video) => {
+              capturedVideo = video;
+            },
           });
+          if (capturedVideo !== null) {
+            // Durable first: an unstored rescue must not spend AI (the
+            // scheduler reads raw_json, and cross-checks the link).
+            const found: ArticleVideo = capturedVideo;
+            try {
+              if (await addSourceItemVideo(executor, item.id, found)) {
+                videoUrl ??= playstation ? null : (found.videoUrl ?? null);
+                animationUrl ??= found.animationUrl ?? null;
+                if (requiresVideo) trailerLinkUrl ??= found.trailerLinkUrl ?? null;
+              }
+            } catch {
+              logger?.warn('editorial.prepare_draft.video_store_failed');
+            }
+          }
           if (capturedGamePageUrls.length > 0) {
             // Best-effort provenance: a link merge never breaks a draft.
             try {
@@ -847,6 +896,15 @@ export function createEditorialPrepareDraftHandler(
         logger?.warn('editorial.prepare_draft.crack_incomplete_report');
         return { kind: 'permanent', reasonCode: 'editorial_crack_incomplete_report' };
       }
+    }
+    // ---- 5d. Phase 84 trailer hold, after the article fetch and still
+    //          before any AI call: a trailer/teaser subject publishes
+    //          only with a direct MP4 or the article's own YouTube link.
+    //          A gameplay loop never satisfies it. No negative-cache row:
+    //          a transient fetch failure must not blacklist the item.
+    if (requiresVideo && videoUrl === null && trailerLinkUrl === null) {
+      logger?.warn('editorial.prepare_draft.trailer_video_missing');
+      return { kind: 'permanent', reasonCode: 'trailer_video_missing' };
     }
     const { snippet } = buildAiEvidenceInput(item.id, excerpt);
     const snippetBytes = new TextEncoder().encode(snippet.text).length;
@@ -2345,6 +2403,9 @@ export function createEditorialPrepareDraftHandler(
           reportUrl: isCompleteCrackReport(item.title, excerpt.text, item.canonical_url)
             ? (item.canonical_url ?? undefined)
             : undefined,
+          // Phase 84: only when no direct video will carry the post.
+          trailerLinkUrl:
+            requiresVideo && videoUrl === null ? (trailerLinkUrl ?? undefined) : undefined,
           entityMentions: resolution.report,
           // R1.17: the bounded relation step's versioned ledger — rides in
           // the SAME fenced draft INSERT (the decision ledger of THIS input).
