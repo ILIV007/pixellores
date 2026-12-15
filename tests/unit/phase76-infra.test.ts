@@ -124,11 +124,8 @@ describe('phase76 zero-neuron normalization', () => {
     }
   });
 
-  it('still rejects prose, unknown fields, and null required fields', () => {
-    expect(parseAiSemanticDraftJson('Here is it: ' + JSON.stringify(VALID))).toEqual({
-      ok: false,
-      code: 'malformed_json',
-    });
+  it('extracts prose-wrapped JSON (Phase 92), still rejects unknown/null fields', () => {
+    expect(parseAiSemanticDraftJson('Here is it: ' + JSON.stringify(VALID)).ok).toBe(true);
     expect(parseAiSemanticDraftJson(JSON.stringify({ ...VALID, extra: null }))).toEqual({
       ok: false,
       code: 'schema_mismatch',

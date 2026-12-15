@@ -2433,3 +2433,11 @@ design; see the Phase 1B section above.)_
       budgets spent on invalids, not supply. Guard code now feeds the
       next Gemini attempt and ai_runs; no cap raised, quality intact.
       No migration/cron. Clean-day proof pending.
+
+## Phase 92 — UTC neuron day + JSON funnel (ADR-0123, app 1.4.88)
+
+- [x] Neuron ceilings bucket UTC (CF free day), probe budgeted, caps
+      unchanged (4,400+580<5,000); balanced-JSON extraction, raw
+      summary 1,600, Gemini JSON mode + required-numbers checklist
+      (rewrite v10). Exa proven rich, no hole. Version 1.4.88 style.
+      No migration/cron. Clean-day proof pending.

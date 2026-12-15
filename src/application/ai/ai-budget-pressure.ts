@@ -48,6 +48,7 @@ import {
   estimateWorkersAiNeurons,
 } from '../../domain/ai/policy';
 import type { AiProvider, AiReportedUsage } from '../../domain/ai/types';
+import { utcBudgetDay } from '../../shared/time/tehran-day';
 
 /**
  * The effective cap the AUTONOMOUS chain authorizes against: the hard
@@ -137,10 +138,13 @@ export async function authorizeAutonomousAiAttempt(
   bucketDate: string;
   neuronDenied?: boolean;
   neuronEstimate: number;
+  /** Phase 92: the UTC neuron bucket (settlement target). */
+  neuronBucketDate: string;
 }> {
   const attempt = await authorizeAiRequestAttempt(executor, input);
+  const neuronBucketDate = utcBudgetDay(input.nowMs);
   if (attempt.kind === 'denied' || input.provider === 'gemini')
-    return { ...attempt, neuronEstimate: 0 };
+    return { ...attempt, neuronEstimate: 0, neuronBucketDate };
   const neuronEstimate = estimateWorkersAiNeurons(input);
   const neurons = await authorizeAiRequestAttempt(executor, {
     provider: input.provider,
@@ -149,6 +153,7 @@ export async function authorizeAutonomousAiAttempt(
     nowMs: input.nowMs,
     neuronCost: neuronEstimate,
     neuronCap: WORKERS_AI_TEXT_DAILY_NEURON_CAP,
+    bucketDate: neuronBucketDate,
   });
   if (neurons.kind === 'denied') {
     await refundAiRequestAttempt(executor, { provider: input.provider, nowMs: input.nowMs }).catch(
@@ -159,9 +164,10 @@ export async function authorizeAutonomousAiAttempt(
       bucketDate: attempt.bucketDate,
       neuronDenied: true,
       neuronEstimate: 0,
+      neuronBucketDate,
     };
   }
-  return { ...attempt, neuronEstimate };
+  return { ...attempt, neuronEstimate, neuronBucketDate };
 }
 
 /** ADR-0100: best-effort settlement of the conservative pre-charge to

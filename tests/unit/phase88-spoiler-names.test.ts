@@ -51,7 +51,7 @@ describe('phase88 msg 115', () => {
   });
 
   it('prompt v9: Latin when unsure, one isolated spoiler beat', () => {
-    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v9');
+    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v10');
     const system = buildNewsRewriteSystemPrompt();
     expect(system).toContain('عین شکل لاتین منبع بماند');
     expect(system).toContain('لغو سریال، تمام شدن تولید یا فصل آخر اسپویلر');

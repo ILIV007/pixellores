@@ -95,7 +95,12 @@ export class GeminiAdapter implements AiProviderPort {
         role: 'user',
         parts: [{ text: message.content }],
       })),
-      generationConfig: { maxOutputTokens: input.maxOutputTokens },
+      // Phase 92: every Gemini task here is a strict JSON contract;
+      // JSON mode stops fence/prose parse losses at the provider.
+      generationConfig: {
+        maxOutputTokens: input.maxOutputTokens,
+        responseMimeType: 'application/json',
+      },
     });
 
     // The wall deadline covers HEADERS *AND* BODY (round 1.10.6.1):

@@ -26,7 +26,13 @@
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import type { Clock } from '../../shared/time/clock';
 import type { Logger } from '../../observability/logger';
-import { AI_MODEL_ALLOWLIST_V2 } from '../../domain/ai/policy';
+import {
+  AI_MODEL_ALLOWLIST_V2,
+  WORKERS_AI_TEXT_DAILY_NEURON_CAP,
+  estimateWorkersAiNeurons,
+} from '../../domain/ai/policy';
+import { authorizeAiRequestAttempt } from '../../adapters/db/ai-budget-store';
+import { utcBudgetDay } from '../../shared/time/tehran-day';
 import { checkAiCircuitBreaker } from './ai-circuit-breaker';
 import { createWorkersAiAdapter } from '../../adapters/ai/workers-ai-adapter';
 
@@ -85,6 +91,27 @@ export async function runTestAiProbe(deps: TestAiProbeDeps): Promise<TestAiProbe
   let lastReason: TestAiFailureReason = 'transient';
   for (const candidate of candidates) {
     const startedMs = clock.now();
+    // Phase 92: even the probe pays the UTC neuron ceiling — it was the
+    // one unbudgeted Workers AI call. No attempt-cap spend, no refund
+    // (a 16-token probe settles conservatively).
+    try {
+      const grant = await authorizeAiRequestAttempt(executor, {
+        provider: 'workers-ai',
+        budgetKey: 'workers-ai-neurons',
+        cap: Number.MAX_SAFE_INTEGER,
+        nowMs: startedMs,
+        neuronCost: estimateWorkersAiNeurons({
+          modelId: candidate.modelId,
+          inputChars: 64,
+          maxOutputTokens: TEST_AI_MAX_OUTPUT_TOKENS,
+        }),
+        neuronCap: WORKERS_AI_TEXT_DAILY_NEURON_CAP,
+        bucketDate: utcBudgetDay(startedMs),
+      });
+      if (grant.kind === 'denied') return { kind: 'test_failed', reason: 'quota_denied' };
+    } catch {
+      return { kind: 'test_failed', reason: 'transient' };
+    }
     const outcome = await port.complete({
       modelId: candidate.modelId,
       messages: [{ role: 'user', content: 'Reply with the single word OK.' }],

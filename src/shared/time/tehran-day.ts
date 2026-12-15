@@ -19,6 +19,15 @@ export function tehranBudgetDay(nowMs: number): string {
   return `${year}-${month}-${day}`;
 }
 
+/** Phase 92: 'YYYY-MM-DD' in UTC — Cloudflare's free-neuron day resets
+ * at 00:00 UTC, so the neuron ceilings bucket HERE, not Tehran. The
+ * Dec 14 proof: Tehran ledger 4,239 vs Analytics (UTC) 5,067 — the
+ * ~828 gap was the 20:30-22:25 UTC evening calls the Tehran bucket
+ * had already rolled into Dec 15. Attempt caps stay Tehran. */
+export function utcBudgetDay(nowMs: number): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
 /**
  * Milliseconds until the NEXT Tehran midnight (ADR-0070 §5): the
  * retry-after for a quota_denied rewrite — the budget resets at the

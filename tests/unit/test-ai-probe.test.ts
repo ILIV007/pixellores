@@ -35,7 +35,11 @@ function createFakeExecutor(): DbExecutor & { readonly settings: Map<string, str
       return { durationMs: 0, changes: 0 };
     },
     async batch(statements: readonly { sql: string }[]): Promise<readonly DbQueryMeta[]> {
-      return statements.map(() => ({ durationMs: 0, changes: 0 }));
+      // Phase 92: the probe pays the neuron ceiling — grant budget batches.
+      return statements.map((st) => ({
+        durationMs: 0,
+        changes: st.sql.includes('budgets') ? 1 : 0,
+      }));
     },
   };
 }
