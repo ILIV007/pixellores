@@ -17,7 +17,13 @@ import type { AiRewriteOutput } from './rewrite-prompt';
  * only in the claims; missing = `invalid_output`). */
 export const aiRewriteOutputSchema = z
   .object({
-    headlineFa: z.string().min(1).max(200),
+    // Phase 87: a complete title is ONE line (200 chars still fits a
+    // long game name); a newline headline is a broken shape.
+    headlineFa: z
+      .string()
+      .min(1)
+      .max(200)
+      .regex(/^[^\r\n]+$/),
     summaryFa: z.string().min(1).max(1000),
     verdict: z.string().min(1).max(300),
     categoryEmoji: z.enum(SOUL_CATEGORY_EMOJIS),

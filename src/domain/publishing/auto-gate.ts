@@ -5,9 +5,13 @@ import {
   type EditorialPostRenderFailureReason,
 } from '../admin-post/editorial-post-render';
 import { classifyEditorial } from '../publishing/topic-filter';
-import { jaccardSimilarity, nearDupTitleTokens } from '../editorial/near-dup';
 import { isVerbatimCredibleQuote } from '../editorial/quote-credibility';
-import { hasSufficientEvidence } from '../editorial/mapper';
+import { EDITORIAL_EVIDENCE_RICH_CHARS, hasSufficientEvidence } from '../editorial/mapper';
+import {
+  countMeaningfulDistinctClaims,
+  declaresInsufficientEvidence,
+} from '../editorial/draft-substance';
+import { checkRewriteRepetition } from '../ai/rewrite-guard';
 
 /**
  * THE AUTO-PUBLISH CANDIDATE GATE (`ag2`) — plan slice 3's measurable,
@@ -147,6 +151,8 @@ export type AutoGateRefusalReason =
   // Phase 76: stored evidence below the shared 800-char floor, or the
   // SOURCE item re-classifies as reject (minor screen talk etc.).
   | 'thin_evidence'
+  | 'insufficient_evidence_declared'
+  | 'repetitive_rewrite'
   | 'off_topic_source'
   | 'document_unreadable'
   | 'composition_not_sendable'
@@ -233,33 +239,6 @@ function readClaimTexts(claims: readonly unknown[]): readonly string[] {
     }
   }
   return texts;
-}
-
-/** Normalize one claim text for distinctness: trim, lowercase, collapse
- * internal whitespace. Three copies of one fact normalize to one. */
-function normalizeClaimText(text: string): string {
-  return text.trim().toLowerCase().replace(/\s+/gu, ' ');
-}
-
-/** Distinct claim count over normalized claim texts. */
-function countDistinctClaims(claimTexts: readonly string[], quoteText = ''): number {
-  // Phase 71: near-identical rewordings are ONE fact, and a claim that
-  // merely repeats the quote adds no substance (msgs 51/65/68/71).
-  const kept: ReadonlySet<string>[] = [];
-  const quote = nearDupTitleTokens(quoteText);
-  for (const text of claimTexts) {
-    if (normalizeClaimText(text).length === 0) continue;
-    const tokens = nearDupTitleTokens(text);
-    if (quote.size > 0 && jaccardSimilarity(tokens, quote) >= 0.6) continue;
-    const nums = (s: ReadonlySet<string>) =>
-      [...s]
-        .filter((w) => /^\d/.test(w))
-        .sort()
-        .join(',');
-    if (!kept.some((k) => nums(k) === nums(tokens) && jaccardSimilarity(tokens, k) >= 0.6))
-      kept.push(tokens);
-  }
-  return kept.length;
 }
 
 /** Whether the stored document carries a real quote (ADR-0086 §6):
@@ -534,6 +513,49 @@ export function evaluateAutoPublishGate(
     };
   }
 
+  // Phase 87 (msg 111): a raw draft that itself said the evidence was
+  // not enough to summarize never passes or gets polished (the raw
+  // fields survive a rewrite, so an already-rewritten one is caught
+  // too), and an already-rewritten post — any prompt version — must
+  // pass today's near-duplicate guard before it can bridge or send.
+  // A clean older rewrite passes untouched; a repetitive one is
+  // refused (the bridge retires it, the scheduler dead-letters it —
+  // the queue is never stranded, and no sentence is deleted for it).
+  const textField = (key: string) =>
+    typeof document[key] === 'string' ? (document[key] as string) : '';
+  if (
+    declaresInsufficientEvidence(
+      [
+        textField('headlineFa'),
+        textField('summaryFa'),
+        textField('rawHeadlineFa'),
+        textField('rawSummaryFa'),
+        ...claimTexts,
+      ].join('\n'),
+    )
+  ) {
+    return {
+      kind: 'refused',
+      reason: 'insufficient_evidence_declared',
+      detail: 'raw_draft_declared_insufficient_evidence',
+    };
+  }
+  const rewriteBlock = document['rewrite'];
+  if (
+    typeof rewriteBlock === 'object' &&
+    rewriteBlock !== null &&
+    (rewriteBlock as Record<string, unknown>)['status'] === 'rewritten'
+  ) {
+    const repetition = checkRewriteRepetition({
+      headlineFa: textField('headlineFa'),
+      summaryFa: textField('summaryFa'),
+      verdictFa: textField('verdict'),
+    });
+    if (!repetition.ok) {
+      return { kind: 'refused', reason: 'repetitive_rewrite', detail: repetition.code };
+    }
+  }
+
   // 7. THE SUBSTANCE COUNT (ADR-0079 §3.7a): fewer than
   // AUTO_GATE_MIN_CLAIMS claims go to human review, never auto-publish.
   // It sits after the no_claims refusal AND after the report basis, the
@@ -552,7 +574,14 @@ export function evaluateAutoPublishGate(
   const summaryText = splitTrailingPostscript(
     typeof document['summaryFa'] === 'string' ? document['summaryFa'] : '',
   ).body;
-  const distinctClaimCount = countDistinctClaims(claimTexts, documentQuoteText(document));
+  const distinctClaimCount = countMeaningfulDistinctClaims(claimTexts, documentQuoteText(document));
+  // Phase 87: rich evidence with under three meaningful claims is an
+  // extraction failure (the ladder repairs new drafts; a stored one
+  // stays in review and retires), never eligible_short. A genuinely
+  // thin brief keeps the short bar exactly as before.
+  const richUnderExtracted =
+    documentExcerpt(document).trim().length >= EDITORIAL_EVIDENCE_RICH_CHARS &&
+    distinctClaimCount < AUTO_GATE_MIN_CLAIMS;
   const shortNewsBar = {
     claimCount: modelClaims.length,
     distinctClaimCount,
@@ -560,7 +589,7 @@ export function evaluateAutoPublishGate(
     summaryText,
   };
   if (modelClaims.length < AUTO_GATE_MIN_CLAIMS) {
-    if (meetsShortNewsBar(shortNewsBar)) {
+    if (!richUnderExtracted && meetsShortNewsBar(shortNewsBar)) {
       return {
         kind: 'eligible_short',
         claimCount: expectedIndices,
@@ -583,7 +612,7 @@ export function evaluateAutoPublishGate(
   // ADR-0092 §2: the short-news bar applies here too — a brief that
   // meets it is eligible as short news.
   if (distinctClaimCount < AUTO_GATE_MIN_CLAIMS) {
-    if (meetsShortNewsBar(shortNewsBar)) {
+    if (!richUnderExtracted && meetsShortNewsBar(shortNewsBar)) {
       return {
         kind: 'eligible_short',
         claimCount: expectedIndices,
@@ -602,7 +631,7 @@ export function evaluateAutoPublishGate(
     countSummarySentences(summaryText) < AUTO_GATE_MIN_SUMMARY_SENTENCES ||
     countSummaryWords(summaryText) < AUTO_GATE_MIN_SUMMARY_WORDS
   ) {
-    if (meetsShortNewsBar(shortNewsBar)) {
+    if (!richUnderExtracted && meetsShortNewsBar(shortNewsBar)) {
       return {
         kind: 'eligible_short',
         claimCount: expectedIndices,

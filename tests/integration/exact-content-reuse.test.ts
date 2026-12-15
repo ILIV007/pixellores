@@ -145,8 +145,18 @@ function createHarness(options?: {
         rawText: JSON.stringify({
           headlineFa: 'تیتر آزمایشی خبر',
           summaryFa: 'خلاصهٔ آزمایشی خبر بر اساس شواهد ارائه‌شده.',
+          // Phase 87: rich evidence needs >=3 meaningful claims.
           claims: [
             { text: 'استودیوی آزمایشی از عرضهٔ نسخهٔ جدید خبر داد.', evidenceIds: [evidenceId] },
+            ...((userContent?.length ?? 0) > 3000
+              ? [
+                  { text: 'بخش داستانی تازه‌ای برای بازی معرفی شد.', evidenceIds: [evidenceId] },
+                  {
+                    text: 'سازندگان از بهبود گیم‌پلی و مراحل تازه گفتند.',
+                    evidenceIds: [evidenceId],
+                  },
+                ]
+              : []),
           ],
         }),
         usage: { inputTokens: 42, outputTokens: 17 },

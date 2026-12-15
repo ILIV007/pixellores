@@ -152,3 +152,4 @@ ADR is written only when a decision is actually made.
 - [ADR-0115 — Direct video + article trailer links (Phase 84: probed unsigned MP4 up to 20 MB on the enrichment fetch, PS loops separate, clean article YouTube link or pre-AI hold; app 1.80.0 schema 17)](adr-0115-video-links.md)
 - [ADR-0116 — Meaningful title markers only (Phase 85: internal category kept, generic emoji not printed; app 1.81.0 schema 17)](adr-0116-meaningful-emoji.md)
 - [ADR-0117 — Forwarded post clean and intact (Phase 86 AI-admin parity 1: captions read, hidden links survive, furniture/discount/source cleaner; app 1.82.0 schema 17)](adr-0117-forwarded-post-fidelity.md)
+- [ADR-0118 — No repetition, complete titles (Phase 87: rewrite v8 checklist across title+body, near-duplicate guard incl. stored rewrites, rich under-extraction repair/70B, thin-direct Exa look; app 1.83.0 schema 17)](adr-0118-repetition-title-quality.md)

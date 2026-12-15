@@ -140,13 +140,21 @@ describe('Phase 78 #38 uncertain band', () => {
     expect(outcome?.record.source).toBe('direct_fetch');
     expect(exaCalls()).toBe(0);
   });
-  it('thin keeps Phase 76: first sufficient direct text, no gain bar, no Exa', async () => {
-    const { svc, exaCalls } = service({
+  it('Phase 87: thin direct in [800,2000) gets the Exa look, direct stays fallback', async () => {
+    const fuller = service({
+      directHtml: `<article><p>${text(820, 'just enough ')}</p></article>`,
+      exaText: text(1500, 'exa fuller '),
+    });
+    const won = await fuller.svc.enrichThinExcerpt({ canonicalUrl: URL, excerptText: text(790) });
+    expect(fuller.exaCalls()).toBe(1);
+    expect(won?.record.source).toBe('exa_contents');
+    expect(won?.text.length).toBe(1500);
+    const empty = service({
       directHtml: `<article><p>${text(820, 'just enough ')}</p></article>`,
     });
-    const outcome = await svc.enrichThinExcerpt({ canonicalUrl: URL, excerptText: text(790) });
-    expect(outcome?.record.source).toBe('direct_fetch');
-    expect(exaCalls()).toBe(0);
+    const kept = await empty.svc.enrichThinExcerpt({ canonicalUrl: URL, excerptText: text(790) });
+    expect(empty.exaCalls()).toBe(1);
+    expect(kept?.record.source).toBe('direct_fetch');
   });
 });
 
