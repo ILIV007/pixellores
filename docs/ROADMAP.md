@@ -2408,3 +2408,12 @@ design; see the Phase 1B section above.)_
       (guard + gate hold unsafe cases), renderer hides only it;
       source-faithful proper names, Latin when unsure, Negan repair.
       No migration/cron; 115 untouched. Natural proof pending.
+
+## Phase 89 — figures earned, not trusted (ADR-0120, app 1.85.0)
+
+- [x] Msg 121: model `headline`/`main` marker no longer earns a figures
+      block — stat-led headline + same stat family + normalized number
+      (Persian/Latin digits, units, label-value) stated nowhere else;
+      incidental sales/zoom/price dropped. Same pre-send render
+      sanitizes old queued drafts without losing the post or media.
+      No migration/cron; 121 untouched. Natural proof pending.
