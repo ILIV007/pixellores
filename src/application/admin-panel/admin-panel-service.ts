@@ -122,7 +122,7 @@ import {
 } from '../../domain/publishing/publishing-settings';
 import { roleHasPermission, type AdminRole } from '../../admin/roles';
 import type { AdminUiLanguage, AdminUiLanguageSaveOutcome } from '../../admin/ui-language';
-import { tehranDayStartMs, tehranTimeHHMM } from '../../shared/time/tehran-day';
+import { tehranDayStartMs, tehranTimeHHMM, utcBudgetDay } from '../../shared/time/tehran-day';
 import {
   countDraftsByStatus,
   countEditorialTotals,
@@ -2311,6 +2311,7 @@ export function createAdminPanelService(deps: {
           provider: 'workers-ai',
           nowMs: input.nowMs,
           budgetKey: AI_IMAGE_BUDGET_KEY,
+          bucketDate: utcBudgetDay(input.nowMs),
         }),
       ]);
     let lastPublished = s.statsLastPublishedNone;

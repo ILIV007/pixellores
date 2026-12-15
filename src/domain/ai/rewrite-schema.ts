@@ -11,6 +11,7 @@
 import { z } from 'zod';
 import { SOUL_CATEGORY_EMOJIS, SOUL_TRUST_LABELS } from './types';
 import type { AiRewriteOutput } from './rewrite-prompt';
+import { extractJsonObjectText } from './schema';
 
 /** Shape Gemini must emit for the news-rewrite task (versioned v2 —
  * ADR-0086 §3: `verdict` is REQUIRED, one closing takeaway grounded
@@ -56,7 +57,7 @@ export function parseAiRewriteOutputJson(rawText: string):
   }
   let candidate: unknown;
   try {
-    candidate = JSON.parse(trimmed);
+    candidate = JSON.parse(extractJsonObjectText(trimmed));
   } catch {
     return { ok: false, code: 'malformed_json' };
   }

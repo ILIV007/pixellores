@@ -450,6 +450,7 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
       // ---- Durable authorization BEFORE the attempt (no grant, no call).
       let bucketDate: string;
       let neuronEstimate = 0;
+      let neuronBucketDate = '';
       try {
         const authWaitStartedAtMs = deps.clock.now();
         const authorizationWait = await awaitWithDeadline(
@@ -489,6 +490,7 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
         }
         bucketDate = authorization.bucketDate;
         neuronEstimate = authorization.neuronEstimate;
+        neuronBucketDate = authorization.neuronBucketDate;
         // ai-policy-v2.3: best-effort early pressure warning on the
         // granted charge (visibility only — never changes the outcome).
         await noteBudgetPressureWarning(deps.executor, deps.logger, {
@@ -502,7 +504,7 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
       const neuronCharge = {
         provider: candidate.provider,
         modelId: candidate.modelId,
-        bucketDate,
+        bucketDate: neuronBucketDate,
         neuronEstimate,
       };
       const releaseNeurons = () =>
@@ -580,7 +582,7 @@ export function createEventRelationService(deps: EventRelationServiceDeps): Even
             settleAutonomousAiNeurons(deps.executor, {
               provider: candidate.provider,
               modelId: candidate.modelId,
-              bucketDate,
+              bucketDate: neuronBucketDate,
               neuronEstimate,
               usage: callOutcome.usage,
               nowMs: deps.clock.now(),

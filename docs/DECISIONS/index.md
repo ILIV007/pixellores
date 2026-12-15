@@ -157,3 +157,4 @@ ADR is written only when a decision is actually made.
 - [ADR-0120 — Figures are earned, never trusted (Phase 89: stat-led headline + family + normalized once-only numbers, queued drafts sanitized pre-send; app 1.85.0 schema 17)](adr-0120-figures-earned-not-trusted.md)
 - [ADR-0121 — Owner live-test fixes (Phase 90: quoted footer/links, no Edit, Site plain, commands, Approval on main, manual rewritten-first; app 1.86.0 schema 17)](adr-0121-live-test-fixes.md)
 - [ADR-0122 — Supply is AI-invalid-bound (Phase 91: guard feedback to next model + coded ai_runs, providers table, no blind caps; app 1.87.0 schema 17)](adr-0122-supply-guard-feedback.md)
+- [ADR-0123 — UTC neuron day + JSON funnel (Phase 92: Tehran/UTC boundary was the 828-neuron gap, probe budgeted, JSON extraction, Gemini JSON mode + numbers checklist, version 1.4.88 schema 17)](adr-0123-utc-neurons-json-funnel.md)

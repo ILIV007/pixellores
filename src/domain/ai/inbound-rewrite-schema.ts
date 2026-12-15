@@ -11,6 +11,7 @@
 
 import { z } from 'zod';
 import type { AiInboundRewriteOutput } from './inbound-rewrite-prompt';
+import { extractJsonObjectText } from './schema';
 
 /** Shape Gemini must emit for the inbound-rewrite task (versioned v1). */
 export const aiInboundRewriteOutputSchema = z
@@ -39,7 +40,7 @@ export function parseAiInboundRewriteOutputJson(rawText: string):
   }
   let candidate: unknown;
   try {
-    candidate = JSON.parse(trimmed);
+    candidate = JSON.parse(extractJsonObjectText(trimmed));
   } catch {
     return { ok: false, code: 'malformed_json' };
   }

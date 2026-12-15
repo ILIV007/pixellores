@@ -493,6 +493,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
       // after the deadline race stays recorded (conservative, no refund).
       let bucketDate: string;
       let neuronEstimate = 0;
+      let neuronBucketDate = '';
       try {
         // The remaining wall time is measured BEFORE the wait starts so a
         // mid-wait clock jump cannot retroactively decide an in-flight
@@ -551,6 +552,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
         }
         bucketDate = authorization.bucketDate;
         neuronEstimate = authorization.neuronEstimate;
+        neuronBucketDate = authorization.neuronBucketDate;
         // ai-policy-v2.3: best-effort early pressure warning on the
         // granted charge (visibility only — never changes the outcome,
         // never fails the run).
@@ -568,7 +570,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
       const neuronCharge = {
         provider: candidate.provider,
         modelId: candidate.modelId,
-        bucketDate,
+        bucketDate: neuronBucketDate,
         neuronEstimate,
       };
       const releaseNeurons = () =>
@@ -682,7 +684,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
             settleAutonomousAiNeurons(deps.executor, {
               provider: candidate.provider,
               modelId: candidate.modelId,
-              bucketDate,
+              bucketDate: neuronBucketDate,
               neuronEstimate,
               usage: callOutcome.usage,
               nowMs: deps.clock.now(),

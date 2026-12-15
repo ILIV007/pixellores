@@ -130,7 +130,7 @@ const rewriteRequestSchema = z
   .object({
     draftId: z.string().min(1).max(128),
     headlineFa: z.string().min(1).max(200),
-    summaryFa: z.string().min(1).max(1000),
+    summaryFa: z.string().min(1).max(1600),
     claimTexts: z.array(z.string().min(1).max(500)).max(10),
     sourceName: z.string().min(1).max(200),
     closerShape: z.enum(['ps', 'question', 'reaction', 'context', 'none']).optional(),

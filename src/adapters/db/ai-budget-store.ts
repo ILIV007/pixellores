@@ -90,9 +90,11 @@ export async function authorizeAiRequestAttempt(
     readonly budgetKey?: string;
     readonly neuronCost?: number;
     readonly neuronCap?: number;
+    /** Phase 92: explicit bucket (UTC for neuron ceilings). */
+    readonly bucketDate?: string;
   },
 ): Promise<AiBudgetAuthorization> {
-  const bucketDate = tehranBudgetDay(input.nowMs);
+  const bucketDate = input.bucketDate ?? tehranBudgetDay(input.nowMs);
   const nowMs = input.nowMs;
   const cap = Math.max(0, Math.floor(input.cap));
   const budgetKey = input.budgetKey ?? input.provider;
@@ -172,6 +174,7 @@ export async function refundAiRequestAttempt(
     readonly nowMs: number;
     readonly budgetKey?: string;
     readonly neuronCost?: number;
+    readonly bucketDate?: string;
   },
 ): Promise<boolean> {
   const budgetKey = input.budgetKey ?? input.provider;
@@ -181,7 +184,7 @@ export async function refundAiRequestAttempt(
              SET requests = requests - 1, input_tokens = MAX(0, input_tokens - ?), updated_at = ?
            WHERE scope = '${AI_BUDGET_SCOPE}' AND budget_key = ? AND bucket_date = ?
              AND requests > 0`,
-    params: [neuronCost, input.nowMs, budgetKey, tehranBudgetDay(input.nowMs)],
+    params: [neuronCost, input.nowMs, budgetKey, input.bucketDate ?? tehranBudgetDay(input.nowMs)],
   });
   return meta.changes > 0;
 }
@@ -230,6 +233,7 @@ export async function readAiBudget(
     readonly nowMs: number;
     /** Image budget (ADR-0072): replaces the provider as the budget_key. */
     readonly budgetKey?: string;
+    readonly bucketDate?: string;
   },
 ): Promise<number> {
   const row = await executor.first<{
@@ -239,7 +243,7 @@ export async function readAiBudget(
   }>({
     sql: `SELECT requests, input_tokens, output_tokens FROM budgets
            WHERE scope = '${AI_BUDGET_SCOPE}' AND budget_key = ? AND bucket_date = ?`,
-    params: [input.budgetKey ?? input.provider, tehranBudgetDay(input.nowMs)],
+    params: [input.budgetKey ?? input.provider, input.bucketDate ?? tehranBudgetDay(input.nowMs)],
   });
   return row === null ? 0 : row.requests;
 }

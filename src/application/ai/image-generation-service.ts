@@ -66,6 +66,7 @@ import type {
 } from '../../domain/ai/image-types';
 import { randomToken } from '../../domain/admin-post/fingerprint';
 import type { Clock } from '../../shared/time/clock';
+import { utcBudgetDay } from '../../shared/time/tehran-day';
 import type { Logger } from '../../observability/logger';
 
 export interface ImageGenerationServiceDeps {
@@ -193,6 +194,7 @@ export function createImageGenerationService(
           // timeouts/transients keep the conservative charge.
           neuronCost: unspent ? neurons : 0,
           nowMs: deps.clock.now(),
+          bucketDate: utcBudgetDay(deps.clock.now()),
         });
       } catch {
         deps.logger.warn('ai.image.refund_failed', { provider: 'workers-ai' });
@@ -257,6 +259,8 @@ export function createImageGenerationService(
           neuronCost: model.neuronsPerImage,
           neuronCap: AI_IMAGE_DAILY_NEURON_CAP,
           nowMs: deps.clock.now(),
+          // Phase 92: CF free-neuron day is UTC (text 4,400 + 580 < 5,000).
+          bucketDate: utcBudgetDay(deps.clock.now()),
         });
       } catch {
         return { kind: 'deferred', reason: 'provider_unavailable', attempts };

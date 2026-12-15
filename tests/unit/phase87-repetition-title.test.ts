@@ -44,7 +44,7 @@ const GOOD_CLAIMS = [
 
 describe('phase87 rewrite prompt v8 + repetition guard', () => {
   it('prompt: complete title, checklist across title+body, each fact once', () => {
-    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v9');
+    expect(AI_REWRITE_PROMPT_VERSION).toBe('pixel-news-rewrite-v10');
     const system = buildNewsRewriteSystemPrompt();
     expect(system).toContain('دقیقاً یک بار در مجموع');
     expect(system).toContain('تیتر کامل و خوب و یک‌خطی است');

@@ -35,7 +35,9 @@ export const AI_DRAFT_CLAIM_EVIDENCE_MAX = 8;
 export const aiSemanticDraftSchema = z
   .object({
     headlineFa: z.string().min(1).max(200),
-    summaryFa: z.string().min(1).max(1000),
+    // Phase 92: prompt demands 100-200 Persian words (~1,400 chars);
+    // 1,000 rejected compliant raw drafts. Rewrite output stays 1,000.
+    summaryFa: z.string().min(1).max(1600),
     claims: z
       .array(
         z
@@ -95,6 +97,30 @@ function dropNullKeys(value: unknown, keys: readonly string[]): void {
   for (const key of keys) if (record[key] === null) delete record[key];
 }
 
+/** Phase 92: extract the ONE JSON object a model wrapped in prose or a
+ * fence (Dec 14-15: 29 of 52 8B invalids were malformed_json). First
+ * balanced {...} with string awareness; content is never altered, and
+ * the strict schema + every guard still judge the result. */
+export function extractJsonObjectText(rawText: string): string {
+  const trimmed = rawText.trim();
+  const fenced = /```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```/i.exec(trimmed);
+  const text = fenced?.[1]?.trim() ?? trimmed;
+  const start = text.indexOf('{');
+  if (start < 0) return text;
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (inString) {
+      if (ch === '\\') i += 1;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{') depth += 1;
+    else if (ch === '}' && (depth -= 1) === 0) return text.slice(start, i + 1);
+  }
+  return text.slice(start);
+}
+
 /** Classify one raw provider completion into a parsed draft or a stable code.
  * Phase 76 zero-neuron normalization, deliberately narrow: ONE surrounding
  * code fence is stripped and null OPTIONAL keys are dropped (absent is what
@@ -114,10 +140,9 @@ export function parseAiSemanticDraftJson(rawText: string):
   if (trimmed.length === 0) {
     return { ok: false, code: 'empty_output' };
   }
-  const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
   let candidate: unknown;
   try {
-    candidate = JSON.parse(fenced?.[1] ?? trimmed);
+    candidate = JSON.parse(extractJsonObjectText(trimmed));
   } catch {
     return { ok: false, code: 'malformed_json' };
   }
