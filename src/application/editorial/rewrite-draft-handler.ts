@@ -528,6 +528,7 @@ export function createEditorialRewriteDraftHandler(
         verdict: outcome.rewrite.verdict,
         categoryEmoji: outcome.rewrite.categoryEmoji,
         trustLabel: outcome.rewrite.trustLabel,
+        spoilerSentence: outcome.rewrite.spoilerSentence,
         model: outcome.modelId,
         promptVersion: AI_REWRITE_PROMPT_VERSION,
         soulVersion: AI_REWRITE_SOUL_VERSION,

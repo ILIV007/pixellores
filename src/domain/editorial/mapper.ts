@@ -527,7 +527,7 @@ export interface EditorialDraftRewriteBlock {
   readonly status: 'rewritten' | 'failed' | 'pending';
   /** Provider that authored the final text ('gemini' — never Workers AI). */
   readonly model: string;
-  /** Rewrite prompt version (pixel-news-rewrite-v8, Phase 87). */
+  /** Rewrite prompt version (pixel-news-rewrite-v9, Phase 88). */
   readonly promptVersion: string;
   /** Soul version the rewrite prompt encodes (v1). */
   readonly soulVersion: string;
@@ -583,6 +583,8 @@ export interface StoredDraftDocument {
     readonly attribution?: string;
   };
   readonly verdict?: string;
+  /** Phase 88: one verbatim summary sentence hidden as spoiler. */
+  readonly spoilerSentence?: string;
   /** ADR-0086 §3: the model verdict the Soul rewrite overwrote — audit
    * only, written ONLY by the rewrite commit (like rawHeadlineFa). */
   readonly rawVerdict?: string;
@@ -815,6 +817,7 @@ export function applyRewriteToDocument(
     readonly verdict: string;
     readonly categoryEmoji: string;
     readonly trustLabel: string;
+    readonly spoilerSentence?: string;
     readonly model: string;
     readonly promptVersion: string;
     readonly soulVersion: string;
@@ -830,6 +833,8 @@ export function applyRewriteToDocument(
     headlineFa: rewrite.headlineFa,
     summaryFa: rewrite.summaryFa,
     verdict: rewrite.verdict,
+    // Phase 88: a rewrite with no spoiler clears any stale isolation.
+    spoilerSentence: rewrite.spoilerSentence,
     ...(document.verdict !== undefined
       ? { rawVerdict: document.rawVerdict ?? document.verdict }
       : {}),

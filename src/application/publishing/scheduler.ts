@@ -3366,7 +3366,8 @@ export function createPublicationScheduler(deps: {
       (verdict.reason === 'thin_evidence' ||
         verdict.reason === 'off_topic_source' ||
         verdict.reason === 'insufficient_evidence_declared' ||
-        verdict.reason === 'repetitive_rewrite')
+        verdict.reason === 'repetitive_rewrite' ||
+        verdict.reason === 'spoiler_not_isolated')
         ? verdict.reason
         : verdict.kind === 'requires_review' && verdict.reason === 'off_topic_discount'
           ? verdict.reason

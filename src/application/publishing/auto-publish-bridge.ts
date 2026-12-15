@@ -654,6 +654,7 @@ export async function bridgeReadyDrafts(input: {
         verdict.reason === 'off_topic_source' ||
         verdict.reason === 'insufficient_evidence_declared' ||
         verdict.reason === 'repetitive_rewrite' ||
+        verdict.reason === 'spoiler_not_isolated' ||
         draft.consecutive_failures + 1 >= GATE_REQUIRES_REVIEW_MAX_FAILURES
       ) {
         const retired = await retireGateFailingDraft(

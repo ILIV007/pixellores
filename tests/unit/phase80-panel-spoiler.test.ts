@@ -10,7 +10,9 @@ const doc = (o: Record<string, unknown> = {}) =>
   JSON.stringify({
     schemaVersion: 1,
     headlineFa: 'خبر تازه بازی',
-    summaryFa: 'پایان داستان در این بخش لو می‌رود و جزئیات مهمی دارد.\nپ.ن: راز آخر هم اینجاست.',
+    summaryFa:
+      'جزئیات تازهٔ بازی منتشر شد و سازندگان از مراحل تازه گفتند. پایان داستان در این بخش لو می‌رود.\nپ.ن: واکنش ادمین اینجاست.',
+    spoilerSentence: 'پایان داستان در این بخش لو می‌رود.',
     verdict: 'حرف آخر درباره پایان بازی است.',
     modelClaims: [{ text: 'فکت' }],
     sourceReport: { sourceName: 'IGN', excerptText: 'spoiler: the ending is discussed' },
@@ -18,17 +20,17 @@ const doc = (o: Record<string, unknown> = {}) =>
   });
 
 describe('Phase 80 spoiler entity + Tehran schedule time', () => {
-  it('spoiler: label kept, body/verdict/postscript hidden, title/footer visible', () => {
+  it('Phase 88: only the isolated beat hidden, everything else visible', () => {
     const r = renderEditorialPostText(doc());
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.text).toContain('⚠️ اسپویلر |');
     const spoilers = r.envelope.entities.filter((e) => e.type === 'spoiler');
-    expect(spoilers).toHaveLength(3);
+    expect(spoilers).toHaveLength(1);
     const hidden = spoilers.map((e) => r.text.slice(e.offset, e.offset + e.length));
-    expect(hidden.join('\n')).toContain('پایان داستان در این بخش');
-    expect(hidden.join('\n')).toContain('حرف آخر');
-    expect(hidden.join('\n')).toContain('پ.ن:');
+    expect(hidden).toEqual(['پایان داستان در این بخش لو می‌رود.']);
+    expect(hidden.join('\n')).not.toContain('حرف آخر');
+    expect(hidden.join('\n')).not.toContain('پ.ن:');
     expect(hidden.join('\n')).not.toContain('اسپویلر');
     expect(hidden.join('\n')).not.toContain('@pixellores');
   });
@@ -43,7 +45,14 @@ describe('Phase 80 spoiler entity + Tehran schedule time', () => {
     );
     expect(plain.ok && plain.envelope.entities.some((e) => e.type === 'spoiler')).toBe(false);
     const long = renderEditorialPostCaption(
-      doc({ summaryFa: 'پایان داستان '.repeat(120), verdict: undefined }),
+      doc({
+        summaryFa:
+          'خبر تازه منتشر شد. ' +
+          'پایان داستان در این جمله لو می‌رود و ادامه دارد. '.repeat(3) +
+          'جزئیات دیگر بازی هم منتشر شد و سازندگان گفتند. '.repeat(30),
+        spoilerSentence: 'پایان داستان در این جمله لو می‌رود و ادامه دارد.',
+        verdict: undefined,
+      }),
     );
     expect(long.ok).toBe(true);
     if (!long.ok) return;
@@ -52,7 +61,9 @@ describe('Phase 80 spoiler entity + Tehran schedule time', () => {
     const spoiler = long.envelope.entities.find((e) => e.type === 'spoiler');
     expect(spoiler).toBeDefined();
     expect(spoiler!.offset + spoiler!.length).toBeLessThanOrEqual(long.text.length);
-    expect(long.text.slice(spoiler!.offset, spoiler!.offset + spoiler!.length)).toContain('…');
+    expect(long.text.slice(spoiler!.offset, spoiler!.offset + spoiler!.length)).toContain(
+      'پایان داستان',
+    );
   });
 
   it('Tehran wall clock: fixed +03:30, rollover rejected, quiet window', () => {
