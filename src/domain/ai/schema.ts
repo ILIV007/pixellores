@@ -75,7 +75,12 @@ export type ParsedAiSemanticDraft = z.infer<typeof aiSemanticDraftSchema>;
 
 /** Stable rejection codes for provider output failures (never raw payloads). */
 export type AiOutputRejectCode =
-  'malformed_json' | 'schema_mismatch' | 'unknown_evidence_id' | 'empty_output';
+  | 'malformed_json'
+  | 'schema_mismatch'
+  | 'unknown_evidence_id'
+  | 'empty_output'
+  | 'insufficient_evidence_declared'
+  | 'rich_evidence_under_extracted';
 
 /** Optional keys a model may emit as null instead of omitting. */
 const NULLABLE_OPTIONAL_KEYS: Readonly<Record<string, readonly string[]>> = {

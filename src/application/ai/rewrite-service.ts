@@ -113,7 +113,7 @@ import {
   checkRewriteAddsSoul,
   checkRewritePreservesNumbers,
   checkRewriteSpelling,
-  checkRewriteVerdictRepetition,
+  checkRewriteRepetition,
   resolveCategoryEmoji,
 } from '../../domain/ai/rewrite-guard';
 import { GAMING_CATEGORIES, type GamingCategory } from '../../domain/inbound/classifier';
@@ -808,7 +808,10 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
         if (!spelling.ok) {
           return spelling;
         }
-        const repetition = checkRewriteVerdictRepetition({
+        // Phase 87: title/first sentence, duplicate sentences, and
+        // the verdict over title + body — one near-duplicate guard.
+        const repetition = checkRewriteRepetition({
+          headlineFa: parsed.headlineFa,
           summaryFa: parsed.summaryFa,
           verdictFa: parsed.verdict,
         });

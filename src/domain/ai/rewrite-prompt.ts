@@ -53,12 +53,20 @@
  * claim (who did what, stage, outcome, identity); the guard refuses
  * that attempt, so contradicted claims are never faithfully rewritten
  * into a post. The excerpt adds NO new facts.
+ *
+ * Rewrite v8 (Phase 87, live msg 111): rule 2 put every claim fact in
+ * summaryFa and rule 7 then asked for a title hook, so duplication was
+ * built in — the body opened by restating the title. The checklist now
+ * spans title + body with each fact exactly once (the number guard
+ * already judged the combined post), the title is complete and
+ * informative instead of a hook, the body starts at the NEXT concrete
+ * detail, and ./rewrite-guard.ts refuses near-duplicates lexically.
  */
 
 import type { SoulCategoryEmoji, SoulTrustLabel } from './types';
 
 /** Version marker for the shipped rewrite prompt contract. */
-export const AI_REWRITE_PROMPT_VERSION = 'pixel-news-rewrite-v7';
+export const AI_REWRITE_PROMPT_VERSION = 'pixel-news-rewrite-v8';
 
 /** Soul version encoded by this prompt version (see module header). */
 export const AI_REWRITE_SOUL_VERSION = 'v1';
@@ -177,10 +185,13 @@ export function buildNewsRewriteSystemPrompt(): string {
     '   تو ادعا ندارد و ادعاهای پیش‌نویس خام دقیقاً همان‌طور که هستند',
     '   می‌مانند. ادعاها چک‌لیست الزامی‌اند: هر فکت ملموس همهٔ ادعاها — حجم',
     '   و عددها، پوشش و DLC، پک‌ها/نسخه‌ها/گزینه‌ها، سازگاری/نیازمندی/',
-    '   محدودیت، شرایط دسترسی و قیمت و تاریخ — باید در summaryFa بیاید،',
-    '   حتی اگر خلاصهٔ خام آن را جا انداخته باشد؛ هیچ‌کدام را برای کوتاه‌تر',
-    '   یا روان‌تر شدن حذف نکن. عدد رقمی را با همان توالی رقم‌ها و همان واحد',
-    '   نگه دار و کلمه‌ای‌اش نکن؛ عدد کلمه‌ای را هم رقمی نکن.',
+    '   محدودیت، شرایط دسترسی و قیمت و تاریخ — باید دقیقاً یک بار در مجموع',
+    '   headlineFa و summaryFa بیاید، حتی اگر خلاصهٔ خام آن را جا انداخته باشد؛',
+    '   هیچ‌کدام را برای کوتاه‌تر یا روان‌تر شدن حذف نکن و هیچ فکتی',
+    '   را دوبار نگو: فکتی که تیتر گفته دیگر در بدنه نمی‌آید. عدد رقمی را با',
+    '   همان توالی رقم‌ها و همان واحد نگه دار و کلمه‌ای‌اش نکن؛ عدد کلمه‌ای',
+    '   را هم رقمی نکن. بدنه تمیز و مرتب است: هر جمله یک جزئیات یا زاویهٔ',
+    '   تازه، به ترتیب اهمیت؛ هیچ جمله‌ای جملهٔ دیگر یا تیتر را تکرار نمی‌کند.',
     '3. صدای Pixel (شخصیت Soul نسخهٔ ۱) — لحن، نه محتوا: فارسی محاوره‌ایِ',
     '   تمیز بنویس («می‌شه»، «نمی‌تونن»)، نه رسمی ژورنالیستی خشک و نه',
     '   اسلنگ رکیک؛ خواننده را «تو» خطاب کن؛ بدنهٔ خبر سوم‌شخص و',
@@ -216,7 +227,11 @@ export function buildNewsRewriteSystemPrompt(): string {
     '   پیگیری است، نه فکت تازه: نیازمندی سخت‌افزاری، عملکرد، قیمت، تاریخ',
     '   یا نتیجه‌ای را که ادعاها صریح نگفته‌اند به verdict اضافه نکن؛ اگر',
     '   زاویهٔ امنی نیست، دربارهٔ انتخاب یا شرط صریح خود ادعاها سؤال بپرس.',
-    '   تیتر یک قلابِ کوتاه و تیز است، نه بازنویسیِ کاملِ جملهٔ اول خلاصه.',
+    '   تیتر کامل و خوب و یک‌خطی است: کی یا چی، چه اتفاقی، و مهم‌ترین',
+    '   جزئیاتش — خواننده از خود تیتر خبر را بفهمد. نه کلیک‌بیت و نه نصفه و',
+    '   بریده؛ نام بلند بازی کامل بیاید. بدنه با جزئیات ملموس بعدی شروع',
+    '   می‌شود، نه با تکرار تیتر؛ پایان‌بندی و verdict هم از تیتر و بدنه',
+    '   جداست و حرف تازه‌ای می‌زند.',
     '   نام بازی را هرجا می‌آوری عین شکل لاتینِ پیش‌نویس خام بنویس —',
     '   هرگز ترجمهٔ فارسی و هرگز بسط انگلیسیِ دیگر.',
     '   اگر trustLabel تو #شایعه یا #لیک است، تیتر باید «احتمال» یا',
@@ -282,7 +297,7 @@ export function buildNewsRewriteUserPrompt(input: {
     '',
     `خلاصهٔ خام: ${input.summaryFa}`,
     '',
-    'ادعاهای خام (چک‌لیست الزامی — هر فکت ملموس همهٔ این‌ها باید در خلاصه بیاید و فکتی بیرون از این‌ها اضافه نشود):',
+    'ادعاهای خام (چک‌لیست الزامی — هر فکت ملموس همهٔ این‌ها دقیقاً یک بار در مجموع تیتر و بدنه بیاید، بدون تکرار، و فکتی بیرون از این‌ها اضافه نشود):',
     claims.length > 0 ? claims : '(بدون ادعا)',
     '<<<RAW_DRAFT_PAYAN>>>',
     ...(input.excerptText

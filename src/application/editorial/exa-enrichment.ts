@@ -62,6 +62,7 @@ import { createSafeFetch, type SafeFetchExecutor } from '../../shared/http/safe-
 import type { ExaClient } from '../../adapters/ai/exa-client';
 import {
   EDITORIAL_EVIDENCE_MIN_CHARS,
+  EDITORIAL_EVIDENCE_RICH_CHARS,
   EDITORIAL_EXCERPT_MAX_CHARS,
   hasSufficientEvidence,
 } from '../../domain/editorial/mapper';
@@ -82,7 +83,7 @@ export const EXA_ENRICHMENT_THIN_CHARS = EDITORIAL_EVIDENCE_MIN_CHARS;
 /** Phase 78: at/above this the evidence is rich — no second look. The
  * uncertain band is [800, 2000): enough to draft, often missing the
  * payoff a full article carries (excerpt cap is 4,000). */
-export const EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS = 2000;
+export const EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS = EDITORIAL_EVIDENCE_RICH_CHARS;
 
 /** Phase 78: an uncertain excerpt is replaced only by text at least
  * this much longer — a marginal re-extraction can lose RSS detail for
@@ -229,9 +230,11 @@ export function createExaEnrichmentService(deps: ExaEnrichmentDeps): ExaEnrichme
         text: direct.text,
         record: { source: 'direct_fetch', fetchedAtMs, chars: direct.text.length, originalChars },
       };
-      // Settled: a thin item rescued, or rich text. An uncertain-band
-      // result still under the rich line gets the Exa second look below.
-      if (thin || direct.text.trim().length >= EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS) return fallback;
+      // Settled only by rich text. Phase 87: a thin original whose
+      // direct fetch landed in [800, 2000) gets the same Exa second
+      // look as an uncertain original (it used to return at once);
+      // the direct text stays the fallback, the longer text wins.
+      if (direct.text.trim().length >= EXA_ENRICHMENT_UNCERTAIN_MAX_CHARS) return fallback;
     } else {
       reason(
         direct.text === null

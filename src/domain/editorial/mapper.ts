@@ -64,6 +64,11 @@ export const EDITORIAL_EXCERPT_MAX_CHARS = 4000;
  * no AI call is made and no stored draft auto-publishes. */
 export const EDITORIAL_EVIDENCE_MIN_CHARS = 800;
 
+/** Phase 78/87: at/above this the evidence is RICH — no enrichment
+ * second look, and under three meaningful claims is an extraction
+ * failure, never short news. One shared line. */
+export const EDITORIAL_EVIDENCE_RICH_CHARS = 2000;
+
 export function hasSufficientEvidence(text: string | undefined): boolean {
   return (text?.trim().length ?? 0) >= EDITORIAL_EVIDENCE_MIN_CHARS;
 }
@@ -522,7 +527,7 @@ export interface EditorialDraftRewriteBlock {
   readonly status: 'rewritten' | 'failed' | 'pending';
   /** Provider that authored the final text ('gemini' — never Workers AI). */
   readonly model: string;
-  /** Rewrite prompt version (pixel-news-rewrite-v7, Phase 77). */
+  /** Rewrite prompt version (pixel-news-rewrite-v8, Phase 87). */
   readonly promptVersion: string;
   /** Soul version the rewrite prompt encodes (v1). */
   readonly soulVersion: string;

@@ -213,7 +213,7 @@ describe('Phase 76 enrichment order and reasons', () => {
     };
   }
   const url = 'https://example.com/news/awards';
-  it('direct first: host/www only, 2 MiB cap, zero Exa calls', async () => {
+  it('direct first: host/www only, 2 MiB cap, failed Phase 87 Exa look keeps direct', async () => {
     let exaCalls = 0;
     let seen: { allowedHosts: readonly string[]; byteCap: number } | undefined;
     const service = createExaEnrichmentService({
@@ -237,7 +237,7 @@ describe('Phase 76 enrichment order and reasons', () => {
     });
     const outcome = await service.enrichThinExcerpt({ canonicalUrl: url, excerptText: 'thin' });
     expect(outcome?.record.source).toBe('direct_fetch');
-    expect(exaCalls).toBe(0);
+    expect(exaCalls).toBe(1);
     expect(seen?.allowedHosts).toEqual(['example.com', 'www.example.com']);
     expect(seen?.byteCap).toBe(2 * 1024 * 1024);
     expect(EXA_DIRECT_FETCH_BYTE_CAP).toBe(2 * 1024 * 1024);

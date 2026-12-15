@@ -56,6 +56,8 @@ export type RewriteGuardRefusalCode =
   | 'number_not_in_raw'
   | 'claim_number_dropped'
   | 'verdict_repeats_summary'
+  | 'body_repeats_title'
+  | 'summary_sentence_repeated'
   | 'rewrite_still_dry'
   | 'spelling_denied';
 
@@ -330,12 +332,17 @@ function rewriteContentStems(text: string): readonly string[] {
 export function checkRewriteVerdictRepetition(input: {
   readonly summaryFa: string;
   readonly verdictFa: string;
+  /** Phase 87: the title is part of the post — a verdict restating
+   * only the title is still a restatement. */
+  readonly headlineFa?: string;
 }): { readonly ok: true } | { readonly ok: false; readonly code: RewriteGuardRefusalCode } {
   const verdictStems = rewriteContentStems(input.verdictFa);
   if (verdictStems.length < REWRITE_VERDICT_MIN_CONTENT_WORDS) {
     return { ok: true };
   }
-  const summaryStems = new Set(rewriteContentStems(input.summaryFa));
+  const summaryStems = new Set(
+    rewriteContentStems(`${input.headlineFa ?? ''}\n${input.summaryFa}`),
+  );
   const repeated = verdictStems.filter((stem) => summaryStems.has(stem)).length;
   if (repeated / verdictStems.length >= REWRITE_VERDICT_REPETITION_THRESHOLD) {
     return { ok: false, code: 'verdict_repeats_summary' };
@@ -385,4 +392,76 @@ export function checkRewriteAddsSoul(input: {
     return { ok: false, code: 'rewrite_still_dry' };
   }
   return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Whole-post repetition guard (rewrite v8, Phase 87, live msg 111)
+// ---------------------------------------------------------------------------
+
+/** Sentences, same split as the auto gate's counter (a `3.79` decimal
+ * never splits); newlines also end a beat. */
+function rewriteSentences(text: string): readonly string[] {
+  return text
+    .split(/\n+/)
+    .flatMap((line) => line.split(/[.!؟?]+(?=\s|$)/u))
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
+/** Fraction of `stems` already present in `basis`. */
+function stemOverlap(stems: readonly string[], basis: ReadonlySet<string>): number {
+  return stems.length === 0 ? 0 : stems.filter((stem) => basis.has(stem)).length / stems.length;
+}
+
+/**
+ * Refuse a post that says the same thing twice (Phase 87; the verdict
+ * guard alone never bound — 13 of the last 15 posts were short and the
+ * title/first-sentence overlap sat at a 0.64 median). Same stems and
+ * stopwords as every guard above, near-duplicate bars only:
+ *
+ * - `body_repeats_title`: at least 70% of the FIRST sentence's content
+ *   stems are already in the title (msg 111's body opened by restating
+ *   its 16-word title). Directional on purpose — a long game name plus
+ *   substantial new detail keeps most of the sentence new and passes.
+ * - `summary_sentence_repeated`: a later sentence whose stems are at
+ *   least 80% inside an earlier sentence (either direction).
+ * - `verdict_repeats_summary`: the existing 0.7 verdict bar, now over
+ *   title + body.
+ *
+ * Short fragments (under four content stems) never trip a bar. Pure.
+ */
+export function checkRewriteRepetition(input: {
+  readonly headlineFa: string;
+  readonly summaryFa: string;
+  readonly verdictFa: string;
+}): { readonly ok: true } | { readonly ok: false; readonly code: RewriteGuardRefusalCode } {
+  const sentences = rewriteSentences(input.summaryFa).map((sentence) =>
+    rewriteContentStems(sentence),
+  );
+  const first = sentences[0] ?? [];
+  if (
+    first.length >= REWRITE_VERDICT_MIN_CONTENT_WORDS &&
+    stemOverlap(first, new Set(rewriteContentStems(input.headlineFa))) >=
+      REWRITE_VERDICT_REPETITION_THRESHOLD
+  ) {
+    return { ok: false, code: 'body_repeats_title' };
+  }
+  for (let i = 0; i < sentences.length; i += 1) {
+    for (let j = i + 1; j < sentences.length; j += 1) {
+      const a = sentences[i]!;
+      const b = sentences[j]!;
+      if (
+        a.length < REWRITE_VERDICT_MIN_CONTENT_WORDS ||
+        b.length < REWRITE_VERDICT_MIN_CONTENT_WORDS
+      )
+        continue;
+      if (
+        stemOverlap(b, new Set(a)) >= REWRITE_DRYNESS_THRESHOLD ||
+        stemOverlap(a, new Set(b)) >= REWRITE_DRYNESS_THRESHOLD
+      ) {
+        return { ok: false, code: 'summary_sentence_repeated' };
+      }
+    }
+  }
+  return checkRewriteVerdictRepetition(input);
 }

@@ -127,7 +127,7 @@ describe('exa enrichment — thin-only + cache', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('direct fetch runs FIRST and is not cached; Exa is never called', async () => {
+  it('direct fetch runs FIRST and is not cached; a failed Phase 87 Exa look keeps it', async () => {
     const { store, puts } = memoryCache();
     const directHtml =
       '<html><head><style>.x{}</style></head><body><h1>Guide</h1><p>' +
@@ -150,7 +150,7 @@ describe('exa enrichment — thin-only + cache', () => {
     expect(outcome?.text).toContain('Direct article body');
     expect(outcome?.text).not.toContain('evil()');
     expect(outcome?.text).not.toContain('<p>');
-    expect(calls).toHaveLength(0);
+    expect(calls).toHaveLength(1); // Phase 87 second look; Exa down, direct fallback
     expect(puts).toHaveLength(0);
   });
 

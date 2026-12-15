@@ -2389,3 +2389,14 @@ design; see the Phase 1B section above.)_
       hashtag wall/spam, via/source, forward header, discount lines,
       source dropped whole), piracy/download refusal. 👾 footer, no
       migration/cron. Live phone proof pending.
+
+## Phase 87 — repetition + title quality (ADR-0118, app 1.83.0)
+
+- [x] Msg 111: rewrite v8 (complete one-line title, claims checklist
+      across title+body each fact once, body starts at the next
+      detail); lexical near-duplicate guard (title/first sentence,
+      duplicate sentences, verdict over title+body) on the Gemini
+      ladder and for stored rewrites; self-declared insufficient
+      evidence and rich under-extraction repair on 8B then 70B, never
+      eligible_short, thin briefs unchanged; thin-direct [800,2000)
+      Exa second look. No migration/cron. Natural proof pending.

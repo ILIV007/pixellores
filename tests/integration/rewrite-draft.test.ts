@@ -442,7 +442,7 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     const rewrite = document['rewrite'] as Record<string, unknown>;
     expect(rewrite['status']).toBe('rewritten');
     expect(rewrite['model']).toBe('gemini-3.5-flash-lite');
-    expect(rewrite['promptVersion']).toBe('pixel-news-rewrite-v7');
+    expect(rewrite['promptVersion']).toBe('pixel-news-rewrite-v8');
     expect(rewrite['soulVersion']).toBe('v1');
     expect(rewrite['attempts']).toBe(1);
     // Claims are untouched: the rewrite re-voices, it never re-extracts.
@@ -461,7 +461,7 @@ describe('rewrite_draft over real D1 (ADR-0070 §4/§5)', () => {
     });
     expect(run?.status).toBe('succeeded');
     expect(run?.model).toBe('gemini-3.5-flash-lite');
-    expect(run?.prompt_version).toBe('pixel-news-rewrite-v7');
+    expect(run?.prompt_version).toBe('pixel-news-rewrite-v8');
     expect(run?.error_code).toBeNull();
   });
 

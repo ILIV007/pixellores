@@ -3363,7 +3363,10 @@ export function createPublicationScheduler(deps: {
     );
     const code =
       verdict.kind === 'refused' &&
-      (verdict.reason === 'thin_evidence' || verdict.reason === 'off_topic_source')
+      (verdict.reason === 'thin_evidence' ||
+        verdict.reason === 'off_topic_source' ||
+        verdict.reason === 'insufficient_evidence_declared' ||
+        verdict.reason === 'repetitive_rewrite')
         ? verdict.reason
         : verdict.kind === 'requires_review' && verdict.reason === 'off_topic_discount'
           ? verdict.reason
