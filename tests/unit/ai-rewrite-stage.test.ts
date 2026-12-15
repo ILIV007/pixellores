@@ -939,12 +939,12 @@ function createFakeExecutor(nowMs: number): FakeExecutorState & DbExecutor {
 }
 
 type FakeGeminiPort = {
-  readonly calls: { modelId: string; maxOutputTokens: number }[];
+  readonly calls: { modelId: string; maxOutputTokens: number; user: string }[];
   setOutcomes(next: readonly AiCallOutcome[]): void;
 } & AiProviderPort;
 
 function createFakeGeminiPort(outcomes: readonly AiCallOutcome[] = []): FakeGeminiPort {
-  const calls: { modelId: string; maxOutputTokens: number }[] = [];
+  const calls: { modelId: string; maxOutputTokens: number; user: string }[] = [];
   const queue = [...outcomes];
   return {
     provider: 'gemini',
@@ -954,7 +954,11 @@ function createFakeGeminiPort(outcomes: readonly AiCallOutcome[] = []): FakeGemi
       queue.push(...next);
     },
     async complete(input) {
-      calls.push({ modelId: input.modelId, maxOutputTokens: input.maxOutputTokens });
+      calls.push({
+        modelId: input.modelId,
+        maxOutputTokens: input.maxOutputTokens,
+        user: input.messages[1]?.content ?? '',
+      });
       const next = queue.shift();
       if (next === undefined) {
         throw new Error('fake port exhausted its scripted outcomes');
@@ -1157,8 +1161,12 @@ describe('rewrite service (ADR-0070 §3)', () => {
       expect(outcome.attempts[0]?.modelId).toBe('gemini-3.5-flash-lite');
       expect(outcome.attempts[1]?.outcome).toBe('succeeded');
       expect(outcome.attempts[1]?.modelId).toBe('gemini-3.1-flash-lite');
+      // Phase 91: the code is recorded and the next model is told.
+      expect(outcome.attempts[0]?.guardCode).toBe('number_not_in_raw');
     }
     expect(port.calls).toHaveLength(2);
+    expect(port.calls[0]?.user).not.toContain('number_not_in_raw');
+    expect(port.calls[1]?.user).toContain('number_not_in_raw');
   });
 
   it('Phase 65 order 1: a verdict that repeats the summary is an invalid_output attempt and the ladder continues', async () => {
