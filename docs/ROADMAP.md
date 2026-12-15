@@ -2400,3 +2400,11 @@ design; see the Phase 1B section above.)_
       evidence and rich under-extraction repair on 8B then 70B, never
       eligible_short, thin briefs unchanged; thin-direct [800,2000)
       Exa second look. No migration/cron. Natural proof pending.
+
+## Phase 88 — spoiler isolation + names (ADR-0119, app 1.84.0)
+
+- [x] Msg 115: excerpt "ending" no longer blurs a cancellation post;
+      rewrite v9 isolates a real plot spoiler as one verbatim beat
+      (guard + gate hold unsafe cases), renderer hides only it;
+      source-faithful proper names, Latin when unsure, Negan repair.
+      No migration/cron; 115 untouched. Natural proof pending.

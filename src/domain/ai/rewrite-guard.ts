@@ -58,6 +58,7 @@ export type RewriteGuardRefusalCode =
   | 'verdict_repeats_summary'
   | 'body_repeats_title'
   | 'summary_sentence_repeated'
+  | 'spoiler_not_isolated'
   | 'rewrite_still_dry'
   | 'spelling_denied';
 
@@ -464,4 +465,28 @@ export function checkRewriteRepetition(input: {
     }
   }
   return checkRewriteVerdictRepetition(input);
+}
+
+// ---------------------------------------------------------------------------
+// Known proper-name spelling repair (Phase 88, live msg 115)
+// ---------------------------------------------------------------------------
+
+/**
+ * Observed invented transliterations, repaired ONLY when the source
+ * excerpt carries the Latin name — msg 115 wrote Negan as «نگن»; the
+ * established Persian is «نیگان». A small observed map, not a
+ * transliterator: rewrite v9 orders Latin whenever the established
+ * Persian form is not certain, and this catches the known slip
+ * deterministically instead of losing the attempt.
+ */
+const KNOWN_NAME_SPELLINGS: readonly (readonly [RegExp, RegExp, string])[] = [
+  [/\bNegan\b/, /(?<![\u0600-\u06FF])نگن(?![\u0600-\u06FF])/g, 'نیگان'],
+];
+
+export function repairKnownNameSpellings(text: string, excerptText: string): string {
+  let out = text;
+  for (const [latin, wrong, right] of KNOWN_NAME_SPELLINGS) {
+    if (latin.test(excerptText)) out = out.replace(wrong, right);
+  }
+  return out;
 }

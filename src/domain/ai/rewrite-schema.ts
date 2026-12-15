@@ -31,6 +31,9 @@ export const aiRewriteOutputSchema = z
     // Phase 82 (v7): prompt requires it; optional so a model that omits
     // it is judged by the other guards, not lost to schema alone.
     claimsContradicted: z.boolean().optional(),
+    // Phase 88: the ONE summary sentence/beat that is a real plot
+    // spoiler, copied verbatim; absent when the post has none.
+    spoilerSentence: z.string().min(1).max(500).optional(),
   })
   .strict();
 

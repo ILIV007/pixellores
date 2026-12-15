@@ -137,6 +137,7 @@ import { isVerbatimCredibleQuote } from '../editorial/quote-credibility';
 import { classifyGamePageUrl } from '../game-links/game-page-links';
 import { isCrackReportUrl } from '../publishing/topic-filter';
 import { isYouTubeTrailerLink } from '../media/image-url';
+import { isIsolatedSpoiler } from '../editorial/spoiler';
 
 /** Fixed Persian labels — stable authored constants, never user content. */
 export const EDITORIAL_POST_LABELS = {
@@ -583,6 +584,7 @@ interface ParsedEditorialDocument {
   readonly reportUrl: string | undefined;
   readonly trailerLinkUrl: string | undefined;
   readonly excerpt: string;
+  readonly spoilerSentence: string | undefined;
 }
 
 type ParseResult =
@@ -696,6 +698,8 @@ function parseEditorialDocument(documentJson: string): ParseResult {
         ? parsed['trailerLinkUrl']
         : undefined,
       excerpt: excerptText,
+      spoilerSentence:
+        typeof parsed['spoilerSentence'] === 'string' ? parsed['spoilerSentence'] : undefined,
     },
   };
 }
@@ -714,24 +718,12 @@ function normalizeGameName(text: string, gameName: string | undefined): string {
   }
   return out;
 }
-const SPOILER =
-  /\b(spoiler|ending|final boss|plot twist|story leak|leaked story)\b|اسپویل|پایان داستان|لو رفتن داستان/i;
-
-function isSpoiler(document: ParsedEditorialDocument): boolean {
-  return SPOILER.test(`${document.headline}\n${document.summary}\n${document.excerpt}`);
-}
-
-/**
- * Phase 80 (#11) — a spoiler post's PROSE (body, verdict, postscript)
- * rides a real Telegram `spoiler` entity, not just the title label.
- * Channel posts are classic text+entities / caption+caption_entities
- * (sendMessage/sendPhoto), never sendRichMessage blocks, so the
- * entity works on every transport path. Title, quote, figures, report
- * link and footer stay visible (the label warns; blockquote/code
- * nesting with spoiler is not risked).
- */
-function spoilerEntity(text: string): RichTextEntity[] {
-  return text.length > 0 ? [{ type: 'spoiler', offset: 0, length: text.length }] : [];
+/** Phase 88 (msg 115): only a rewrite-isolated verbatim beat is a
+ * spoiler. The excerpt never triggers it (another show's "proper
+ * ending" blurred a cancellation post whole), and no isolation means
+ * no blur — the auto gate holds a marked-but-unisolated post. */
+function hasIsolatedSpoiler(document: ParsedEditorialDocument): boolean {
+  return isIsolatedSpoiler(document.summary, document.spoilerSentence);
 }
 
 function buildTitleBlock(document: ParsedEditorialDocument): RenderBlock {
@@ -740,7 +732,7 @@ function buildTitleBlock(document: ParsedEditorialDocument): RenderBlock {
   // in parseEditorialDocument but never rendered.
   const raw = normalizeGameName(document.headline, document.gameName);
   const headline = isolateLatinSpan(foldDigitsToLatin(raw));
-  const spoiler = isSpoiler(document) ? '⚠️ اسپویلر | ' : '';
+  const spoiler = hasIsolatedSpoiler(document) ? '⚠️ اسپویلر | ' : '';
   // Phase 85: the internal category still drives scheduling, but a
   // generic marker is visual noise (14 of 20 live posts were 🔵).
   // Print only a real signal: guarded decisive + official/confirmed,
@@ -777,10 +769,28 @@ function buildBodyBlock(summary: string, document: ParsedEditorialDocument): Ren
           },
         ]
       : [];
+  // Phase 88: hide ONLY the isolated beat (transformed exactly like
+  // the body so bidi/digits line up); a store link overlapping it is
+  // dropped rather than risking entity nesting. Title, the rest of
+  // the body, verdict, postscript and footer stay visible.
+  const beat = hasIsolatedSpoiler(document)
+    ? isolateLatinSpan(
+        foldDigitsToLatin(normalizeGameName(document.spoilerSentence!.trim(), document.gameName)),
+      )
+    : '';
+  const spoilerAt = beat.length > 0 ? text.indexOf(beat) : -1;
   return {
     role: 'body',
     text,
-    entities: isSpoiler(document) ? [...entities, ...spoilerEntity(text)] : entities,
+    entities:
+      spoilerAt >= 0
+        ? [
+            ...entities.filter(
+              (e) => e.offset + e.length <= spoilerAt || e.offset >= spoilerAt + beat.length,
+            ),
+            { type: 'spoiler' as const, offset: spoilerAt, length: beat.length },
+          ]
+        : entities,
   };
 }
 
@@ -840,14 +850,14 @@ function buildFiguresBlock(figures: readonly RenderFigure[]): RenderBlock {
   return { role: 'figures', text, entities };
 }
 
-function buildVerdictBlock(verdict: string, spoiler: boolean): RenderBlock {
+function buildVerdictBlock(verdict: string): RenderBlock {
   const text = isolateLatinSpan(foldDigitsToLatin(verdict));
-  return { role: 'verdict', text, entities: spoiler ? spoilerEntity(text) : [] };
+  return { role: 'verdict', text, entities: [] };
 }
 
-function buildPostscriptBlock(postscript: string, spoiler: boolean): RenderBlock {
+function buildPostscriptBlock(postscript: string): RenderBlock {
   const text = isolateLatinSpan(foldDigitsToLatin(postscript));
-  return { role: 'postscript', text, entities: spoiler ? spoilerEntity(text) : [] };
+  return { role: 'postscript', text, entities: [] };
 }
 
 function buildFooterBlock(): RenderBlock {
@@ -905,7 +915,7 @@ function buildBlocks(document: ParsedEditorialDocument): RenderBlock[] {
     blocks.push(buildFiguresBlock(figures));
   }
   if (document.verdict !== undefined) {
-    blocks.push(buildVerdictBlock(document.verdict, isSpoiler(document)));
+    blocks.push(buildVerdictBlock(document.verdict));
   }
   if (document.reportUrl !== undefined) {
     // Phase 72: the ONE source link the owner ordered (crack full report);
@@ -932,7 +942,7 @@ function buildBlocks(document: ParsedEditorialDocument): RenderBlock[] {
     });
   }
   if (postscript !== undefined) {
-    blocks.push(buildPostscriptBlock(postscript, isSpoiler(document)));
+    blocks.push(buildPostscriptBlock(postscript));
   }
   blocks.push(buildFooterBlock());
   return blocks;

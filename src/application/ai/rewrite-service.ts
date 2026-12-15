@@ -114,8 +114,10 @@ import {
   checkRewritePreservesNumbers,
   checkRewriteSpelling,
   checkRewriteRepetition,
+  repairKnownNameSpellings,
   resolveCategoryEmoji,
 } from '../../domain/ai/rewrite-guard';
+import { hasSpoilerMarker, isIsolatedSpoiler } from '../../domain/editorial/spoiler';
 import { GAMING_CATEGORIES, type GamingCategory } from '../../domain/inbound/classifier';
 import type {
   AiAttemptRecord,
@@ -771,7 +773,23 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
           ok: true as const,
           value: {
             ...parsed.rewrite,
-            summaryFa: stripTrailingPostscript(parsed.rewrite.summaryFa, closerShape),
+            // Phase 88: known invented name spellings repaired against
+            // the source excerpt (msg 115 «نگن» -> «نیگان»), the spoiler
+            // sentence repaired identically so it stays verbatim.
+            headlineFa: repairKnownNameSpellings(parsed.rewrite.headlineFa, excerptText),
+            summaryFa: repairKnownNameSpellings(
+              stripTrailingPostscript(parsed.rewrite.summaryFa, closerShape),
+              excerptText,
+            ),
+            verdict: repairKnownNameSpellings(parsed.rewrite.verdict, excerptText),
+            ...(parsed.rewrite.spoilerSentence === undefined
+              ? {}
+              : {
+                  spoilerSentence: repairKnownNameSpellings(
+                    parsed.rewrite.spoilerSentence,
+                    excerptText,
+                  ),
+                }),
             categoryEmoji: resolveCategoryEmoji(
               parsed.rewrite.categoryEmoji,
               `${headlineFa} ${summaryFa} ${claimTexts.join(' ')}`,
@@ -817,6 +835,18 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
         });
         if (!repetition.ok) {
           return repetition;
+        }
+        // Phase 88: a declared spoiler must be one isolated verbatim
+        // beat, and a post whose own words mark a plot spoiler must
+        // isolate it — otherwise this attempt is refused for the next
+        // model, never blurred whole.
+        if (
+          (parsed.spoilerSentence !== undefined &&
+            !isIsolatedSpoiler(parsed.summaryFa, parsed.spoilerSentence)) ||
+          (hasSpoilerMarker(`${parsed.headlineFa}\n${parsed.summaryFa}`) &&
+            !isIsolatedSpoiler(parsed.summaryFa, parsed.spoilerSentence))
+        ) {
+          return { ok: false as const, code: 'spoiler_not_isolated' };
         }
         return checkRewriteAddsSoul({
           rawSummaryFa: summaryFa,

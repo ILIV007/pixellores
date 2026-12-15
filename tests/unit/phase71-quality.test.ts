@@ -89,7 +89,8 @@ describe('Phase 71 Soul/grounding quality', () => {
     const r = renderEditorialPostText(doc());
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.text).toContain('⚠️ اسپویلر');
+    // Phase 88: an excerpt spoiler word alone never labels or blurs.
+    expect(r.text).not.toContain('⚠️ اسپویلر');
     expect(r.text).not.toContain('GTA 6');
     expect(r.text).not.toContain('جی‌تی‌ای');
     expect(r.text).not.toContain('برترین بازی:');

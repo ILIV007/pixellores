@@ -12,6 +12,7 @@ import {
   declaresInsufficientEvidence,
 } from '../editorial/draft-substance';
 import { checkRewriteRepetition } from '../ai/rewrite-guard';
+import { hasSpoilerMarker, isIsolatedSpoiler } from '../editorial/spoiler';
 
 /**
  * THE AUTO-PUBLISH CANDIDATE GATE (`ag2`) — plan slice 3's measurable,
@@ -153,6 +154,7 @@ export type AutoGateRefusalReason =
   | 'thin_evidence'
   | 'insufficient_evidence_declared'
   | 'repetitive_rewrite'
+  | 'spoiler_not_isolated'
   | 'off_topic_source'
   | 'document_unreadable'
   | 'composition_not_sendable'
@@ -554,6 +556,24 @@ export function evaluateAutoPublishGate(
     if (!repetition.ok) {
       return { kind: 'refused', reason: 'repetitive_rewrite', detail: repetition.code };
     }
+  }
+
+  // Phase 88: a rewritten post whose own words mark a plot spoiler
+  // but carries no isolated beat is held, never blurred whole and
+  // never sent visible. Unrewritten drafts are judged after rewrite.
+  if (
+    typeof rewriteBlock === 'object' &&
+    rewriteBlock !== null &&
+    (rewriteBlock as Record<string, unknown>)['status'] === 'rewritten' &&
+    hasSpoilerMarker(`${textField('headlineFa')}\n${textField('summaryFa')}`) &&
+    !isIsolatedSpoiler(
+      textField('summaryFa'),
+      typeof document['spoilerSentence'] === 'string'
+        ? (document['spoilerSentence'] as string)
+        : undefined,
+    )
+  ) {
+    return { kind: 'refused', reason: 'spoiler_not_isolated', detail: 'spoiler_not_isolated' };
   }
 
   // 7. THE SUBSTANCE COUNT (ADR-0079 §3.7a): fewer than
