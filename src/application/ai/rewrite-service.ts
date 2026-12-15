@@ -70,6 +70,7 @@ import type { Logger } from '../../observability/logger';
 import type { DbExecutor } from '../../adapters/db/db-executor';
 import {
   authorizeAiRequestAttempt,
+  readAiBudget,
   recordAiUsage,
   refundAiRequestAttempt,
 } from '../../adapters/db/ai-budget-store';
@@ -83,6 +84,7 @@ import {
   classifyAiBudgetDenial,
   effectiveAutonomousCap,
   noteBudgetPressureWarning,
+  pacedBudgetCeiling,
 } from './ai-budget-pressure';
 import {
   AI_BOUNDS,
@@ -281,6 +283,8 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
     readonly systemPrompt: string;
     readonly userPrompt: string;
     readonly maxOutputTokens: number;
+    /** Phase 93: autonomous news rewrites pace; inbound/manual never. */
+    readonly paced?: boolean;
     readonly parse: (
       rawText: string,
     ) => { readonly ok: true; readonly value: Parsed } | { readonly ok: false };
@@ -449,7 +453,14 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
         const authorizationWait = await awaitWithDeadline(
           authorizeAiRequestAttempt(deps.executor, {
             provider: 'gemini',
-            cap: effectiveAutonomousCap(AI_DAILY_REQUEST_ATTEMPT_CAPS.gemini),
+            cap:
+              options.paced === true
+                ? pacedBudgetCeiling(
+                    effectiveAutonomousCap(AI_DAILY_REQUEST_ATTEMPT_CAPS.gemini),
+                    authWaitStartedAtMs,
+                    'tehran',
+                  )
+                : effectiveAutonomousCap(AI_DAILY_REQUEST_ATTEMPT_CAPS.gemini),
             nowMs: authWaitStartedAtMs,
           }),
           deadlineAtMs,
@@ -479,8 +490,21 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
             hardCap: AI_DAILY_REQUEST_ATTEMPT_CAPS.gemini,
             nowMs: deps.clock.now(),
           });
+          // Phase 93: under the effective cap the denial was the paced
+          // ceiling alone — retry this window, do not park to tomorrow.
+          const charged =
+            options.paced === true
+              ? await readAiBudget(deps.executor, {
+                  provider: 'gemini',
+                  nowMs: deps.clock.now(),
+                }).catch(() => AI_DAILY_REQUEST_ATTEMPT_CAPS.gemini)
+              : AI_DAILY_REQUEST_ATTEMPT_CAPS.gemini;
           const reason: AiDeferredReason =
-            denialKind === 'hard' ? 'budget_denied' : 'budget_pressure';
+            charged < effectiveAutonomousCap(AI_DAILY_REQUEST_ATTEMPT_CAPS.gemini)
+              ? 'budget_paced'
+              : denialKind === 'hard'
+                ? 'budget_denied'
+                : 'budget_pressure';
           deps.logger.info(`${logPrefix}.result`, {
             kind: 'deferred',
             reason,
@@ -783,6 +807,8 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
       systemPrompt,
       userPrompt,
       maxOutputTokens: AI_REWRITE_MAX_OUTPUT_TOKENS,
+      // A supplied closer shape is the owner's manual regeneration.
+      paced: parsedRequest.data.closerShape === undefined,
       parse: (rawText) => {
         const parsed = parseAiRewriteOutputJson(rawText);
         if (!parsed.ok) {

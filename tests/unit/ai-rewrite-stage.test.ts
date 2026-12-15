@@ -1299,6 +1299,7 @@ describe('rewrite service (ADR-0070 §3)', () => {
   it('quota_denied stops the ladder and charges nothing further', async () => {
     const executor = createFakeExecutor(NOW);
     executor.denyAll = true;
+    executor.chargedAttempts = 40; // Phase 93: spent day, not a paced hour
     const { service, port } = baseRewriteService({ executor });
     const outcome = await service.rewriteNewsDraft(REWRITE_REQUEST);
     expect(outcome.kind).toBe('deferred');

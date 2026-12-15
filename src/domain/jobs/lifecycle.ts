@@ -66,6 +66,11 @@ export function decideRetry(
   if (kind === 'permanent') {
     return { kind: 'exhausted' };
   }
+  if (errorCode === 'job_budget_paced') {
+    // Phase 93: pacing is not failure — no provider call ran and the
+    // claim attempt is refunded, so it can never exhaust a job.
+    return { kind: 'reschedule', delayMs: Math.max(0, params.retryAfterFloorMs ?? 0) };
+  }
   if (ownedGeneration >= maxAttempts) {
     return { kind: 'exhausted' };
   }

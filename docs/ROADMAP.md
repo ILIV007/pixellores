@@ -2441,3 +2441,12 @@ design; see the Phase 1B section above.)_
       summary 1,600, Gemini JSON mode + required-numbers checklist
       (rewrite v10). Exa proven rich, no hole. Version 1.4.88 style.
       No migration/cron. Clean-day proof pending.
+
+## Phase 93 — AI budget pacing (ADR-0124, app 1.4.89)
+
+- [x] Cumulative paced ceiling (3h burst) over 07:00-02:00 Tehran for
+      Workers AI neurons (UTC bucket) and autonomous Gemini rewrites;
+      unused rolls forward, full budget 3h before close, AUTO still
+      unlimited. Paced jobs retry same window without burning attempts;
+      dispatch priority-first (rewrite 60, fresh 55, backlog 50).
+      No migration/cron/cap change. Natural proof pending.

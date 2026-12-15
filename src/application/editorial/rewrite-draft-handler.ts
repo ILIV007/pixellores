@@ -97,6 +97,7 @@ import {
 } from '../../domain/editorial/mapper';
 import { aiRunIdForRewriteAttempt } from '../../domain/editorial/identity';
 import { msUntilNextBudgetResume } from '../../shared/time/tehran-day';
+import { pacedRetryDelayMs } from '../ai/ai-budget-pressure';
 import { sha256Hex } from '../../shared/ids/idempotency-key';
 import type { Logger } from '../../observability/logger';
 
@@ -609,6 +610,19 @@ export function createEditorialRewriteDraftHandler(
     // (ADR-0083, `decideRetry`). With the generic code the midnight
     // deferral was clamped to 1h, so a denied rewrite re-ran hourly and
     // burned its 10 attempts before the reset.
+    if (outcome.reason === 'budget_paced') {
+      // Phase 93: same-window retry, no invocation spent. No real call
+      // = no ai_runs row and the claim attempt is refunded; a real call
+      // is recorded and keeps its attempt.
+      const realCall = outcome.attempts.some((a) => a.providerCalled === true);
+      if (realCall)
+        await recordRealRewriteRun(jobId, generation, observed, inputHash, rewriteFinishedAtMs);
+      return {
+        kind: 'retry',
+        reasonCode: realCall ? 'job_budget_parked' : 'job_budget_paced',
+        retryAfterMs: pacedRetryDelayMs(jobId),
+      };
+    }
     if (outcome.reason === 'budget_denied' || outcome.reason === 'budget_pressure') {
       await recordRealRewriteRun(jobId, generation, observed, inputHash, rewriteFinishedAtMs);
       logger?.info('editorial.rewrite_draft.quota_deferred', { draftId: draft.id });

@@ -708,7 +708,9 @@ export function createJobsEngine(
 
 /**
  * Merge due + stranded candidates deterministically:
- * `run_after ASC, priority DESC, id ASC`, deduplicated by id, capped.
+ * `priority DESC, run_after ASC, id ASC` (Phase 93: priority was a
+ * tie-break only, so old backlog always beat rewrites and fresh news),
+ * deduplicated by id, capped.
  */
 function mergeDispatchCandidates(
   due: readonly JobRow[],
@@ -726,11 +728,11 @@ function mergeDispatchCandidates(
   }
   return [...byId.values()]
     .sort((a, b) => {
-      if (a.run_after !== b.run_after) {
-        return a.run_after - b.run_after;
-      }
       if (a.priority !== b.priority) {
         return b.priority - a.priority;
+      }
+      if (a.run_after !== b.run_after) {
+        return a.run_after - b.run_after;
       }
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     })

@@ -96,6 +96,10 @@ export const JOB_ERROR_CODES = [
   // 1h backoff cap ONLY for this code). Persisted in jobs.last_error so
   // a parked job is diagnosable as parked, not merely retrying.
   'job_budget_parked',
+  // Phase 93 — paced deferral: the hour's AI share is spent but the
+  // day's is not. No provider call ran, so the retry refunds the claim
+  // attempt (markJobRetryWait) and never exhausts the job.
+  'job_budget_paced',
   // Phase 4 source ingestion (ADR-0038 §4) — stable, safe constants.
   'ingestion_source_missing',
   'ingestion_connector_unavailable',
