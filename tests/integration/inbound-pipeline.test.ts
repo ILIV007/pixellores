@@ -29,7 +29,7 @@ import type { InboundRichMode } from '../../src/domain/inbound/rich-decision';
  *
  * ADR-0073 §5: every mode except paused goes through the approval
  * preview — auto / safe-auto no longer publish directly. The preview
- * buttons are [Edit, Publish, Reject] (indices 0, 1, 2); Publish
+ * buttons are [Publish, Reject] (indices 0, 1, 2); Publish
  * approves and sends in one act.
  *
  * The Telegram transport is faked (no network, no real Bot API); every
@@ -278,7 +278,7 @@ function previewButtons(
   return result.buttons;
 }
 
-/** Preview buttons are [Edit, Publish, Reject] (ADR-0073 §5). */
+/** Preview buttons are [Publish, Reject] (ADR-0073 §5). */
 function buttonToken(result: AdminPostExecutionResult, index: number): string {
   const buttons = previewButtons(result);
   const button = buttons[0]?.[index];
@@ -306,7 +306,7 @@ async function approvePreview(
     telegramUserId: OWNER_ID,
     role: 'owner',
     uiLanguage: 'en',
-    token: buttonToken(preview, 1),
+    token: buttonToken(preview, 0),
   });
   expect(answered.kind).toBe('answer');
   if (answered.kind !== 'answer') {
@@ -401,11 +401,11 @@ describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
       // so the preview shows the exact form that will be published.
       expect(preview.classicText).toBeDefined();
       expect(preview.content.media).toBe('none');
-      // Three buttons: [Edit, Publish, Reject].
-      expect(preview.buttons[0]).toHaveLength(3);
+      // Phase 90: [Publish, Reject] only — Edit removed.
+      expect(preview.buttons[0]).toHaveLength(2);
     }
-    const approveToken = buttonToken(preview, 1);
-    const rejectToken = buttonToken(preview, 2);
+    const approveToken = buttonToken(preview, 0);
+    const rejectToken = buttonToken(preview, 1);
 
     const approved = await service.handleCallback({
       telegramUserId: OWNER_ID,
@@ -435,7 +435,7 @@ describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
     const preview2 = await service.processInbound(
       inboundInput({ text: 'Patch 1.4.3 is live for Elden Ring https://example.com/patch2' }),
     );
-    const rejectToken2 = buttonToken(preview2, 2);
+    const rejectToken2 = buttonToken(preview2, 1);
     const rejected = await service.handleCallback({
       telegramUserId: OWNER_ID,
       role: 'owner',
@@ -459,7 +459,7 @@ describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
     const preview = await service.processInbound(
       inboundInput({ text: 'New trailer for Elden Ring is out! https://example.com/trailer' }),
     );
-    const approveToken = buttonToken(preview, 1);
+    const approveToken = buttonToken(preview, 0);
 
     clock.advance(25 * 3_600_000);
     const answered = await service.handleCallback({
@@ -756,7 +756,7 @@ describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
       text: 'New trailer for Elden Ring is out! https://example.com/trailer',
     });
     const preview = await service.processInbound(input);
-    const approveToken = buttonToken(preview, 1);
+    const approveToken = buttonToken(preview, 0);
     const approvalId = await pendingApprovalId(input.sourceMessageId ?? 0);
 
     const offline = buildService({ transport: fake.transport, live: false }).service;
@@ -775,7 +775,7 @@ describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
     expect(approval?.state).toBe('pending');
   });
 
-  it('edit button: tapping Edit answers with instructions and the preview stays pending', async () => {
+  it('phase90: no Edit button under the preview, preview stays pending', async () => {
     const fake = createFakeTransport();
     const { service } = buildService({ transport: fake.transport });
     const input = inboundInput({
@@ -783,19 +783,10 @@ describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
     });
     const preview = await service.processInbound(input);
     expect(preview.kind).toBe('preview');
-    const editToken = buttonToken(preview, 0);
-
-    const answered = await service.handleCallback({
-      telegramUserId: OWNER_ID,
-      role: 'owner',
-      uiLanguage: 'en',
-      token: editToken,
-    });
-    expect(answered.kind).toBe('answer');
-    if (answered.kind === 'answer') {
-      expect(answered.callbackText).toContain('Edit your original message');
+    if (preview.kind === 'preview') {
+      expect(preview.buttons[0]).toHaveLength(2);
+      expect(preview.buttons[0]?.some((b) => /edit/i.test(b.text))).toBe(false);
     }
-    expect(fake.calls).toHaveLength(0);
     const approval = await getInboundApproval(
       executor,
       await pendingApprovalId(input.sourceMessageId ?? 0),
@@ -827,7 +818,7 @@ describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
     const envelope = preview.kind === 'preview' ? preview.content.text : undefined;
     expect(envelope).toBeDefined();
     expect(envelope?.entities.some((entity) => entity.type === 'bold')).toBe(true);
-    const oldApproveToken = buttonToken(preview, 1);
+    const oldApproveToken = buttonToken(preview, 0);
 
     // The owner edits the source message: the pending branch re-processes
     // WITHOUT an AI rewrite and re-shows the preview.

@@ -182,8 +182,9 @@ describe('the main dashboard (combined)', () => {
     expect(main.text).toContain('always on — edits update the channel in place');
     // Channel Edit has NO toggle button — it is a status line, not a setting.
     expect(main.buttons?.flat().some((b) => b.text.includes('Channel Edit'))).toBe(false);
-    // Phase 62: the Approval toggle lives on the Publishing (schedule) hub, not main.
-    expect(main.buttons?.flat().some((b) => b.text.includes('Approval:'))).toBe(false);
+    // Phase 90: the Approval switch is on MAIN (Schedule was unreachable
+    // from the menu; live D1 had no toggle token at all).
+    expect(main.buttons?.flat().some((b) => b.text.includes('Approval: OFF'))).toBe(true);
     const schedule = await panel.screen({
       telegramUserId: OWNER_ID,
       role: 'owner',
@@ -229,11 +230,10 @@ describe('the main dashboard (combined)', () => {
 describe('the Approval toggle (Publishing hub — design §4)', () => {
   it('flips approval ↔ auto through the audited mode store', async () => {
     const panel = buildPanel();
-    const schedule = await panel.screen({
+    const schedule = await panel.main({
       telegramUserId: OWNER_ID,
       role: 'owner',
       uiLanguage: 'en',
-      screen: 'schedule',
     });
     const on = await panel.handleCallback({
       telegramUserId: OWNER_ID,
@@ -245,7 +245,8 @@ describe('the Approval toggle (Publishing hub — design §4)', () => {
     // ✅ Saved toast (no approval-specific toast).
     expect(on.kind).toBe('reply');
     if (on.kind === 'reply') {
-      expect(on.toast).toBe(ADMIN_PANEL_STRINGS.en.callbackSaved);
+      expect(on.toast).toBe(ADMIN_PANEL_STRINGS.en.approvalOnButton);
+      expect(on.buttons?.flat().some((b) => b.text.includes('Approval: ON'))).toBe(true);
       expect(on.text).toContain('Mode: approval');
     }
     const executor = createDbExecutor(env.DB);
@@ -265,7 +266,8 @@ describe('the Approval toggle (Publishing hub — design §4)', () => {
     });
     expect(off.kind).toBe('reply');
     if (off.kind === 'reply') {
-      expect(off.toast).toBe(ADMIN_PANEL_STRINGS.en.callbackSaved);
+      expect(off.toast).toBe(ADMIN_PANEL_STRINGS.en.approvalOffButton);
+      expect(off.buttons?.flat().some((b) => b.text.includes('Approval: OFF'))).toBe(true);
       expect(off.text).toContain('Mode: auto');
     }
     expect((await readPublishingSettings(executor)).mode).toBe('auto');

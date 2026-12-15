@@ -265,9 +265,9 @@ describe('slice 4 — inbound wiring (real ingress, fake Bot API)', () => {
 
     // ADR-0073 §5: auto mode previews first — nothing reaches the channel yet.
     expect(sends.filter((send) => send.chatId === DESTINATION)).toHaveLength(0);
-    const control = sends.find((send) => send.keyboardTokens.length === 3);
+    const control = sends.find((send) => send.keyboardTokens.length === 2);
     expect(control).toBeDefined();
-    const approveToken = control?.keyboardTokens[1]?.slice(2);
+    const approveToken = control?.keyboardTokens[0]?.slice(2);
     expect(approveToken).toBeDefined();
 
     const callbackOutcome = await ingress.processUpdate(
@@ -304,10 +304,10 @@ describe('slice 4 — inbound wiring (real ingress, fake Bot API)', () => {
     );
     expect(previewOutcome).toBe('processed');
     // The preview is content + control; only the control carries buttons
-    // ([Edit, Publish, Reject] — ADR-0073 §5).
-    const control = sends.find((send) => send.keyboardTokens.length === 3);
+    // ([Publish, Reject] — Phase 90).
+    const control = sends.find((send) => send.keyboardTokens.length === 2);
     expect(control).toBeDefined();
-    const approveToken = control?.keyboardTokens[1]?.slice(2);
+    const approveToken = control?.keyboardTokens[0]?.slice(2);
     expect(approveToken).toBeDefined();
     expect(sends.filter((send) => send.chatId === DESTINATION)).toHaveLength(0);
 
@@ -332,8 +332,8 @@ describe('slice 4 — inbound wiring (real ingress, fake Bot API)', () => {
       ),
     );
     expect(previewOutcome).toBe('processed');
-    const control = sends.find((send) => send.keyboardTokens.length === 3);
-    const approveToken = control?.keyboardTokens[1]?.slice(2);
+    const control = sends.find((send) => send.keyboardTokens.length === 2);
+    const approveToken = control?.keyboardTokens[0]?.slice(2);
     expect(approveToken).toBeDefined();
 
     const callbackOutcome = await ingress.processUpdate(
@@ -356,11 +356,11 @@ describe('slice 4 — inbound wiring (real ingress, fake Bot API)', () => {
     expect(await ingress.processUpdate(update)).toBe('processed');
     expect(await ingress.processUpdate(update)).toBe('duplicate');
     // The redelivery created no second preview and published nothing.
-    expect(sends.filter((send) => send.keyboardTokens.length === 3)).toHaveLength(1);
+    expect(sends.filter((send) => send.keyboardTokens.length === 2)).toHaveLength(1);
     expect(sends.filter((send) => send.chatId === DESTINATION)).toHaveLength(0);
 
-    const control = sends.find((send) => send.keyboardTokens.length === 3);
-    const approveToken = control?.keyboardTokens[1]?.slice(2);
+    const control = sends.find((send) => send.keyboardTokens.length === 2);
+    const approveToken = control?.keyboardTokens[0]?.slice(2);
     expect(approveToken).toBeDefined();
     expect(await ingress.processUpdate(callbackUpdate(nextUpdateId(), approveToken ?? ''))).toBe(
       'processed',

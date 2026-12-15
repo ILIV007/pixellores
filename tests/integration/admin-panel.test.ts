@@ -523,9 +523,9 @@ describe('the /menu screens over the real ingress', () => {
     expect(main.text).toContain('Channel Edit: always on — edits update the channel in place');
     // ADR-0092 §6 — the main menu is DAILY OPERATIONS: Auto-post
     // toggle + Approve/Manual + Cap/Force tick + Test AI/Site +
-    // Settings/Refresh = 8 callback buttons for the owner (the Site
+    // Approval switch + Settings/Refresh = 9 callback buttons for the owner (the Site
     // Web App button carries no callback token).
-    expect(main.keyboardTokens).toHaveLength(8);
+    expect(main.keyboardTokens).toHaveLength(9);
   });
 
   it('the main screen carries rich blocks (heading + status blockquote + channel-edit line)', async () => {
@@ -649,8 +649,8 @@ describe('the /menu screens over the real ingress', () => {
     await harness.ingress.processUpdate(privateMessage(241, OWNER_ID, '/menu'));
     // ADR-0092 §6 — daily-operations hub: [Auto-post] [Approve
     // Manual] [Cap Force tick] [Test AI Site] [Settings Refresh] —
-    // Settings is the 7th callback button; Mode lives on the Settings screen.
-    const settingsToken = bot.sends[0]!.keyboardTokens[6]!;
+    // Settings is the 8th callback button (Phase 90 Approval row); Mode lives on the Settings screen.
+    const settingsToken = bot.sends[0]!.keyboardTokens[7]!;
     await harness.ingress.processUpdate(callbackUpdate(242, OWNER_ID, settingsToken.slice(2)));
     expect(bot.sends).toHaveLength(1);
     expect(bot.edits).toHaveLength(1);

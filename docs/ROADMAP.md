@@ -2417,3 +2417,11 @@ design; see the Phase 1B section above.)_
       incidental sales/zoom/price dropped. Same pre-send render
       sanitizes old queued drafts without losing the post or media.
       No migration/cron; 121 untouched. Natural proof pending.
+
+## Phase 90 — owner live-test fixes (ADR-0121, app 1.86.0)
+
+- [x] Inbound footer real blockquote (rich+classic), link lines quoted
+      and tappable, Edit button removed, Site without globe, commands
+      registered for `/` (one native menu button: Site stays), Approval
+      switch on main menu, manual picks rewritten first and answers
+      visibly. No migration/cron. Phone retest pending.

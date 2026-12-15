@@ -116,7 +116,8 @@ describe('inbound Persian format — form #4 (ADR-0073)', () => {
   it('leaves an owner’s literal ** untouched when markers is off', () => {
     const parts = formatInboundPost({ text: '**تیتر**\nمتن خبر.', media: 'none' });
     expect(parts[0]?.text).toContain('**تیتر**');
-    expect(parts[0]?.entities ?? []).toHaveLength(0);
+    // Phase 90: only the footer blockquote, no marker entities.
+    expect(parts[0]?.entities ?? []).toHaveLength(1);
   });
 
   it('keeps every entity in-range across page splits', () => {
