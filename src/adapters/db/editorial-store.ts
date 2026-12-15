@@ -462,6 +462,12 @@ export async function findLastGateOutcome(
  * linkage first (a backlog draft created late must not beat fresh
  * news), draft creation as the tiebreak / sourceless fallback.
  */
+/** Phase 90 (owner live test): a manual tap must publish NOW, not park
+ * on a budget-deferred rewrite (live: 35 ready, 1 rewritten, the
+ * freshest unrewritten approved into silence). Rewritten first, a
+ * terminally failed rewrite never; freshness decides within each. */
+const MANUAL_REWRITE_ORDER = `CASE WHEN json_extract(d.document_json, '$.rewrite.status') = 'rewritten' THEN 0 ELSE 1 END`;
+const MANUAL_NOT_FAILED = `COALESCE(json_extract(d.document_json, '$.rewrite.status'), '') != 'failed'`;
 const FRESHEST_SOURCE_MS = `(SELECT MAX(si.published_at) FROM claims c
               JOIN evidence e ON e.claim_id = c.id
               JOIN source_items si ON si.id = e.source_item_id
@@ -470,8 +476,8 @@ const FRESHEST_SOURCE_MS = `(SELECT MAX(si.published_at) FROM claims c
 export async function findFreshestReadyDraft(executor: DbExecutor): Promise<ReadyDraftRow | null> {
   const row = await executor.first<ReadyDraftRow>({
     sql: `SELECT d.id, d.story_id, d.document_json, d.created_at FROM drafts d
-           WHERE d.status = 'ready'
-           ORDER BY ${FRESHEST_SOURCE_MS} DESC, d.created_at DESC, d.id ASC
+           WHERE d.status = 'ready' AND ${MANUAL_NOT_FAILED}
+           ORDER BY ${MANUAL_REWRITE_ORDER}, ${FRESHEST_SOURCE_MS} DESC, d.created_at DESC, d.id ASC
            LIMIT 1`,
     params: [],
   });
@@ -486,8 +492,8 @@ export async function findFreshestReadyDraftByContentType(
     sql: `SELECT d.id, d.story_id, d.document_json, d.created_at
             FROM drafts d
             JOIN stories s ON s.id = d.story_id
-           WHERE d.status = 'ready' AND s.content_type = ?
-           ORDER BY ${FRESHEST_SOURCE_MS} DESC, d.created_at DESC, d.id ASC
+           WHERE d.status = 'ready' AND s.content_type = ? AND ${MANUAL_NOT_FAILED}
+           ORDER BY ${MANUAL_REWRITE_ORDER}, ${FRESHEST_SOURCE_MS} DESC, d.created_at DESC, d.id ASC
            LIMIT 1`,
     params: [input.contentType],
   });
@@ -507,8 +513,8 @@ export async function findFreshestReadyDraftBySource(
             JOIN claims c ON c.story_id = st.id
             JOIN evidence e ON e.claim_id = c.id
             JOIN source_items si ON si.id = e.source_item_id
-           WHERE d.status = 'ready' AND si.source_id = ?
-           ORDER BY si.published_at DESC, d.created_at DESC, d.id ASC
+           WHERE d.status = 'ready' AND si.source_id = ? AND ${MANUAL_NOT_FAILED}
+           ORDER BY ${MANUAL_REWRITE_ORDER}, si.published_at DESC, d.created_at DESC, d.id ASC
            LIMIT 1`,
     params: [input.sourceId],
   });

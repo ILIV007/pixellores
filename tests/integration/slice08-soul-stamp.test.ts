@@ -112,12 +112,12 @@ function buildService(transport: InboundTransport): InboundPipelineService {
   });
 }
 
-/** Preview buttons are [Edit, Publish, Reject] (ADR-0073 §5): Publish is index 1. */
+/** Preview buttons are [Publish, Reject] (Phase 90): Publish is index 0. */
 function publishToken(result: AdminPostExecutionResult): string {
   if (result.kind !== 'preview') {
     throw new Error(`expected a preview, got ${result.kind}`);
   }
-  const button = result.buttons[0]?.[1];
+  const button = result.buttons[0]?.[0];
   if (button === undefined || !button.callbackData.startsWith('a:')) {
     throw new Error('expected Publish button missing');
   }

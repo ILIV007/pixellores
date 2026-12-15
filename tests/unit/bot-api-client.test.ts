@@ -75,7 +75,7 @@ describe('createBotApiClient — success paths', () => {
       client.setChatMenuButton({
         menuButton: {
           type: 'web_app',
-          text: '🌐 Site',
+          text: 'Site',
           webAppUrl: 'https://pixel-preview.pixellort.workers.dev/admin',
         },
       }),
@@ -85,7 +85,7 @@ describe('createBotApiClient — success paths', () => {
     const body = JSON.parse(String(calls[0]?.init.body)) as Record<string, unknown>;
     expect(body['menu_button']).toEqual({
       type: 'web_app',
-      text: '🌐 Site',
+      text: 'Site',
       web_app: { url: 'https://pixel-preview.pixellort.workers.dev/admin' },
     });
     expect(body).not.toHaveProperty('chat_id');
@@ -99,14 +99,14 @@ describe('createBotApiClient — success paths', () => {
           ok: true,
           result: {
             type: 'web_app',
-            text: '🌐 Site',
+            text: 'Site',
             web_app: { url: 'https://pixel-preview.pixellort.workers.dev/admin' },
           },
         }),
     });
     await expect(client.getChatMenuButton()).resolves.toEqual({
       type: 'web_app',
-      text: '🌐 Site',
+      text: 'Site',
       webAppUrl: 'https://pixel-preview.pixellort.workers.dev/admin',
     });
   });

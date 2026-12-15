@@ -931,7 +931,6 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
     // exists, so a token minted here always has a live target.
     const approveToken = randomToken();
     const rejectToken = randomToken();
-    const editToken = randomToken();
     await issueActionToken(executor, {
       token: approveToken,
       telegramUserId: input.telegramUserId,
@@ -954,17 +953,6 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
       expiresAtMs: nowMs + INBOUND_APPROVAL_TTL_MS,
       nowMs,
     });
-    await issueActionToken(executor, {
-      token: editToken,
-      telegramUserId: input.telegramUserId,
-      permission: 'draft.approve',
-      action: INBOUND_EDIT_ACTION,
-      targetType: 'inbound_approval',
-      targetId: approvalId,
-      payloadJson: JSON.stringify({ approvalId }),
-      expiresAtMs: nowMs + INBOUND_APPROVAL_TTL_MS,
-      nowMs,
-    });
     const header = localize(
       ui,
       INBOUND_STRINGS.inboundApprovalPreviewHeader(
@@ -975,10 +963,8 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
     );
     const buttons: AdminPostButtons = [
       [
-        {
-          text: localize(ui, INBOUND_STRINGS.inboundEditButton),
-          callbackData: `a:${editToken}`,
-        },
+        // Phase 90 (owner live test): no Edit button — useless under the
+        // preview; editing the source message still re-runs the pipeline.
         {
           text: localize(ui, INBOUND_STRINGS.inboundApproveButton),
           callbackData: `a:${approveToken}`,

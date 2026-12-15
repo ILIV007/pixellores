@@ -179,6 +179,55 @@ function addPageNumbersToParts(parts: readonly InboundPostPart[]): InboundPostPa
   });
 }
 
+/** Phase 90 (owner live test): the footer is a REAL Telegram blockquote
+ * on every transport — classic HTML already quoted it, the rich/entity
+ * path printed it plain. */
+function withFooterEntity(part: InboundPostPart): InboundPostPart {
+  return {
+    ...part,
+    text: `${part.text}${FOOTER_BLOCK}`,
+    entities: [
+      ...(part.entities ?? []),
+      {
+        type: 'blockquote' as const,
+        offset: part.text.length + 2,
+        length: INBOUND_FOOTER.length,
+      },
+    ],
+  };
+}
+
+/** Phase 90 (owner order): a line carrying a link — hidden text_link or
+ * a bare URL — renders as a blockquote, the link still tappable inside
+ * it. Lines already quoted, and lines with isolated code, stay as-is.
+ * Editorial inline game links are a different render and untouched. */
+function quoteLinkLines(
+  text: string,
+  entities: readonly RichTextEntity[],
+): readonly RichTextEntity[] {
+  const out = [...entities];
+  let start = 0;
+  for (const line of text.split('\n')) {
+    const end = start + line.length;
+    const inLine = entities.filter((e) => e.offset < end && e.offset + e.length > start);
+    // A LINK line, not a sentence that happens to end with a URL: at
+    // most a short label sits outside the link itself.
+    const links = inLine.filter((e) => e.type === 'text_link');
+    const bare = line.match(/https?:\/\/\S+/g) ?? [];
+    const linkUnits =
+      links.reduce((n, e) => n + e.length, 0) + bare.reduce((n, u) => n + u.length, 0);
+    if (
+      linkUnits > 0 &&
+      line.trim().length - linkUnits <= 30 &&
+      !inLine.some((e) => e.type === 'blockquote' || e.type === 'code' || e.type === 'pre')
+    ) {
+      out.push({ type: 'blockquote', offset: start, length: line.length });
+    }
+    start = end + 1;
+  }
+  return out;
+}
+
 /**
  * Append the footer to the last part, re-chunking it (with its entities)
  * when it cannot hold the footer — the entity-aware twin of `withFooter`.
@@ -190,7 +239,7 @@ function addFooterToParts(parts: readonly InboundPostPart[], maxUnits: number): 
   const result = [...parts];
   const last = result[result.length - 1] as InboundPostPart;
   if (last.text.length + FOOTER_BLOCK.length <= maxUnits) {
-    result[result.length - 1] = { ...last, text: `${last.text}${FOOTER_BLOCK}` };
+    result[result.length - 1] = withFooterEntity(last);
     return result;
   }
   const rechunked = splitParts(
@@ -207,7 +256,7 @@ function addFooterToParts(parts: readonly InboundPostPart[], maxUnits: number): 
   );
   result.splice(result.length - 1, 1, ...fixed);
   const finalLast = result[result.length - 1] as InboundPostPart;
-  result[result.length - 1] = { ...finalLast, text: `${finalLast.text}${FOOTER_BLOCK}` };
+  result[result.length - 1] = withFooterEntity(finalLast);
   return result;
 }
 
@@ -275,10 +324,12 @@ export function formatInboundPost(input: {
   const normalized = normalizePersianText(input.text);
   const folded = foldDigitsToLatin(normalized);
   const deduped = stripTrailingFooterLine(folded);
-  const { text, entities } =
+  const parsed =
     input.markers === true
       ? parseFormMarkers(deduped)
       : { text: deduped, entities: [] as RichTextEntity[] };
+  const text = parsed.text;
+  const entities = quoteLinkLines(text, parsed.entities);
   // Multi-part posts carry an `i/N` page-number prefix (at most `NN/NN\n\n`
   // = 8 units); the body budget reserves it on every part so no part can
   // exceed its Telegram limit after the prefix is added.

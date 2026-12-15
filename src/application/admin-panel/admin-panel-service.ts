@@ -1071,6 +1071,7 @@ export function createAdminPanelService(deps: {
       testAiToken,
       settingsToken,
       refreshToken,
+      approvalToken,
     ] = await Promise.all([
       mintToken({
         telegramUserId: input.telegramUserId,
@@ -1099,9 +1100,20 @@ export function createAdminPanelService(deps: {
         nowMs: input.nowMs,
       }),
       showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
+      mintToken({
+        telegramUserId: input.telegramUserId,
+        action: ADMIN_PANEL_TOKEN_ACTIONS.toggleApproval,
+        payload: { op: 'toggle_approval' },
+        nowMs: input.nowMs,
+      }),
     ]);
     const buttons: AdminPanelButtons = [
       [button(autoPostToken, autoPostOn ? s.autoPostOnButton : s.autoPostOffButton)],
+      // Phase 90 (owner live test): the Approval switch lives HERE. It
+      // only existed on the Schedule screen, which no menu button
+      // reaches — live D1 showed no toggle token minted at all, and
+      // the ✅ Approve drafts button does not switch anything.
+      [button(approvalToken, state.mode === 'approval' ? s.approvalOnButton : s.approvalOffButton)],
       [button(draftsToken, s.approveButton), button(manualToken, s.manualButton)],
       [
         button(capToken, `${s.capButton}: ${state.capAuto ? s.capAutoLabel : state.capInForce}`),
@@ -3027,7 +3039,10 @@ export function createAdminPanelService(deps: {
       state: await loadState(input.nowMs),
       nowMs: input.nowMs,
     });
-    return { ...rendered, toast: s.callbackSaved };
+    return {
+      ...rendered,
+      toast: target === 'approval' ? s.approvalOnButton : s.approvalOffButton,
+    };
   }
 
   /**
@@ -3172,7 +3187,13 @@ export function createAdminPanelService(deps: {
       return answer(approveErrorToast(s, approved.reason));
     }
     if (approved.kind === 'rewrite_pending') {
-      return answer(s.callbackRewritePending);
+      // Phase 90: a toast alone read as a dead button live.
+      return {
+        kind: 'reply',
+        text: escapeTelegramHtml(s.callbackRewritePending),
+        asNewMessage: true,
+        toast: s.callbackRewritePending,
+      };
     }
     if (approved.approvalMode === 'approval') {
       return {
