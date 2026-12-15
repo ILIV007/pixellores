@@ -56,6 +56,7 @@ import { createConnectorRegistry } from '../connectors/registry';
 import { createDbExecutor } from '../adapters/db/db-executor';
 import { systemClock } from '../shared/time/clock';
 import { isInPublishWindow } from '../domain/publishing/publishing-settings';
+import { sweepExpiredInboundApprovals } from '../application/inbound/expiry-sweep';
 
 export async function handleScheduled(
   controller: ScheduledController,
@@ -293,6 +294,23 @@ export async function handleScheduled(
             config: { imageEnabled: true, bindingPresent: true },
           })
         : undefined;
+    // ADR-0125: bounded inbound expiry sweep, same daytime tick,
+    // only when a transport exists so a notice is never silently lost.
+    if (botApi !== undefined) {
+      try {
+        const swept = await sweepExpiredInboundApprovals({
+          executor,
+          nowMs: Date.now(),
+          logger,
+          sendNotice: async (chatId, html) => {
+            await botApi.sendMessage({ chatId, text: html });
+          },
+        });
+        if (swept.expired > 0) logger.info('cron.inbound_expired', { expired: swept.expired });
+      } catch {
+        logger.warn('cron.inbound_expiry_failed', { errorCode: 'internal_error' });
+      }
+    }
     await runBridgeTick({
       executor,
       destination,

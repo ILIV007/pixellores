@@ -634,6 +634,17 @@ export function createTelegramIngress(deps: TelegramIngressDeps): TelegramIngres
           const rich = requireRichApi('admin_post_preview');
           await sendAdminPostContent(rich, action.chatId, result.content);
         }
+        for (const part of result.continuations ?? []) {
+          if ('classicText' in part) {
+            await sendSafely(action.chatId, part.classicText, 'admin_post_preview_classic');
+          } else {
+            await sendAdminPostContent(
+              requireRichApi('admin_post_preview'),
+              action.chatId,
+              part.content,
+            );
+          }
+        }
         await sendSafely(action.chatId, result.control, 'admin_post_control', result.buttons);
         return;
       }

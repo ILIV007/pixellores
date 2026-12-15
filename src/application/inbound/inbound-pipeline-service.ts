@@ -72,6 +72,8 @@ import {
   type RichTextEnvelope,
 } from '../../domain/telegram/rich-text-envelope';
 import type { InboundRewriter } from './soul-rewriter';
+import { tehranTimeHHMM } from '../../shared/time/tehran-day';
+import { tehranDateOf } from '../../domain/publishing/publishing-settings';
 
 /**
  * Slice 4 — inbound AI-admin pipeline (DESIGN §10.1/§10.2).
@@ -201,6 +203,8 @@ interface StoredInboundContent {
   readonly parts: readonly InboundPostPart[];
   readonly category: GamingCategory;
   readonly presentation: 'rich' | 'classic';
+  /** ADR-0125: Gemini model that authored the rewrite, if any. */
+  readonly model?: string;
 }
 
 interface ProcessedPost {
@@ -211,6 +215,7 @@ interface ProcessedPost {
   readonly presentation: 'rich' | 'classic';
   readonly contentJson: string;
   readonly fingerprint: string;
+  readonly model?: string;
 }
 
 interface PublishTarget {
@@ -517,12 +522,20 @@ function parseStoredContent(json: string): StoredInboundContent | null {
   if (presentation !== 'rich' && presentation !== 'classic') {
     return null;
   }
+  const model = record.model;
+  if (
+    model !== undefined &&
+    (typeof model !== 'string' || model.length === 0 || model.length > 100)
+  ) {
+    return null;
+  }
   return {
     kind,
     fileId: typeof fileId === 'string' ? fileId : undefined,
     parts: parts as readonly InboundPostPart[],
     category: category as GamingCategory,
     presentation,
+    ...(typeof model === 'string' ? { model } : {}),
   };
 }
 
@@ -603,11 +616,13 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
     // no AI pass over text the owner just fixed by hand.
     let bodyText = cleaned;
     let rewriteUsed = false;
+    let model: string | undefined;
     if (rewriter !== undefined && cleaned.length > 0 && options?.skipRewrite !== true) {
       const outcome = await rewriter.rewrite({ text: cleaned, category, isCaption });
       if (outcome.kind === 'ok') {
         bodyText = outcome.text;
         rewriteUsed = true;
+        model = outcome.model;
       } else {
         logger.info('inbound.pipeline.rewrite_fallback', { reason: outcome.reason });
       }
@@ -622,6 +637,7 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
         logger.info('inbound.pipeline.preservation_fallback', { missing: kept.missing });
         bodyText = cleaned;
         rewriteUsed = false;
+        model = undefined;
       }
     }
 
@@ -652,12 +668,13 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
       parts,
       category,
       presentation,
+      ...(model !== undefined ? { model } : {}),
     };
     const contentJson = JSON.stringify(content);
     const fingerprint = await fingerprintOfSerializedEnvelope(contentJson);
     return {
       ok: true,
-      processed: { kind, fileId, parts, category, presentation, contentJson, fingerprint },
+      processed: { kind, fileId, parts, category, presentation, contentJson, fingerprint, model },
     };
   }
 
@@ -909,6 +926,56 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
     }
   }
 
+  /** ADR-0125 (#45): quoted published/failed report, real data only. */
+  function reportHtml(
+    ui: AdminUiLanguage,
+    processed: ProcessedPost,
+    outcome: SendOutcome,
+  ): TelegramSafeHtml {
+    const nowMs = clock.now();
+    const detail = localize(
+      ui,
+      INBOUND_STRINGS.inboundReportDetail({
+        category: processed.category,
+        parts: processed.parts.length,
+        model: processed.model,
+        time: `${tehranDateOf(nowMs)} ${tehranTimeHHMM(nowMs)}`,
+        outcome:
+          outcome.kind === 'sent'
+            ? localize(
+                ui,
+                INBOUND_STRINGS.inboundReportMessages(outcome.channelMessageIds.join(', ')),
+              )
+            : localize(ui, sendOutcomeEntry(outcome, processed.category)),
+      }),
+    );
+    return composeTelegramHtml([
+      escapeTelegramHtml(
+        localize(
+          ui,
+          outcome.kind === 'sent'
+            ? INBOUND_STRINGS.inboundReportPublished
+            : INBOUND_STRINGS.inboundReportFailed,
+        ),
+      ),
+      telegramBlockquote(detail),
+    ]);
+  }
+
+  async function sendReport(
+    ui: AdminUiLanguage,
+    chatId: number,
+    processed: ProcessedPost,
+    outcome: SendOutcome,
+  ): Promise<void> {
+    if (transport === undefined) return;
+    try {
+      await transport.sendMessageClassic({ chatId, html: reportHtml(ui, processed, outcome) });
+    } catch (error) {
+      logger.warn('inbound.report_failed', { errorCode: toStableErrorCode(error) });
+    }
+  }
+
   /**
    * Build the approval preview for an EXISTING approval row: mint fresh
    * single-use tokens (approve / reject / edit) and return the preview
@@ -976,10 +1043,33 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
       ],
     ];
     const firstPart = processed.parts[0] as InboundPostPart;
+    // ADR-0125 (#24): EVERY part previews in its exact send shape.
+    // Classic text parts render classic HTML; media part 1 always
+    // rides the rich transport (as it publishes — a classicText there
+    // would have dropped the photo/video from the preview).
+    const continuations = [];
+    for (const part of processed.parts.slice(1)) {
+      if (processed.presentation === 'classic') {
+        continuations.push({ classicText: classicHtmlForPart(part) });
+        continue;
+      }
+      const envelope = envelopeForPart(part);
+      const doc = envelope.ok
+        ? createPostContentDocument({ media: 'none', text: envelope.envelope })
+        : null;
+      if (doc === null || !doc.ok) {
+        return reply(ui, ADMIN_POST_STRINGS.captureInvalidContent);
+      }
+      continuations.push({ content: doc.document });
+    }
     return {
       kind: 'preview',
       content: document.document,
-      classicText: processed.presentation === 'classic' ? classicHtmlForPart(firstPart) : undefined,
+      classicText:
+        processed.presentation === 'classic' && processed.kind === 'text'
+          ? classicHtmlForPart(firstPart)
+          : undefined,
+      continuations,
       control: escapeTelegramHtml(header),
       buttons,
     };
@@ -1012,6 +1102,13 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
 
   async function processNewInbound(input: InboundProcessInput): Promise<AdminPostExecutionResult> {
     const ui = input.uiLanguage;
+    // ADR-0125: paused is checked BEFORE the pipeline — a paused bot
+    // never spends a Gemini rewrite on a post it will refuse.
+    const settings = await readPublishingSettings(executor);
+    if (settings.mode === 'paused') {
+      logger.info('inbound.route.paused', {});
+      return reply(ui, ADMIN_POST_STRINGS.pausedBotOff);
+    }
     const processed = await processPipeline(input);
     if (!processed.ok) {
       switch (processed.reason) {
@@ -1028,16 +1125,19 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
       }
     }
 
-    // Routing per mode (DESIGN §10.2, ADR-0073 §5): every mode except
-    // paused goes through the approval preview — auto / safe-auto no
-    // longer publish directly. The preview IS the approval: Publish
-    // approves and sends in one act (there is no held-approved queue
-    // for owner posts). Edits override every mode including paused and
-    // go through processEdit, never here.
-    const settings = await readPublishingSettings(executor);
-    if (settings.mode === 'paused') {
-      logger.info('inbound.route.paused', {});
-      return reply(ui, ADMIN_POST_STRINGS.pausedBotOff);
+    // ADR-0125 (#23): the inbound approval switch routes owner posts.
+    // ON (default) = the ADR-0073 preview, Publish approves and sends
+    // in one act. OFF = direct publish + PV copy + quoted report.
+    // The publish MODE is not consulted beyond paused above, so auto
+    // posting and owner-post approval stay independent. Edits override
+    // every mode including paused and go through processEdit.
+    if (!settings.inboundApproval) {
+      const outcome = await publishProcessed(processed.processed, {
+        sourceChatId: input.chatId,
+        sourceMessageId: input.sourceMessageId ?? 0,
+        createdByUserId: input.telegramUserId,
+      });
+      return { kind: 'reply', text: reportHtml(ui, processed.processed, outcome) };
     }
     return routeApproval(input, processed.processed);
   }
@@ -1310,6 +1410,7 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
       presentation: content.presentation,
       contentJson: approval.contentJson,
       fingerprint: approval.fingerprint,
+      model: content.model,
     };
     const outcome = await publishProcessed(processed, {
       sourceChatId: approval.sourceChatId,
@@ -1326,6 +1427,7 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
         to: 'pending',
         nowMs: clock.now(),
       });
+      await sendReport(ui, approval.sourceChatId, processed, outcome);
       return answer(ui, sendOutcomeEntry(outcome, content.category));
     }
     await transitionInboundApproval(executor, {
@@ -1334,6 +1436,7 @@ export function createInboundPipelineService(deps: InboundPipelineDeps): Inbound
       to: 'published',
       nowMs: clock.now(),
     });
+    await sendReport(ui, approval.sourceChatId, processed, outcome);
     return answer(ui, INBOUND_STRINGS.inboundPublished(content.category));
   }
 

@@ -85,6 +85,7 @@ import {
   setAutoPostEnabled,
   setDailyCap,
   setEventMode,
+  setInboundApprovalEnabled,
   setPublishMode,
   triggerEventOnP0,
   type PublishGateCheck,
@@ -391,6 +392,7 @@ type AdminPanelPayload =
   | { readonly op: 'set_event'; readonly active: boolean }
   | { readonly op: 'toggle_approval' }
   | { readonly op: 'toggle_auto_post' }
+  | { readonly op: 'toggle_inbound_approval' }
   | { readonly op: 'toggle_provider'; readonly sourceId: string; readonly enabled: boolean }
   | { readonly op: 'clear_queue_request' }
   | { readonly op: 'clear_queue_confirm' }
@@ -421,6 +423,7 @@ interface PanelState {
   readonly capAuto: boolean;
   /** ADR-0092 §7 — the auto-post switch (the menu toggle reads it). */
   readonly autoPost: boolean;
+  readonly inboundApproval: boolean;
   readonly pendingCap: number | null;
   readonly pendingEffectiveFrom: string | null;
   readonly eventActive: boolean;
@@ -590,6 +593,7 @@ function parsePayload(payloadJson: string): AdminPanelPayload | null {
   if (
     record.op === 'toggle_approval' ||
     record.op === 'toggle_auto_post' ||
+    record.op === 'toggle_inbound_approval' ||
     record.op === 'clear_queue_request' ||
     record.op === 'clear_queue_confirm' ||
     record.op === 'manual_dry_run' ||
@@ -841,6 +845,7 @@ export function createAdminPanelService(deps: {
       capInForce,
       capAuto: settings.cap.auto === true,
       autoPost: settings.autoPost,
+      inboundApproval: settings.inboundApproval,
       pendingCap: pending ? settings.cap.cap : null,
       pendingEffectiveFrom: pending ? nextTehranDate(tehranDate) : null,
       eventActive,
@@ -2253,7 +2258,7 @@ export function createAdminPanelService(deps: {
       escapeTelegramHtml(s.settingsQualityHeader),
       escapeTelegramHtml(s.settingsQualityLine),
     ];
-    const [modeToken, capToken, eventToken, providersToken, adminsToken, backToken] =
+    const [modeToken, capToken, eventToken, providersToken, adminsToken, backToken, inboundToken] =
       await Promise.all([
         showButtons({ telegramUserId: input.telegramUserId, screen: 'mode', nowMs: input.nowMs }),
         showButtons({ telegramUserId: input.telegramUserId, screen: 'cap', nowMs: input.nowMs }),
@@ -2271,6 +2276,12 @@ export function createAdminPanelService(deps: {
             })
           : Promise.resolve(null),
         showButtons({ telegramUserId: input.telegramUserId, screen: 'main', nowMs: input.nowMs }),
+        mintToken({
+          telegramUserId: input.telegramUserId,
+          action: ADMIN_PANEL_TOKEN_ACTIONS.toggleInboundApproval,
+          payload: { op: 'toggle_inbound_approval' },
+          nowMs: input.nowMs,
+        }),
       ]);
     const buttons: AdminPanelButtons = [
       [
@@ -2279,6 +2290,13 @@ export function createAdminPanelService(deps: {
         button(eventToken, s.eventButton),
       ],
       [button(providersToken, s.providersButton)],
+      // ADR-0125: owner-sent posts preview (ON, default) or direct.
+      [
+        button(
+          inboundToken,
+          state.inboundApproval ? s.inboundApprovalOnButton : s.inboundApprovalOffButton,
+        ),
+      ],
       ...(adminsToken !== null ? [[button(adminsToken, s.adminsButton)]] : []),
       [button(backToken, s.backButton)],
     ];
@@ -3087,6 +3105,36 @@ export function createAdminPanelService(deps: {
     return { ...rendered, toast: target ? s.callbackAutoPostOn : s.callbackAutoPostOff };
   }
 
+  /** ADR-0125 — inbound approval switch; Settings re-renders in place. */
+  async function toggleInboundApproval(input: {
+    readonly telegramUserId: number;
+    readonly role: AdminRole;
+    readonly uiLanguage: AdminUiLanguage;
+    readonly nowMs: number;
+  }): Promise<AdminPanelReplyResult> {
+    const s = ADMIN_PANEL_STRINGS[input.uiLanguage];
+    const target = !(await readPublishingSettings(executor)).inboundApproval;
+    const outcome = await setInboundApprovalEnabled(executor, {
+      enabled: target,
+      actorId: input.telegramUserId,
+      nowMs: input.nowMs,
+    });
+    if (outcome.kind === 'no_change') {
+      return { kind: 'reply', text: escapeTelegramHtml(s.callbackNoChange) };
+    }
+    const rendered = await renderSettings({
+      telegramUserId: input.telegramUserId,
+      role: input.role,
+      uiLanguage: input.uiLanguage,
+      state: await loadState(input.nowMs),
+      nowMs: input.nowMs,
+    });
+    return {
+      ...rendered,
+      toast: target ? s.inboundApprovalOnButton : s.inboundApprovalOffButton,
+    };
+  }
+
   /**
    * Clear queue (design §5.1): cancel every cancellable outbox row
    * through the fenced Phase 9C disposition (one audit event per row).
@@ -3833,6 +3881,9 @@ export function createAdminPanelService(deps: {
       }
       if (payload.op === 'toggle_auto_post') {
         return toggleAutoPost({ telegramUserId, role, uiLanguage, nowMs });
+      }
+      if (payload.op === 'toggle_inbound_approval') {
+        return toggleInboundApproval({ telegramUserId, role, uiLanguage, nowMs });
       }
       if (payload.op === 'toggle_provider') {
         return toggleProvider({

@@ -51,6 +51,7 @@ describe('inbound Soul rewriter adapter', () => {
       kind: 'ok',
       text: '**تیتر**\nمتن بازنویسی‌شده.',
       attempts: 1,
+      model: 'gemini-3.5-flash-lite',
     });
   });
 

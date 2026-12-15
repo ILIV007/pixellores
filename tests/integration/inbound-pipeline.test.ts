@@ -4,7 +4,12 @@ import { applyMigrations } from '../helpers/migrations';
 import { createLogger } from '../../src/observability/logger';
 import { createDbExecutor, type DbExecutor } from '../../src/adapters/db/db-executor';
 import { findPublishedPostBySource, getInboundApproval } from '../../src/adapters/db/inbound-store';
-import { readTodayCounts, setPublishMode } from '../../src/adapters/db/publishing-settings-store';
+import {
+  readTodayCounts,
+  setInboundApprovalEnabled,
+  setPublishMode,
+} from '../../src/adapters/db/publishing-settings-store';
+import { sweepExpiredInboundApprovals } from '../../src/application/inbound/expiry-sweep';
 import type { PublishMode } from '../../src/domain/publishing/publishing-settings';
 import {
   createInboundPipelineService,
@@ -334,6 +339,7 @@ beforeEach(async () => {
   // The publish mode persists in D1 across tests in this file: reset to
   // the default ('auto') so each test starts from the same mode.
   await setPublishMode(executor, { mode: 'auto', actorId: OWNER_ID, nowMs: NOW });
+  await setInboundApprovalEnabled(executor, { enabled: true, actorId: OWNER_ID, nowMs: NOW });
 });
 
 describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
@@ -352,8 +358,11 @@ describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
     expect(channelSends).toHaveLength(1);
     expect(channelSends[0]?.method).toBe('sendMessageClassic');
     expect(channelSends[0]?.text).toContain('https://example.com/trailer');
-    // A PV copy of the same content goes to the owner's private chat.
-    expect(fake.calls.filter((call) => call.chatId === PV_CHAT_ID)).toHaveLength(1);
+    // PV copy + the ADR-0125 quoted report.
+    const pv = fake.calls.filter((call) => call.chatId === PV_CHAT_ID);
+    expect(pv).toHaveLength(2);
+    expect(pv[1]?.text).toContain('<blockquote>');
+    expect(pv[1]?.text).toContain('Category: trailer');
 
     const row = await findPublishedPostBySource(executor, {
       sourceChatId: PV_CHAT_ID,
@@ -1050,6 +1059,87 @@ describe('slice 4 — inbound pipeline (real D1, fake transport)', () => {
     );
     expect(replyText(result)).toContain('could not be read safely');
     expect(fake.calls).toHaveLength(0);
+  });
+
+  it('phase 94: a multi-part post previews EVERY part, Publish/Reject only', async () => {
+    const fake = createFakeTransport();
+    const { service } = buildService({ transport: fake.transport });
+    const preview = await service.processInbound(
+      inboundInput({
+        text: `New trailer for Elden Ring is out! https://example.com/trailer ${'game '.repeat(900)} ENDMARKER`,
+      }),
+    );
+    if (preview.kind !== 'preview') throw new Error('expected a preview');
+    expect(preview.buttons[0]).toHaveLength(2);
+    expect(preview.continuations?.length).toBeGreaterThan(0);
+    const rest = (preview.continuations ?? [])
+      .map((part) => ('classicText' in part ? part.classicText : (part.content.text?.text ?? '')))
+      .join('\n');
+    expect(rest).toContain('ENDMARKER');
+    expect(rest).toContain('@pixellores');
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it('phase 94: paused is checked before any AI rewrite', async () => {
+    await setMode('paused');
+    const rewriter = createFakeRewriter();
+    const { service } = buildService({
+      transport: createFakeTransport().transport,
+      rewriter: rewriter.rewriter,
+    });
+    const result = await service.processInbound(
+      inboundInput({ text: 'New trailer for Elden Ring is out! https://example.com/trailer' }),
+    );
+    expect(replyText(result)).toContain('bot is off');
+    expect(rewriter.calls).toBe(0);
+  });
+
+  it('phase 94: inbound approval OFF publishes directly with a quoted model report; ON previews', async () => {
+    const text = 'New trailer for Elden Ring is out! https://example.com/trailer';
+    await setInboundApprovalEnabled(executor, { enabled: false, actorId: OWNER_ID, nowMs: NOW });
+    const fake = createFakeTransport();
+    const rewriter = createFakeRewriter([
+      { kind: 'ok', text, attempts: 1, model: 'gemini-test-model' },
+    ]);
+    const { service } = buildService({ transport: fake.transport, rewriter: rewriter.rewriter });
+    const direct = await service.processInbound(inboundInput({ text }));
+    expect(replyText(direct)).toContain('<blockquote>');
+    expect(replyText(direct)).toContain('gemini-test-model');
+    expect(replyText(direct)).toContain('Parts: 1');
+    expect(fake.calls.filter((call) => call.chatId === DESTINATION)).toHaveLength(1);
+    await setInboundApprovalEnabled(executor, { enabled: true, actorId: OWNER_ID, nowMs: NOW });
+    const preview = await service.processInbound(inboundInput({ text }));
+    expect(preview.kind).toBe('preview');
+    expect(fake.calls.filter((call) => call.chatId === DESTINATION)).toHaveLength(1);
+  });
+
+  it('phase 94: the expiry sweep expires once and notices the owner', async () => {
+    const notices: string[] = [];
+    const sweep = () =>
+      sweepExpiredInboundApprovals({
+        executor,
+        nowMs: NOW + 25 * 3_600_000,
+        logger: silentLogger(),
+        sendNotice: async (_chatId, html) => {
+          notices.push(html);
+        },
+      });
+    // D1 persists across this file: drain earlier previews first.
+    while ((await sweep()).expired > 0) {
+      // drain
+    }
+    notices.length = 0;
+    const { service } = buildService({ transport: createFakeTransport().transport });
+    const input = inboundInput({
+      text: 'New trailer for Elden Ring is out! https://example.com/trailer',
+    });
+    expect((await service.processInbound(input)).kind).toBe('preview');
+    const id = await pendingApprovalId(input.sourceMessageId ?? 0);
+    expect((await sweep()).expired).toBe(1);
+    expect(notices[0]).toContain('expired');
+    expect((await getInboundApproval(executor, id))?.state).toBe('expired');
+    expect((await sweep()).expired).toBe(0);
+    expect(notices).toHaveLength(1);
   });
 
   it('a magnet link is never published', async () => {

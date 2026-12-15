@@ -72,6 +72,15 @@ export const PUBLISHING_EVENT_SETTINGS_KEY = 'publishing.event_mode';
  * explicit owner action, not automatic posting).
  */
 export const PUBLISHING_AUTO_POST_SETTINGS_KEY = 'publishing.auto_post';
+/**
+ * Phase 94 (ADR-0125) — the INBOUND approval switch, separate from the
+ * publish mode: `true` (default, absent/corrupt too) = an owner-sent
+ * post gets the approval preview; `false` = it publishes directly.
+ * Separate because the live mode is `auto` (approval OFF for the auto
+ * pipeline) — tying inbound to the mode would have silently flipped
+ * owner posts to direct publish on deploy.
+ */
+export const INBOUND_APPROVAL_SETTINGS_KEY = 'inbound.approval';
 
 /** Budgets-table scope/keys for the daily publication counter (D1, not KV). */
 export const PUBLICATION_BUDGET_SCOPE = 'publication';
@@ -102,6 +111,8 @@ export interface PublishingSettingsSnapshot {
   readonly event: EventModeRecord | null;
   /** ADR-0092 §7 — the auto-post switch (default true). */
   readonly autoPost: boolean;
+  /** ADR-0125 — inbound approval preview switch (default true). */
+  readonly inboundApproval: boolean;
 }
 
 export interface TodayCounts {
@@ -232,12 +243,13 @@ function parseEvent(valueJson: string | null): EventModeRecord | null {
 async function readSettingsRows(executor: DbExecutor): Promise<Readonly<Record<string, string>>> {
   const { rows } = await executor.query<{ key: string; value_json: string }>({
     sql: `SELECT key, value_json FROM settings
-          WHERE key IN (?, ?, ?, ?)`,
+          WHERE key IN (?, ?, ?, ?, ?)`,
     params: [
       PUBLISHING_MODE_SETTINGS_KEY,
       PUBLISHING_CAP_SETTINGS_KEY,
       PUBLISHING_EVENT_SETTINGS_KEY,
       PUBLISHING_AUTO_POST_SETTINGS_KEY,
+      INBOUND_APPROVAL_SETTINGS_KEY,
     ],
   });
   const byKey: Record<string, string> = {};
@@ -270,6 +282,7 @@ export async function readPublishingSettings(
     cap: parseCap(byKey[PUBLISHING_CAP_SETTINGS_KEY] ?? null),
     event: parseEvent(byKey[PUBLISHING_EVENT_SETTINGS_KEY] ?? null),
     autoPost: parseAutoPost(byKey[PUBLISHING_AUTO_POST_SETTINGS_KEY] ?? null),
+    inboundApproval: parseAutoPost(byKey[INBOUND_APPROVAL_SETTINGS_KEY] ?? null),
   };
 }
 
@@ -312,6 +325,37 @@ export async function setAutoPostEnabled(
         permission: PUBLISHING_SETTINGS_AUDIT_PERMISSION,
         autoPostEnabled: input.enabled,
         priorAutoPostEnabled: current,
+      },
+      nowMs: input.nowMs,
+    }),
+  ]);
+  return { kind: 'applied', enabled: input.enabled, priorEnabled: current };
+}
+
+/** ADR-0125 — set the inbound approval switch (audited, atomic). */
+export async function setInboundApprovalEnabled(
+  executor: DbExecutor,
+  input: { readonly enabled: boolean; readonly actorId: number; readonly nowMs: number },
+): Promise<SetAutoPostOutcome> {
+  const current = (await readPublishingSettings(executor)).inboundApproval;
+  if (current === input.enabled) {
+    return { kind: 'no_change', enabled: input.enabled };
+  }
+  await executor.batch([
+    upsertSettingStatement(
+      INBOUND_APPROVAL_SETTINGS_KEY,
+      JSON.stringify({ enabled: input.enabled }),
+      input.nowMs,
+    ),
+    recordAudit({
+      actorType: 'admin',
+      actorId: String(input.actorId),
+      action: PUBLISHING_AUDIT_ACTIONS.modeChanged,
+      targetId: INBOUND_APPROVAL_SETTINGS_KEY,
+      metadata: {
+        permission: PUBLISHING_SETTINGS_AUDIT_PERMISSION,
+        inboundApprovalEnabled: input.enabled,
+        priorInboundApprovalEnabled: current,
       },
       nowMs: input.nowMs,
     }),
