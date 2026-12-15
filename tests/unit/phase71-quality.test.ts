@@ -95,7 +95,8 @@ describe('Phase 71 Soul/grounding quality', () => {
     expect(r.text).not.toContain('جی‌تی‌ای');
     expect(r.text).not.toContain('برترین بازی:');
     expect(r.text.split('47').length - 1).toBe(1);
-    expect(r.text).toContain('32.5M');
+    // Phase 89: a sales figure on a non-stat title is incidental (msg 121).
+    expect(r.text).not.toContain('32.5M');
     expect(r.envelope.entities.some((e) => e.type === 'text_link')).toBe(true);
     expect(isolateLatinSpan('بازی Ghost of Tsushima: Legends آمد')).toContain(
       '\u2066Ghost of Tsushima: Legends\u2069',

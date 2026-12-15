@@ -874,6 +874,153 @@ function buildFooterBlock(): RenderBlock {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Phase 89 — figures are earned, never trusted (live album 120–123)
+// ---------------------------------------------------------------------------
+
+/**
+ * Msg 121 was a GTA 6 jewelry-heist story; a 60m sales line from the
+ * source's FINAL sentence — absent from the rewrite — was marked
+ * `significance:'headline', main:true` with label «فروش 60 میلیون نسخه»
+ * and value «60 میلیون», and the render printed it huge mid-post, the
+ * number twice on one line. The model's marker is therefore only a
+ * nomination. A figure renders iff, deterministically:
+ *
+ * - the HEADLINE itself is stat-led (sales / players / chart / score, or
+ *   a record) — a heist, trailer or update title earns no block however
+ *   the model marked it;
+ * - the figure's own label is the SAME stat family as the headline (a
+ *   record headline may carry any family) — zoom, FPS, price, date, size
+ *   and incidental counts have no family and never render;
+ * - its number, normalized across Persian/Latin digits, separators and
+ *   units (۶۰ میلیون = 60M = 60,000,000; 47 درصد = 47%), appears
+ *   NOWHERE else: title, body, quote, verdict, postscript, or an earlier
+ *   figure. A number repeated inside its own label is stripped from the
+ *   label, not printed twice.
+ *
+ * This runs in the ONE render every send path re-runs on the stored
+ * document (scheduler text + caption, ready post, auto gate), so old
+ * ready/queued drafts are rechecked pre-send: a bad figure is sanitized
+ * away and the good post and its media still publish — never a rejection
+ * of the whole post for one figure. shortcut: lexical families, so a
+ * stat story whose title uses none of these words loses only the block;
+ * upgrade the word lists from observed live titles, not a classifier.
+ */
+const HEADLINE_STAT_FAMILIES: readonly RegExp[] = [
+  /(?<![\u0600-\u06FF])فروش(?!گاه|نده)|پرفروش[\u200c\s]?ترین|(?<![\u0600-\u06FF])فروخت|پیش[\u200c\s-]?خرید|درآمد|دانلود|\bsales\b|\brevenue\b|pre-?orders?\b|\bdownloads?\b/i,
+  /بازیکن|همزمان|ویش[\u200c\s]?لیست|\bplayers\b|\bconcurrent\b|\bwishlists?\b/i,
+  /چارت|صدر جدول|رتبه اول|\bchart\b/i,
+  /امتیاز|نمره|متاکریتیک|metacritic|opencritic|\bscore\b/i,
+];
+const LABEL_STAT_FAMILIES: readonly RegExp[] = [
+  /(?<![\u0600-\u06FF])فروش(?!گاه|نده)|(?<![\u0600-\u06FF])فروخت|پیش[\u200c\s-]?خرید|درآمد|دانلود|نسخه|\bsales\b|\brevenue\b|pre-?orders?\b|\bdownloads?\b|\bcopies\b/i,
+  /بازیکن|کاربر|همزمان|ویش[\u200c\s]?لیست|\bplayers\b|\busers\b|\bconcurrent\b|\bwishlists?\b/i,
+  /چارت|رتبه|صدر|\bchart\b|\brank\b/i,
+  /امتیاز|نمره|متاکریتیک|metacritic|opencritic|\bscore\b/i,
+];
+const RECORD_HEADLINE = /رکورد|بزرگ[\u200c\s]?ترین لانچ|\brecord\b/i;
+
+interface NumberMention {
+  readonly mantissa: number;
+  readonly canonical: number;
+  readonly unit: string | undefined;
+  readonly start: number;
+  readonly length: number;
+}
+
+const NUMBER_MENTION =
+  /(?<![A-Za-z0-9])(\d[\d,]*(?:\.\d+)?)[\u200c\s]*(تریلیون|میلیارد|میلیون|هزار|درصد|trillion|billion|million|thousand|%|[KMB](?![A-Za-z]))?/gi;
+const UNIT_MULTIPLIERS: Readonly<Record<string, number>> = {
+  هزار: 1e3,
+  thousand: 1e3,
+  k: 1e3,
+  میلیون: 1e6,
+  million: 1e6,
+  m: 1e6,
+  میلیارد: 1e9,
+  billion: 1e9,
+  b: 1e9,
+  تریلیون: 1e12,
+  trillion: 1e12,
+};
+
+/** Every number in a text, digits folded and units normalized. A number
+ * glued to a Latin name (PS5, 4K's K aside) is a name, not a figure. */
+function numberMentions(text: string): NumberMention[] {
+  const folded = foldDigitsToLatin(text);
+  const mentions: NumberMention[] = [];
+  for (const match of folded.matchAll(NUMBER_MENTION)) {
+    const mantissa = Number(match[1]!.replace(/,/g, ''));
+    const rawUnit = match[2]?.toLowerCase();
+    const unit = rawUnit === 'درصد' ? '%' : rawUnit;
+    mentions.push({
+      mantissa,
+      canonical: Number((mantissa * (unit ? (UNIT_MULTIPLIERS[unit] ?? 1) : 1)).toPrecision(12)),
+      unit,
+      start: match.index,
+      length: match[0].length,
+    });
+  }
+  return mentions;
+}
+
+/** Same number: equal once units are applied, or a bare restatement of
+ * the same mantissa («60» beside «60 میلیون» is still the 60 twice). */
+function sameNumber(a: NumberMention, b: NumberMention): boolean {
+  return (
+    a.canonical === b.canonical ||
+    ((a.unit === undefined || b.unit === undefined) && a.mantissa === b.mantissa)
+  );
+}
+
+function sanitizeFigures(document: ParsedEditorialDocument): RenderFigure[] {
+  const headlineFamilies = HEADLINE_STAT_FAMILIES.map((re, i) =>
+    re.test(document.headline) ? i : -1,
+  ).filter((i) => i >= 0);
+  const recordLed = RECORD_HEADLINE.test(document.headline);
+  if (headlineFamilies.length === 0 && !recordLed) return [];
+  // The game name's own number (GTA 6, Spider-Man 2) is a name: strip the
+  // stored name before reading the prose numbers, or a 6-million sales
+  // figure for GTA 6 would read as a repetition of the title.
+  let prose = [
+    document.headline,
+    document.summary,
+    document.quote?.text ?? '',
+    document.verdict ?? '',
+  ].join('\n');
+  if (document.gameName) prose = prose.split(document.gameName).join(' ');
+  const stated = numberMentions(prose);
+  const kept: RenderFigure[] = [];
+  for (const figure of document.figures ?? []) {
+    const value = numberMentions(figure.value)[0];
+    const families = LABEL_STAT_FAMILIES.map((re, i) => (re.test(figure.label) ? i : -1)).filter(
+      (i) => i >= 0,
+    );
+    if (
+      figure.significance !== 'headline' ||
+      value === undefined ||
+      families.length === 0 ||
+      (!recordLed && !families.some((i) => headlineFamilies.includes(i))) ||
+      stated.some((mention) => sameNumber(mention, value))
+    ) {
+      continue;
+    }
+    // Label-value repetition («فروش 60 میلیون نسخه: 60 میلیون»): strip
+    // the value's own number out of the label; the value states it once.
+    let label = figure.label;
+    for (const mention of numberMentions(label)
+      .filter((m) => sameNumber(m, value))
+      .reverse()) {
+      label = label.slice(0, mention.start) + label.slice(mention.start + mention.length);
+    }
+    label = label.replace(/\s+/g, ' ').replace(/^[\s:،-]+|[\s:،-]+$/g, '');
+    if (label.length === 0) continue;
+    stated.push(value);
+    kept.push({ ...figure, label });
+  }
+  return kept;
+}
+
 /**
  * Compose the v3 blocks in canonical order: title, body, quote, figures,
  * verdict, postscript, footer. Sections the document does not carry are
@@ -901,16 +1048,10 @@ function buildBlocks(document: ParsedEditorialDocument): RenderBlock[] {
   // figures, NO post has a figures block — the owner's decision for
   // ordinary posts (better no block than a junk block).
   // Phase 71: numeric only, once, and never a number the prose already
-  // states (msgs 50/53/72/83/89).
-  const prose = foldDigitsToLatin(`${document.headline} ${document.summary}`);
-  const seenValues = new Set<string>();
-  const figures = (document.figures ?? []).filter((figure) => {
-    const value = foldDigitsToLatin(figure.value);
-    const digits = value.match(/\d[\d,.]*/)?.[0];
-    if (figure.significance !== 'headline' || !digits || seenValues.has(digits)) return false;
-    seenValues.add(digits);
-    return !prose.includes(digits);
-  });
+  // states (msgs 50/53/72/83/89). Phase 89: the marker alone earns
+  // nothing — sanitizeFigures re-earns the block deterministically and
+  // rechecks old queued drafts on this same pre-send render (msg 121).
+  const figures = sanitizeFigures(document);
   if (figures.length > 0) {
     blocks.push(buildFiguresBlock(figures));
   }

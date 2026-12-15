@@ -154,3 +154,4 @@ ADR is written only when a decision is actually made.
 - [ADR-0117 — Forwarded post clean and intact (Phase 86 AI-admin parity 1: captions read, hidden links survive, furniture/discount/source cleaner; app 1.82.0 schema 17)](adr-0117-forwarded-post-fidelity.md)
 - [ADR-0118 — No repetition, complete titles (Phase 87: rewrite v8 checklist across title+body, near-duplicate guard incl. stored rewrites, rich under-extraction repair/70B, thin-direct Exa look; app 1.83.0 schema 17)](adr-0118-repetition-title-quality.md)
 - [ADR-0119 — Isolated spoilers, faithful names (Phase 88: rewrite v9 source-name fidelity + Negan repair, one verbatim spoiler beat, excerpt never blurs; app 1.84.0 schema 17)](adr-0119-spoiler-isolation-names.md)
+- [ADR-0120 — Figures are earned, never trusted (Phase 89: stat-led headline + family + normalized once-only numbers, queued drafts sanitized pre-send; app 1.85.0 schema 17)](adr-0120-figures-earned-not-trusted.md)
