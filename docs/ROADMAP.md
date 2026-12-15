@@ -2425,3 +2425,11 @@ design; see the Phase 1B section above.)_
       registered for `/` (one native menu button: Site stays), Approval
       switch on main menu, manual picks rewritten first and answers
       visibly. No migration/cron. Phone retest pending.
+
+## Phase 91 — supply guard feedback (ADR-0122, app 1.87.0)
+
+- [x] Live table: 10/21 providers enabled and clean, 11 off (Nintendo
+      Life 403 + 10 unwired placeholders); READY thin because both AI
+      budgets spent on invalids, not supply. Guard code now feeds the
+      next Gemini attempt and ai_runs; no cap raised, quality intact.
+      No migration/cron. Clean-day proof pending.

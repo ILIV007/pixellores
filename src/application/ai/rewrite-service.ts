@@ -355,6 +355,11 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
     let providerCalls = 0;
     let providerCallStarted = false;
     let knownRetryAfterMs = 0;
+    // Phase 91: live Dec 15, 26 of 34 charged Gemini attempts were
+    // invalid and the next model got the SAME prompt blind. The guard's
+    // stable code (and digit token) now rides the next attempt — same
+    // guards, same cap, no quality lowered, just not the same mistake.
+    let refusalFeedback = '';
 
     const record = (
       modelId: string,
@@ -362,6 +367,7 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
       durationMs: number,
       transportErrorName?: string,
       usage?: { readonly inputTokens?: number; readonly outputTokens?: number },
+      guardCode?: string,
     ): void => {
       attempts.push({
         provider: 'gemini',
@@ -371,6 +377,7 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
         durationMs,
         // Phase 82: one ai_runs row per REAL Gemini call.
         providerCalled: providerCallStarted,
+        ...(guardCode !== undefined ? { guardCode } : {}),
         ...(usage?.inputTokens !== undefined ? { inputTokens: usage.inputTokens } : {}),
         ...(usage?.outputTokens !== undefined ? { outputTokens: usage.outputTokens } : {}),
       });
@@ -508,7 +515,7 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
       const attemptStartedAt = deps.clock.now();
       const messages = [
         { role: 'system' as const, content: systemPrompt },
-        { role: 'user' as const, content: userPrompt },
+        { role: 'user' as const, content: userPrompt + refusalFeedback },
       ];
       let callOutcome: Awaited<ReturnType<AiProviderPort['complete']>>;
       try {
@@ -572,7 +579,16 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
             // The provider answered but its output failed validation: the
             // charge stays and the breaker does not move — fall through
             // to the next Gemini model.
-            record(model.modelId, 'invalid_output', durationMs, undefined, callOutcome.usage);
+            refusalFeedback =
+              '\n\nتلاش قبلی خروجی معتبر JSON مطابق الگو نداد؛ دقیقاً همان الگوی خواسته‌شده را برگردان.';
+            record(
+              model.modelId,
+              'invalid_output',
+              durationMs,
+              undefined,
+              callOutcome.usage,
+              'parse_invalid',
+            );
             break;
           }
           // The claim-preservation guard runs BEFORE success is
@@ -584,7 +600,15 @@ export function createAiRewriteService(deps: AiRewriteServiceDeps): AiRewriteSer
               code: guardResult.code,
               modelId: model.modelId,
             });
-            record(model.modelId, 'invalid_output', durationMs, undefined, callOutcome.usage);
+            refusalFeedback = `\n\nتلاش قبلی با کد ${guardResult.code}${guardResult.token === undefined ? '' : ` (عدد ${guardResult.token})`} رد شد؛ همان خطا را تکرار نکن: عددهای ادعاها را نگه دار، عدد تازه نساز، تیتر را در متن و جمع‌بندی را در جمله پایانی تکرار نکن، و اسپویلر واقعی را یک جمله جدا کن.`;
+            record(
+              model.modelId,
+              'invalid_output',
+              durationMs,
+              undefined,
+              callOutcome.usage,
+              guardResult.code,
+            );
             break;
           }
           const usageEntry: AiRewriteUsageEntry = {

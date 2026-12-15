@@ -189,6 +189,8 @@ export interface AiAttemptRecord {
    * pre-call budget `quota_denied` are false, so ai_runs gets one row per
    * REAL call and never a fabricated one. Absent = legacy/mock record. */
   readonly providerCalled?: boolean;
+  /** Phase 91: stable rewrite guard/parse code on invalid_output. */
+  readonly guardCode?: string;
   /** Phase 79: provider-reported tokens for THIS attempt, when reported. */
   readonly inputTokens?: number;
   readonly outputTokens?: number;

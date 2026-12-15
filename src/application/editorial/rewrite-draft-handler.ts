@@ -148,7 +148,10 @@ function rewriteAttemptFields(
     latencyMs: attempt.durationMs,
     inputTokens: attempt.inputTokens ?? null,
     outputTokens: attempt.outputTokens ?? null,
-    errorCode: attempt.outcome === 'succeeded' ? null : attempt.outcome,
+    errorCode:
+      attempt.outcome === 'succeeded'
+        ? null
+        : attempt.outcome + (attempt.guardCode === undefined ? '' : `:${attempt.guardCode}`),
   };
 }
 
@@ -219,7 +222,9 @@ export function observeRewriteRun(
     latencyMs: lastAttempt.durationMs,
     inputTokens: null,
     outputTokens: null,
-    errorCode: invalidEnding ? 'invalid_output' : outcome.reason,
+    errorCode: invalidEnding
+      ? 'invalid_output' + (lastAttempt.guardCode === undefined ? '' : `:${lastAttempt.guardCode}`)
+      : outcome.reason,
     otherAttempts: others(last?.attemptIndex),
   };
 }
