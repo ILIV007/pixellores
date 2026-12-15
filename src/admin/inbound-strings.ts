@@ -71,6 +71,32 @@ export const INBOUND_STRINGS = {
     en: 'This post already has a pending approval preview.',
     fa: 'این پست از قبل یک پیش‌نمایش تایید در انتظار دارد.',
   } satisfies Localized,
+  inboundReportPublished: {
+    en: '✅ Published to the channel',
+    fa: '✅ در کانال منتشر شد',
+  } satisfies Localized,
+  inboundReportFailed: {
+    en: '⚠️ Publish not confirmed',
+    fa: '⚠️ انتشار تأیید نشد',
+  } satisfies Localized,
+  inboundReportDetail: (input: {
+    readonly category: string;
+    readonly parts: number;
+    readonly model: string | undefined;
+    readonly time: string;
+    readonly outcome: string;
+  }): Localized => ({
+    en: `Category: ${input.category}\nParts: ${input.parts}\nRewrite: ${input.model ?? 'cleaned text (no AI rewrite)'}\nTehran: ${input.time}\n${input.outcome}`,
+    fa: `دسته: ${input.category}\nبخش‌ها: ${input.parts}\nبازنویسی: ${input.model ?? 'متن تمیز (بدون بازنویسی AI)'}\nتهران: ${input.time}\n${input.outcome}`,
+  }),
+  inboundReportMessages: (ids: string): Localized => ({
+    en: `Channel messages: ${ids}`,
+    fa: `پیام‌های کانال: ${ids}`,
+  }),
+  inboundExpiredNotice: (category: string): Localized => ({
+    en: `⌛ An approval preview (${category}) expired after 24 hours — nothing was published. Send the post again if you still want it.`,
+    fa: `⌛ یک پیش‌نمایش تایید (${category}) بعد از ۲۴ ساعت منقضی شد — چیزی منتشر نشد. اگر هنوز می‌خواهید، پست را دوباره بفرستید.`,
+  }),
 } as const;
 
 export type InboundStrings = typeof INBOUND_STRINGS;

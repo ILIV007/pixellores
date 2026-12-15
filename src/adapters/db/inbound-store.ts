@@ -461,3 +461,41 @@ export async function listRecentPublishedPosts(
   });
   return rows.map(toPublishedPostRow).filter((row): row is PublishedPostRow => row !== null);
 }
+
+/**
+ * Phase 94 (ADR-0125) — expired pending approvals for the daytime
+ * sweep: the (state, expires_at_ms) index, oldest first, bounded,
+ * ids/routing only (never the stored content).
+ */
+export async function listExpiredPendingInboundApprovals(
+  executor: DbExecutor,
+  input: { readonly nowMs: number; readonly limit: number },
+): Promise<
+  readonly {
+    readonly id: string;
+    readonly sourceChatId: number;
+    readonly createdByUserId: number;
+    readonly category: string;
+  }[]
+> {
+  const limit = Math.max(1, Math.min(10, Math.floor(input.limit)));
+  const { rows } = await executor.query<{
+    id: string;
+    source_chat_id: number;
+    created_by_user_id: number;
+    category: string;
+  }>({
+    sql: `SELECT id, source_chat_id, created_by_user_id, category
+            FROM inbound_approvals
+            WHERE state = 'pending' AND expires_at_ms <= ?
+            ORDER BY expires_at_ms ASC
+            LIMIT ?`,
+    params: [input.nowMs, limit],
+  });
+  return rows.map((row) => ({
+    id: row.id,
+    sourceChatId: row.source_chat_id,
+    createdByUserId: row.created_by_user_id,
+    category: row.category,
+  }));
+}

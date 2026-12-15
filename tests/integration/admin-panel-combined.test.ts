@@ -273,6 +273,26 @@ describe('the Approval toggle (Publishing hub — design §4)', () => {
     expect((await readPublishingSettings(executor)).mode).toBe('auto');
   });
 
+  it('phase 94: Settings toggles inbound approval without touching the mode', async () => {
+    const panel = buildPanel();
+    const settings = await panel.screen({
+      telegramUserId: OWNER_ID,
+      role: 'owner',
+      uiLanguage: 'en',
+      screen: 'settings',
+    });
+    const off = await panel.handleCallback({
+      telegramUserId: OWNER_ID,
+      role: 'owner',
+      uiLanguage: 'en',
+      token: tokenFor(settings, 'My posts approval: ON'),
+    });
+    expect(off.kind).toBe('reply');
+    const stored = await readPublishingSettings(createDbExecutor(env.DB));
+    expect(stored.inboundApproval).toBe(false);
+    expect(stored.mode).toBe('auto');
+  });
+
   it('denies the toggle to an editor and moves nothing', async () => {
     const panel = buildPanel();
     const editorSchedule = await panel.screen({

@@ -159,3 +159,4 @@ ADR is written only when a decision is actually made.
 - [ADR-0122 — Supply is AI-invalid-bound (Phase 91: guard feedback to next model + coded ai_runs, providers table, no blind caps; app 1.87.0 schema 17)](adr-0122-supply-guard-feedback.md)
 - [ADR-0123 — UTC neuron day + JSON funnel (Phase 92: Tehran/UTC boundary was the 828-neuron gap, probe budgeted, JSON extraction, Gemini JSON mode + numbers checklist, version 1.4.88 schema 17)](adr-0123-utc-neurons-json-funnel.md)
 - [ADR-0124 — AI budget pacing (Phase 93: cumulative 3h-burst ceiling, same-window paced retry with attempt refund, priority-first dispatch, version 1.4.89 schema 17)](adr-0124-ai-budget-pacing.md)
+- [ADR-0125 — Inbound preview & routing (Phase 94 AI-admin parity 2: full multi-part preview, separate inbound approval switch default ON, paused before AI, quoted report, bounded expiry sweep; app 1.4.90 schema 17)](adr-0125-inbound-preview-routing.md)

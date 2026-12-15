@@ -2450,3 +2450,14 @@ design; see the Phase 1B section above.)_
       unlimited. Paced jobs retry same window without burning attempts;
       dispatch priority-first (rewrite 60, fresh 55, backlog 50).
       No migration/cron/cap change. Natural proof pending.
+
+## Phase 94 — AI-admin parity 2: preview & routing (ADR-0125, app 1.4.90)
+
+- [x] Full multi-part inbound preview in exact send shapes,
+      Publish/Reject only; separate inbound approval switch (default
+      ON, Settings) — direct publish when OFF, mode untouched; paused
+      checked before Gemini; quoted published/failed report with
+      model/category/parts/Tehran time; bounded expiry sweep + notice
+      on the daytime tick. Regenerate deferred (needs stored cleaned
+      source + callback preview path). No migration/cron. Phone proof
+      pending.

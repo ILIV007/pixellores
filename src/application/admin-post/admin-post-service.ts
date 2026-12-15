@@ -142,6 +142,14 @@ export type AdminPostExecutionResult =
        * carry it (media always travels on the rich transport).
        */
       readonly classicText?: TelegramSafeHtml;
+      /**
+       * Phase 94 (ADR-0125): parts 2..n of a multi-part inbound post,
+       * exact send shapes, delivered after part 1 and before the
+       * control message — nothing is approved sight-unseen.
+       */
+      readonly continuations?: readonly (
+        { readonly content: PostContentDocument } | { readonly classicText: TelegramSafeHtml }
+      )[];
       readonly control: TelegramSafeHtml;
       readonly buttons: AdminPostButtons;
     }

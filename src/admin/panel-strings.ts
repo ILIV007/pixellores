@@ -108,6 +108,8 @@ export interface AdminPanelUiStrings {
   readonly helpButton: string;
   readonly approvalOnButton: string;
   readonly approvalOffButton: string;
+  readonly inboundApprovalOnButton: string;
+  readonly inboundApprovalOffButton: string;
   readonly adminsButton: string;
   /** ADR-0092 §6 — daily-operation buttons on the main menu. */
   readonly approveButton: string;
@@ -460,6 +462,8 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     helpButton: '❓ Help',
     approvalOnButton: '🟢 Approval: ON',
     approvalOffButton: '⚪ Approval: OFF',
+    inboundApprovalOnButton: '🟢 My posts approval: ON',
+    inboundApprovalOffButton: '⚪ My posts approval: OFF (direct)',
     adminsButton: '👥 Admins',
     approveButton: '✅ Approve',
     forceTickButton: '▶️ Force tick',
@@ -774,6 +778,8 @@ export const ADMIN_PANEL_STRINGS: Readonly<Record<AdminUiLanguage, AdminPanelUiS
     helpButton: '❓ راهنما',
     approvalOnButton: '🟢 تأیید: روشن',
     approvalOffButton: '⚪ تأیید: خاموش',
+    inboundApprovalOnButton: '🟢 تأیید پست‌های من: روشن',
+    inboundApprovalOffButton: '⚪ تأیید پست‌های من: خاموش (مستقیم)',
     adminsButton: '👥 ادمین‌ها',
     approveButton: '✅ تایید',
     forceTickButton: '▶️ فورس تیک',

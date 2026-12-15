@@ -19,7 +19,12 @@ import type { AiDeferredReason } from '../../domain/ai/types';
 import type { GamingCategory } from '../../domain/inbound/classifier';
 
 export type InboundRewriteOutcome =
-  | { readonly kind: 'ok'; readonly text: string; readonly attempts: number }
+  | {
+      readonly kind: 'ok';
+      readonly text: string;
+      readonly attempts: number;
+      readonly model?: string;
+    }
   | { readonly kind: 'deferred'; readonly reason: AiDeferredReason; readonly attempts: number }
   | {
       readonly kind: 'refused';
@@ -50,7 +55,12 @@ export function createSoulInboundRewriter(deps: SoulRewriterDeps): InboundRewrit
         isCaption: input.isCaption,
       });
       if (outcome.kind === 'rewritten') {
-        return { kind: 'ok', text: outcome.text, attempts: outcome.attempts.length };
+        return {
+          kind: 'ok',
+          text: outcome.text,
+          attempts: outcome.attempts.length,
+          model: outcome.modelId,
+        };
       }
       if (outcome.kind === 'refusal') {
         return {

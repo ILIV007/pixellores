@@ -46,6 +46,7 @@ export const ADMIN_PANEL_TOKEN_ACTIONS = {
   toggleApproval: 'panel.toggle_approval',
   /** ADR-0092 §7 — the auto-post switch (replaces the old Bot On/Off). */
   toggleAutoPost: 'panel.toggle_auto_post',
+  toggleInboundApproval: 'panel.toggle_inbound_approval',
   toggleProvider: 'panel.toggle_provider',
   toggleAutoPin: 'panel.toggle_auto_pin',
   setRetention: 'panel.set_retention',
