@@ -84,6 +84,9 @@ export async function enqueueEditorialPrepareDraft(
       sourceItemId: item.id,
       snapshotHash: item.content_hash,
     },
+    // Phase 93: fresh news (<=6h) beats backlog/recovery rows (50).
+    priority:
+      item.published_at_ms !== null && Date.now() - item.published_at_ms <= 6 * 3_600_000 ? 55 : 50,
     aggregateType: 'source_item',
     aggregateId: item.id,
   });

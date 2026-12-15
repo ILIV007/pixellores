@@ -6,6 +6,7 @@ import { parseAiSemanticDraftJson } from '../../src/domain/ai/schema';
 import type { AiCallOutcome } from '../../src/domain/ai/types';
 import { ADDITIONAL_REGISTRY_SOURCES } from '../../src/domain/source/additional-sources';
 import { createLogger } from '../../src/observability/logger';
+import { pacedBudgetCeiling } from '../../src/application/ai/ai-budget-pressure';
 import { connectorEffects, createFetchMock } from '../helpers/fetch-mock';
 
 /** Phase 76 (provider/model half): Nintendo Life status honesty + 8B repair. */
@@ -215,7 +216,10 @@ describe('phase76 one cheap 8B repair', () => {
     // Independent pre-charge per attempt (repair input is bigger), same
     // 4,400 cap, one settlement delta each — no shared/double refund.
     expect(precharges).toHaveLength(2);
-    expect(precharges.every((p) => p.cap === 4_400)).toBe(true);
+    // Phase 93: the 4,400 day cap is paced to this hour's ceiling.
+    expect(
+      precharges.every((p) => p.cap === pacedBudgetCeiling(4_400, 1_797_000_000_000, 'utc')),
+    ).toBe(true);
     expect(precharges[1]!.cost).toBeGreaterThan(precharges[0]!.cost);
     expect(deltas).toEqual([10 - precharges[0]!.cost, 12 - precharges[1]!.cost]);
   });

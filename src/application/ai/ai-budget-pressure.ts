@@ -37,6 +37,7 @@ import {
   adjustAiNeuronCharge,
   authorizeAiRequestAttempt,
   readAiBudget,
+  readAiNeuronCharge,
   refundAiRequestAttempt,
 } from '../../adapters/db/ai-budget-store';
 import type { Logger } from '../../observability/logger';
@@ -48,7 +49,7 @@ import {
   estimateWorkersAiNeurons,
 } from '../../domain/ai/policy';
 import type { AiProvider, AiReportedUsage } from '../../domain/ai/types';
-import { utcBudgetDay } from '../../shared/time/tehran-day';
+import { TEHRAN_OFFSET_MINUTES, utcBudgetDay } from '../../shared/time/tehran-day';
 
 /**
  * The effective cap the AUTONOMOUS chain authorizes against: the hard
@@ -117,6 +118,47 @@ export async function noteBudgetPressureWarning(
 }
 
 /**
+ * Phase 93 — paced ceiling for one day bucket. Dec 15 spent 35x 8B +
+ * 11x 70B in the first morning hour (neurons 4,237/4,400, Gemini 34/34
+ * effective) and daytime news starved; AUTO is unlimited so the draft
+ * allowance pacing (ADR-0097) is a no-op and the AI budget was the
+ * only, unpaced bound. The ceiling is CUMULATIVE over the 19 active
+ * hours (07:00-02:00 Tehran) with a 3h burst lookahead: unused share
+ * rolls forward by construction, the full total is reachable 3h
+ * before window end, and no hour can spend the day. Resource pacing
+ * only — post count stays unlimited, quality gates unchanged.
+ * `utc` = the neuron bucket (07:00 Tehran 03:30 UTC to 02:00 Tehran
+ * 22:30 UTC, one UTC day); `tehran` = attempt buckets, whose active
+ * hours are 00:00-02:00 plus 07:00-24:00.
+ */
+export function pacedBudgetCeiling(total: number, nowMs: number, day: 'utc' | 'tehran'): number {
+  const m = Math.floor(
+    ((((nowMs + TEHRAN_OFFSET_MINUTES * 60_000) % 86_400_000) + 86_400_000) % 86_400_000) / 60_000,
+  );
+  const elapsed =
+    day === 'utc'
+      ? m >= 420
+        ? m - 420
+        : m < 120
+          ? m + 1020
+          : 0
+      : m < 120
+        ? m
+        : m < 420
+          ? 120
+          : 120 + m - 420;
+  return Math.min(total, Math.ceil((total * Math.min(1140, elapsed + 180)) / 1140));
+}
+
+/** Phase 93: paced retry 30-59 min, staggered deterministically by job
+ * id so a woken backlog does not re-deny in one thundering tick. */
+export function pacedRetryDelayMs(jobId: string): number {
+  let h = 0;
+  for (const c of jobId) h = (h * 31 + c.charCodeAt(0)) % 30;
+  return (30 + h) * 60_000;
+}
+
+/**
  * ADR-0098: authorize one autonomous attempt AND, for Workers AI, its
  * estimated neurons (separate `<provider>-neurons` row so
  * token-usage recording cannot pollute it). A neuron denial refunds the
@@ -137,6 +179,8 @@ export async function authorizeAutonomousAiAttempt(
   kind: 'authorized' | 'denied';
   bucketDate: string;
   neuronDenied?: boolean;
+  /** Phase 93: denied only by the paced ceiling; the day still has room. */
+  pacedDenied?: boolean;
   neuronEstimate: number;
   /** Phase 92: the UTC neuron bucket (settlement target). */
   neuronBucketDate: string;
@@ -152,17 +196,24 @@ export async function authorizeAutonomousAiAttempt(
     cap: Number.MAX_SAFE_INTEGER,
     nowMs: input.nowMs,
     neuronCost: neuronEstimate,
-    neuronCap: WORKERS_AI_TEXT_DAILY_NEURON_CAP,
+    neuronCap: pacedBudgetCeiling(WORKERS_AI_TEXT_DAILY_NEURON_CAP, input.nowMs, 'utc'),
     bucketDate: neuronBucketDate,
   });
   if (neurons.kind === 'denied') {
     await refundAiRequestAttempt(executor, { provider: input.provider, nowMs: input.nowMs }).catch(
       () => false,
     );
+    // Spent day vs spent hour: a failed read stays the conservative
+    // day-park, never a same-window retry loop.
+    const charged = await readAiNeuronCharge(executor, {
+      provider: input.provider,
+      bucketDate: neuronBucketDate,
+    }).catch(() => WORKERS_AI_TEXT_DAILY_NEURON_CAP);
     return {
       kind: 'denied',
       bucketDate: attempt.bucketDate,
       neuronDenied: true,
+      pacedDenied: charged + neuronEstimate <= WORKERS_AI_TEXT_DAILY_NEURON_CAP,
       neuronEstimate: 0,
       neuronBucketDate,
     };

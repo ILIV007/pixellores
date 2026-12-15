@@ -338,10 +338,21 @@ export async function markJobRetryWait(
   nowMs: number,
 ): Promise<boolean> {
   const result = await executor.run({
+    // Phase 93: a paced deferral ran no provider call (handlers use
+    // the code only then, so no ai_runs id is reused) — refund the
+    // claim attempt or three paced wakes would dead-letter the job.
     sql: `UPDATE jobs
-          SET status = 'retry_wait', run_after = ?, last_error = ?, lease_until = NULL, updated_at = ?
+          SET status = 'retry_wait', run_after = ?, last_error = ?, lease_until = NULL, updated_at = ?,
+                attempts = attempts - ?
           WHERE id = ? AND status = 'claimed' AND attempts = ?`,
-    params: [runAfterMs, errorCode, nowMs, jobId, expectedGeneration],
+    params: [
+      runAfterMs,
+      errorCode,
+      nowMs,
+      errorCode === 'job_budget_paced' ? 1 : 0,
+      jobId,
+      expectedGeneration,
+    ],
   });
   return result.changes > 0;
 }
@@ -430,7 +441,7 @@ export async function scanDueJobs(
   const result = await executor.query<JobRow>({
     sql: `SELECT ${JOB_COLUMNS} FROM jobs
           WHERE status IN ('pending', 'retry_wait') AND run_after <= ?${clause}
-          ORDER BY run_after ASC, priority DESC, id ASC
+          ORDER BY priority DESC, run_after ASC, id ASC
           LIMIT ?`,
     params: [nowMs, ...params, limit],
   });
@@ -454,7 +465,7 @@ export async function scanStrandedQueuedJobs(
   const result = await executor.query<JobRow>({
     sql: `SELECT ${JOB_COLUMNS} FROM jobs
           WHERE status = 'queued' AND updated_at <= ?${clause}
-          ORDER BY run_after ASC, priority DESC, id ASC
+          ORDER BY priority DESC, run_after ASC, id ASC
           LIMIT ?`,
     params: [graceCutoffMs, ...params, limit],
   });

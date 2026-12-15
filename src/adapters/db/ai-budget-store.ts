@@ -268,3 +268,17 @@ export async function adjustAiNeuronCharge(
   });
   return meta.changes > 0;
 }
+
+/** Phase 93: charged neurons on one UTC neuron row (0 when absent) —
+ * tells a paced denial (budget remains) from a spent day. */
+export async function readAiNeuronCharge(
+  executor: DbExecutor,
+  input: { readonly provider: AiProvider; readonly bucketDate: string },
+): Promise<number> {
+  const row = await executor.first<{ input_tokens: number }>({
+    sql: `SELECT input_tokens FROM budgets
+           WHERE scope = '${AI_BUDGET_SCOPE}' AND budget_key = ? AND bucket_date = ?`,
+    params: [`${input.provider}-neurons`, input.bucketDate],
+  });
+  return row?.input_tokens ?? 0;
+}

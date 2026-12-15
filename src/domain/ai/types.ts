@@ -143,6 +143,9 @@ export type AiDeferredReason =
   | 'eligibility_unverified'
   | 'budget_denied'
   | 'budget_pressure'
+  /** Phase 93: the day's budget remains, but this hour's paced share is
+   * spent — retry later the SAME window, never park to tomorrow. */
+  | 'budget_paced'
   | 'budget_store_error'
   | 'deadline_exceeded'
   | 'provider_unavailable'

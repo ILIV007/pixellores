@@ -227,6 +227,7 @@ import {
 import { EVENT_RELATION_BOUNDS } from '../../domain/ai/event-relation-policy';
 import { awaitWithDeadline, type DeadlineTimeoutScheduler } from '../../shared/time/deadline-wait';
 import { msUntilNextBudgetResume } from '../../shared/time/tehran-day';
+import { pacedRetryDelayMs } from '../ai/ai-budget-pressure';
 import { DRAFT_MAX_AGE_MS, isDraftStale } from '../../domain/publishing/draft-freshness';
 import type { EventRelationAttemptObservation } from '../../domain/ai/event-relation-types';
 import {
@@ -2144,6 +2145,20 @@ export function createEditorialPrepareDraftHandler(
         }
         await recordRealRelationRuns(executor, jobId, generation, relationRunRows, nowMs());
         logger?.info('editorial.prepare_draft.ai_deferred', { outcome: outcome.kind });
+        if (outcome.kind === 'deferred' && outcome.reason === 'budget_paced') {
+          // Phase 93: the hour's share is spent, the day's is not. No
+          // real call this generation = the claim attempt is refunded;
+          // a real call already recorded keeps its attempt (parked code,
+          // same short delay) so no ai_runs id is ever reused.
+          return {
+            kind: 'retry',
+            reasonCode:
+              observed === null && relationRunRows.length === 0
+                ? 'job_budget_paced'
+                : 'job_budget_parked',
+            retryAfterMs: pacedRetryDelayMs(jobId),
+          };
+        }
         if (
           outcome.kind === 'deferred' &&
           (outcome.reason === 'budget_pressure' || outcome.reason === 'budget_denied')

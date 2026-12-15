@@ -276,6 +276,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
     let knownRetryAfterMs = 0;
     let sawHardQuotaDenial = false;
     let sawReservePressure = false;
+    let sawPaced = false;
 
     const record = (
       candidate: Candidate,
@@ -543,7 +544,9 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
                 hardCap: AI_DAILY_REQUEST_ATTEMPT_CAPS[candidate.provider],
                 nowMs: deps.clock.now(),
               });
-          if (denialKind === 'hard') {
+          if (authorization.pacedDenied) {
+            sawPaced = true;
+          } else if (denialKind === 'hard') {
             sawHardQuotaDenial = true;
           } else {
             sawReservePressure = true;
@@ -879,6 +882,7 @@ export function createAiDraftService(deps: AiDraftServiceDeps): AiDraftService {
       sawProviderAttempt: attempts.some((attempt) => isProviderOutcome(attempt.outcome)),
       sawHardQuotaDenial,
       sawReservePressure,
+      sawPaced,
     });
     deps.logger.info('ai.draft.result', { kind: 'deferred', reason, attempts: attempts.length });
     return {
@@ -925,6 +929,8 @@ function classifyExhausted(
     readonly sawHardQuotaDenial: boolean;
     /** Only the RESERVE window denied — the early, retryable pressure. */
     readonly sawReservePressure: boolean;
+    /** Phase 93: only the paced ceiling denied — same-window retry. */
+    readonly sawPaced: boolean;
   },
 ): AiDeferredReason {
   if (attempts.some((attempt) => attempt.outcome === 'skipped_deadline')) {
@@ -945,6 +951,9 @@ function classifyExhausted(
   }
   if (state.sawHardQuotaDenial) {
     return 'budget_denied';
+  }
+  if (state.sawPaced) {
+    return 'budget_paced';
   }
   if (state.sawReservePressure) {
     // ai-policy-v2.3: the autonomous chain backed off INSIDE the reserve

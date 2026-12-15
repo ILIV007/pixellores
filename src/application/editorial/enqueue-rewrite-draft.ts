@@ -96,7 +96,8 @@ export async function enqueueRewriteDraftForDraft(input: {
         type: 'editorial.rewrite_draft',
         idempotencyKey,
         canonicalPayloadJson: canonical,
-        priority: 50,
+        // Phase 93: converting a ready draft beats making more drafts.
+        priority: 60,
         runAfterMs: input.nowMs,
         maxAttempts: REWRITE_JOB_MAX_ATTEMPTS,
         aggregateType: 'draft',
